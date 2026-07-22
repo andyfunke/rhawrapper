@@ -27,7 +27,7 @@ import type {
   LlmClient,
 } from './types';
 import { Substrate } from './substrate';
-import { runVitest, scaffoldWorkspace, sha256, toFeatureResult } from './sandbox';
+import { runTsc, runVitest, scaffoldWorkspace, sha256, toFeatureResult } from './sandbox';
 
 export type Emit = (kind: string, data?: Record<string, unknown>) => void;
 
@@ -164,6 +164,16 @@ export function validateSpec(spec: FeatureSpec): string[] {
     }
     if (!normalizePath(f.testFile).startsWith('tests/')) problems.push(`${f.id}: test file must live under tests/`);
     if (f.edgeCases.length === 0) problems.push(`${f.id} has no edge cases — the IR would be thin`);
+    // header files: every owned file needs a stub at that exact path
+    const stubPaths = new Set(f.stubs.map(s => normalizePath(s.path)));
+    for (const file of f.files) {
+      if (!stubPaths.has(normalizePath(file))) problems.push(`${f.id}: no interface stub for owned file ${file}`);
+    }
+    for (const s of f.stubs) {
+      if (!f.files.map(normalizePath).includes(normalizePath(s.path))) {
+        problems.push(`${f.id}: stub ${s.path} is not an owned file`);
+      }
+    }
   }
   // ownership must be disjoint
   const owner = new Map<string, string>();
@@ -267,6 +277,24 @@ export async function runEncodingAndIR(
   );
   substrate.commit(decisionA, `spec: feature-coded specification (${spec.features.length} nodes)`);
 
+  // ---- Header files: emit interface stubs and gate them alone -------------
+  for (const f of spec.features) writeFiles(job.workspaceDir, f.stubs);
+  const stubDiags = runTsc(job.workspaceDir);
+  if (stubDiags.length) {
+    throw new Error(
+      `interface stubs failed to compile (encoding error):\n- ${stubDiags
+        .map(d => `${d.file}:${d.line} TS${d.code}: ${d.message}`)
+        .join('\n- ')}`,
+    );
+  }
+  const stubNode = substrate.recordNode({
+    type: 'decision',
+    status: 'pass',
+    summary: `interface stubs emitted and compile clean (${spec.features.reduce((n, f) => n + f.stubs.length, 0)} header files)`,
+  });
+  substrate.commit(stubNode, 'spec: interface stubs (header files)');
+  emit('stubs-ready', { files: spec.features.flatMap(f => f.stubs.map(s => s.path)) });
+
   // ---- Phase B: IR generation --------------------------------------------
   job.phase = 'generating-ir';
   emit('phase', { phase: job.phase });
@@ -293,8 +321,52 @@ export async function runEncodingAndIR(
     return { f, content };
   });
 
+  // ---- Cross-suite consistency gate ---------------------------------------
+  // All suites + all stubs typecheck together BEFORE anything freezes. A
+  // suite that calls beyond a declared interface fails here — at gate 1 —
+  // instead of surfacing as an unhealable integration failure after build.
   for (const { f, content } of generated) {
     writeFiles(job.workspaceDir, [{ path: f.testFile, content }]);
+  }
+  let gateDiags = runTsc(job.workspaceDir);
+  if (gateDiags.length) {
+    const byTestFile = new Map<string, string[]>();
+    for (const d of gateDiags) {
+      const file = d.file.replace(/\\/g, '/');
+      if (!byTestFile.has(file)) byTestFile.set(file, []);
+      byTestFile.get(file)!.push(`${file}:${d.line} TS${d.code}: ${d.message}`);
+    }
+    emit('consistency-gate', { pass: false, findings: gateDiags.length, files: [...byTestFile.keys()] });
+    // one feedback retry per offending suite, then hard fail
+    for (const entry of generated) {
+      const msgs = byTestFile.get(entry.f.testFile.replace(/\\/g, '/'));
+      if (!msgs) continue;
+      const content = await llm.generateTests(spec, entry.f, msgs.join('\n'));
+      const problems = validateTestFile(content);
+      if (problems.length) {
+        throw new Error(`IR retry for ${entry.f.id} failed the deterministic gate:\n- ${problems.join('\n- ')}`);
+      }
+      entry.content = content;
+      writeFiles(job.workspaceDir, [{ path: entry.f.testFile, content }]);
+    }
+    gateDiags = runTsc(job.workspaceDir);
+    if (gateDiags.length) {
+      throw new Error(
+        `cross-suite consistency gate failed after retry — the IR would be internally inconsistent:\n- ${gateDiags
+          .map(d => `${d.file}:${d.line} TS${d.code}: ${d.message}`)
+          .join('\n- ')}`,
+      );
+    }
+  }
+  const gateNode = substrate.recordNode({
+    type: 'decision',
+    status: 'pass',
+    summary: 'cross-suite consistency gate: all suites typecheck against the interface stubs',
+  });
+  substrate.commit(gateNode, 'ir: cross-suite consistency gate passed');
+  emit('consistency-gate', { pass: true });
+
+  for (const { f, content } of generated) {
     const fCases = extractCases(f.id, content);
     cases.push(...fCases);
     freezeHashes[f.testFile] = sha256(content);

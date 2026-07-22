@@ -352,7 +352,8 @@ function ReportStage({ job }: { job: Job }) {
       )}
       <p className="stagenote">
         Artifact: <code>{job.workspaceDir}</code> — a git repo whose commits carry supergit node trailers.
-        {' '}<a href={`/api/jobs/${job.id}/ledger`} target="_blank" rel="noreferrer">Download the decision ledger (CSV)</a>.
+        {' '}<a href={`/api/jobs/${job.id}/artifact.zip`}>Download the artifact (.zip — code, frozen tests, ledger, git history)</a>
+        {' '}· <a href={`/api/jobs/${job.id}/ledger`} target="_blank" rel="noreferrer">decision ledger (CSV)</a>.
         The artifact was never wholly regenerated: modifications were bounded to
         {' '}{r.filesTouchedByRha.length > 0 ? r.filesTouchedByRha.join(', ') : 'no files (built clean)'}.
       </p>

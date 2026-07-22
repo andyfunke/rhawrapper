@@ -41,6 +41,13 @@ export interface FeatureNode {
   exports: FeatureExport[];
   /** Environment variables the feature reads, if any. */
   envVars: string[];
+  /**
+   * Interface stubs — the feature's header files. Compilable TS at the
+   * feature's own file paths: exact public signatures, bodies that throw.
+   * Both the frozen suites (via the consistency gate) and the implementation
+   * conform to these, which is what keeps cross-feature contracts consistent.
+   */
+  stubs: GeneratedFile[];
 }
 
 export interface FeatureSpec {
@@ -208,8 +215,12 @@ export interface GeneratedFile {
 export interface LlmClient {
   /** Phase A: prompt -> feature-coded spec. */
   encodeFeatures(prompt: string): Promise<FeatureSpec>;
-  /** Phase B: feature spec -> vitest test file content (strict input isolation). */
-  generateTests(spec: FeatureSpec, feature: FeatureNode): Promise<string>;
+  /**
+   * Phase B: feature spec + interface stubs -> vitest test file content
+   * (strict isolation from implementation; stubs are headers, not impl).
+   * `feedback` carries consistency-gate diagnostics on a retry.
+   */
+  generateTests(spec: FeatureSpec, feature: FeatureNode, feedback?: string): Promise<string>;
   /** Phase C: frozen tests + spec -> implementation files for ONE feature. */
   generateImplementation(
     spec: FeatureSpec,

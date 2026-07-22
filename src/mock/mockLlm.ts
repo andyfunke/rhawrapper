@@ -21,7 +21,58 @@ import type {
   RepairInput,
 } from '../core/types';
 
-const FEATURES: FeatureNode[] = [
+const STUBS: Record<string, GeneratedFile[]> = {
+  F1: [{
+    path: 'src/codec.ts',
+    content: `export function encodeId(_n: number): string { throw new Error('stub: not implemented'); }
+export function decodeId(_s: string): number { throw new Error('stub: not implemented'); }
+`,
+  }],
+  F2: [{
+    path: 'src/store.ts',
+    content: `export type Clock = () => number;
+
+export class MemoryStore<V> {
+  constructor(_clock?: Clock) { throw new Error('stub: not implemented'); }
+  set(_key: string, _value: V, _ttlMs?: number): void { throw new Error('stub: not implemented'); }
+  get(_key: string): V | undefined { throw new Error('stub: not implemented'); }
+  delete(_key: string): boolean { throw new Error('stub: not implemented'); }
+}
+`,
+  }],
+  F3: [{
+    path: 'src/service.ts',
+    content: `import type { Clock } from './store';
+
+export interface ShortenOptions {
+  alias?: string;
+  ttlMs?: number;
+}
+
+export class Shortener {
+  constructor(_clock?: Clock) { throw new Error('stub: not implemented'); }
+  shorten(_url: string, _options?: ShortenOptions): string { throw new Error('stub: not implemented'); }
+  resolve(_code: string): string | undefined { throw new Error('stub: not implemented'); }
+}
+`,
+  }],
+  F4: [{
+    path: 'src/stats.ts',
+    content: `export interface TopEntry {
+  code: string;
+  hits: number;
+}
+
+export class StatsTracker {
+  record(_code: string): void { throw new Error('stub: not implemented'); }
+  count(_code: string): number { throw new Error('stub: not implemented'); }
+  top(_n: number): TopEntry[] { throw new Error('stub: not implemented'); }
+}
+`,
+  }],
+};
+
+const FEATURES: Array<Omit<FeatureNode, 'stubs'>> = [
   {
     id: 'F1',
     name: 'Base62 codec',
@@ -420,7 +471,15 @@ export class MockLlm implements LlmClient {
     return {
       title: 'URL Shortener Library',
       prompt,
-      features: FEATURES.map(f => ({ ...f, deps: [...f.deps], files: [...f.files], edgeCases: [...f.edgeCases], exports: f.exports.map(e => ({ ...e })), envVars: [...f.envVars] })),
+      features: FEATURES.map(f => ({
+        ...f,
+        deps: [...f.deps],
+        files: [...f.files],
+        edgeCases: [...f.edgeCases],
+        exports: f.exports.map(e => ({ ...e })),
+        envVars: [...f.envVars],
+        stubs: (STUBS[f.id] ?? []).map(s => ({ ...s })),
+      })),
     };
   }
 

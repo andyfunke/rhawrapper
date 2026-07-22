@@ -54,9 +54,12 @@ describe('full pipeline (mock llm)', () => {
     expect(job.spec!.features.map(f => f.id)).toEqual(['F1', 'F2', 'F3', 'F4']);
     expect(job.manifest!.cases.length).toBeGreaterThan(15);
     expect(job.manifest!.cases.some(c => c.kind === 'edge')).toBe(true);
-    // IR exists on disk before any implementation does — strict input isolation
+    // IR exists on disk before any implementation does — strict input
+    // isolation. src/ holds only header stubs at this point, and the suites
+    // typechecked against them (cross-suite consistency gate).
     expect(fs.existsSync(path.join(WS, 'tests/f1-codec.test.ts'))).toBe(true);
-    expect(fs.existsSync(path.join(WS, 'src/codec.ts'))).toBe(false);
+    expect(fs.readFileSync(path.join(WS, 'src/codec.ts'), 'utf8')).toContain('stub: not implemented');
+    expect(substrate.allRows().some(r => r.summary.includes('consistency gate'))).toBe(true);
     frozenHashes = { ...job.manifest!.freezeHashes };
     // ledger has spec/test nodes and forward dependency edges
     const rows = substrate.allRows();

@@ -2,7 +2,9 @@
  * HTTP surface: REST + SSE. Serves the built web UI from web/dist.
  */
 import express from 'express';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JobManager } from './jobs';
@@ -76,6 +78,31 @@ app.get('/api/jobs/:id/ledger', (req, res) => {
     return;
   }
   res.type('text/csv').send(csv);
+});
+
+// Export the artifact: the full workspace including tests, .supergit and the
+// git history (the supergit substrate travels with the code). node_modules
+// (vitest cache) is excluded.
+app.get('/api/jobs/:id/artifact.zip', (req, res) => {
+  const state = manager.get(req.params.id);
+  if (!state || !fs.existsSync(state.workspaceDir)) {
+    res.status(404).json({ error: 'no workspace for this job' });
+    return;
+  }
+  const out = path.join(os.tmpdir(), `rha-artifact-${state.id}-${Date.now()}.zip`);
+  try {
+    execFileSync('zip', ['-qr', out, '.', '-x', 'node_modules/*'], {
+      cwd: state.workspaceDir,
+      timeout: 60_000,
+    });
+  } catch (e) {
+    res.status(500).json({ error: `zip failed: ${e instanceof Error ? e.message : String(e)}` });
+    return;
+  }
+  const nice = (state.title || 'artifact').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+  res.download(out, `${nice || 'artifact'}-${state.id}.zip`, () => {
+    try { fs.unlinkSync(out); } catch { /* ignore */ }
+  });
 });
 
 app.get('/api/jobs/:id/events', (req, res) => {

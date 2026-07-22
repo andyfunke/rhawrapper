@@ -12,7 +12,7 @@ import {
 } from '../src/core/pipeline';
 
 function feature(partial: Partial<FeatureNode> & { id: string }): FeatureNode {
-  return {
+  const base: FeatureNode = {
     name: partial.id,
     description: 'x',
     parentId: null,
@@ -22,8 +22,11 @@ function feature(partial: Partial<FeatureNode> & { id: string }): FeatureNode {
     edgeCases: ['e1'],
     exports: [],
     envVars: [],
+    stubs: [],
     ...partial,
   };
+  if (!partial.stubs) base.stubs = base.files.map(p => ({ path: p, content: '' }));
+  return base;
 }
 
 describe('feature tree', () => {

@@ -37,7 +37,7 @@ const FEATURE_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['id', 'name', 'description', 'parentId', 'deps', 'files', 'testFile', 'edgeCases', 'exports', 'envVars'],
+        required: ['id', 'name', 'description', 'parentId', 'deps', 'files', 'testFile', 'edgeCases', 'exports', 'envVars', 'stubs'],
         properties: {
           id: { type: 'string' },
           name: { type: 'string' },
@@ -57,6 +57,15 @@ const FEATURE_SCHEMA = {
             },
           },
           envVars: { type: 'array', items: { type: 'string' } },
+          stubs: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['path', 'content'],
+              properties: { path: { type: 'string' }, content: { type: 'string' } },
+            },
+          },
         },
       },
     },
@@ -117,8 +126,8 @@ export class ClaudeClient implements LlmClient {
     return { title: out.title, prompt, features: out.features };
   }
 
-  async generateTests(spec: FeatureSpec, feature: FeatureNode): Promise<string> {
-    const out = await this.call<{ testFile: string }>(IR_SYSTEM, irUser(spec, feature), TEST_FILE_SCHEMA);
+  async generateTests(spec: FeatureSpec, feature: FeatureNode, feedback?: string): Promise<string> {
+    const out = await this.call<{ testFile: string }>(IR_SYSTEM, irUser(spec, feature, feedback), TEST_FILE_SCHEMA);
     return out.testFile;
   }
 
