@@ -170,6 +170,31 @@ export interface RepairEpisode {
   summary: string;
 }
 
+/**
+ * One entry per feature node still failing when RHA stops — the "surface to
+ * user" document. Rendered in the UI, written to .supergit/escalation.md
+ * (so it travels in the export), and recorded in the ledger.
+ */
+export interface EscalationEntry {
+  featureId: string;
+  featureName: string;
+  bugClass: BugClass;
+  /** Bounded repair attempts spent on this node before stopping. */
+  attempts: number;
+  findings: Finding[];
+  /**
+   * True when non-runtime findings (tsc/taxonomy) point INTO the frozen IR:
+   * the suite itself doesn't hold against the declared interfaces. That is a
+   * contract problem — unhealable by code repair, by design.
+   */
+  frozenContractFindings: boolean;
+  /** Suspected cross-feature contract skew (green dependencies named). */
+  suspectedContractSkew: { withFeatures: string[]; evidence: string } | null;
+  /** Ledger trail of the node's last error (causal lineage). */
+  ledgerTrail: string[];
+  recommendation: string;
+}
+
 export interface JobReport {
   totalTests: number;
   passed: number;
@@ -179,7 +204,23 @@ export interface JobReport {
   wholeArtifactRegenerated: false; // structurally impossible; asserted in report
   ledgerRows: number;
   commits: number;
+  escalations: EscalationEntry[];
 }
+
+/** Token expenditure of a single LLM call. */
+export interface LlmCallRecord {
+  ts: string;
+  op: 'encode' | 'ir' | 'build' | 'repair';
+  featureId: string | null;
+  model: string;
+  ms: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+export type UsageSink = (record: LlmCallRecord) => void;
 
 export interface JobEvent {
   seq: number;
@@ -201,6 +242,7 @@ export interface JobState {
   report: JobReport | null;
   error: string | null;
   events: JobEvent[];
+  llmUsage: LlmCallRecord[];
 }
 
 // ---------------------------------------------------------------------------

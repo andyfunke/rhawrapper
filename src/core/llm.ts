@@ -8,8 +8,10 @@ import type {
   FeatureNode,
   FeatureSpec,
   GeneratedFile,
+  LlmCallRecord,
   LlmClient,
   RepairInput,
+  UsageSink,
 } from './types';
 import {
   BUILD_SYSTEM,
@@ -99,7 +101,16 @@ const FILES_SCHEMA = {
 export class ClaudeClient implements LlmClient {
   private client = new Anthropic();
 
-  private async call<T>(system: string, user: string, schema: object): Promise<T> {
+  constructor(private onUsage?: UsageSink) {}
+
+  private async call<T>(
+    op: LlmCallRecord['op'],
+    featureId: string | null,
+    system: string,
+    user: string,
+    schema: object,
+  ): Promise<T> {
+    const started = Date.now();
     const stream = this.client.messages.stream({
       model: MODEL,
       max_tokens: 64000,
@@ -109,6 +120,17 @@ export class ClaudeClient implements LlmClient {
       messages: [{ role: 'user', content: user }],
     });
     const msg = await stream.finalMessage();
+    this.onUsage?.({
+      ts: new Date().toISOString(),
+      op,
+      featureId,
+      model: msg.model ?? MODEL,
+      ms: Date.now() - started,
+      inputTokens: msg.usage?.input_tokens ?? 0,
+      outputTokens: msg.usage?.output_tokens ?? 0,
+      cacheReadTokens: msg.usage?.cache_read_input_tokens ?? 0,
+      cacheWriteTokens: msg.usage?.cache_creation_input_tokens ?? 0,
+    });
     if (msg.stop_reason === 'refusal') {
       throw new Error('model declined the request (stop_reason: refusal)');
     }
@@ -119,6 +141,8 @@ export class ClaudeClient implements LlmClient {
 
   async encodeFeatures(prompt: string): Promise<FeatureSpec> {
     const out = await this.call<{ title: string; features: FeatureNode[] }>(
+      'encode',
+      null,
       ENCODE_SYSTEM,
       encodeUser(prompt),
       FEATURE_SCHEMA,
@@ -127,7 +151,13 @@ export class ClaudeClient implements LlmClient {
   }
 
   async generateTests(spec: FeatureSpec, feature: FeatureNode, feedback?: string): Promise<string> {
-    const out = await this.call<{ testFile: string }>(IR_SYSTEM, irUser(spec, feature, feedback), TEST_FILE_SCHEMA);
+    const out = await this.call<{ testFile: string }>(
+      'ir',
+      feature.id,
+      IR_SYSTEM,
+      irUser(spec, feature, feedback),
+      TEST_FILE_SCHEMA,
+    );
     return out.testFile;
   }
 
@@ -138,6 +168,8 @@ export class ClaudeClient implements LlmClient {
     dependencyContext: GeneratedFile[],
   ): Promise<GeneratedFile[]> {
     const out = await this.call<{ files: GeneratedFile[] }>(
+      'build',
+      feature.id,
       BUILD_SYSTEM,
       buildUser(spec, feature, frozenTest, dependencyContext),
       FILES_SCHEMA,
@@ -146,7 +178,13 @@ export class ClaudeClient implements LlmClient {
   }
 
   async repair(input: RepairInput): Promise<GeneratedFile[]> {
-    const out = await this.call<{ files: GeneratedFile[] }>(RHA_SYSTEM, rhaUser(input), FILES_SCHEMA);
+    const out = await this.call<{ files: GeneratedFile[] }>(
+      'repair',
+      input.feature.id,
+      RHA_SYSTEM,
+      rhaUser(input),
+      FILES_SCHEMA,
+    );
     return out.files;
   }
 }

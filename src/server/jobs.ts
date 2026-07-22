@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { JobEvent, JobState, LlmClient } from '../core/types';
+import type { JobEvent, JobState, LlmClient, UsageSink } from '../core/types';
 import { Substrate } from '../core/substrate';
 import { runBuild, runEncodingAndIR } from '../core/pipeline';
 import { applyRha } from '../core/rha';
@@ -21,10 +21,10 @@ interface JobRecord {
   seq: number;
 }
 
-async function makeLlm(): Promise<LlmClient> {
-  if (process.env.MOCK_LLM === '1') return new MockLlm();
+async function makeLlm(onUsage: UsageSink): Promise<LlmClient> {
+  if (process.env.MOCK_LLM === '1') return new MockLlm(onUsage);
   const { ClaudeClient } = await import('../core/llm');
-  return new ClaudeClient();
+  return new ClaudeClient(onUsage);
 }
 
 /** Phases where an LLM call may be in flight — not survivable across restarts. */
@@ -52,6 +52,7 @@ export class JobManager {
       try {
         const state = JSON.parse(fs.readFileSync(jobFile, 'utf8')) as JobState;
         state.workspaceDir = path.join(root, id); // tolerate a moved checkout
+        state.llmUsage ??= []; // jobs persisted before metering existed
         if (ACTIVE_PHASES.has(state.phase)) {
           state.phase = 'failed';
           state.error = 'server restarted mid-phase; workspace and ledger preserved on disk';
@@ -125,6 +126,7 @@ export class JobManager {
       report: null,
       error: null,
       events: [],
+      llmUsage: [],
     };
     const rec: JobRecord = { state, substrate: null, listeners: new Set(), seq: 0 };
     this.jobs.set(id, rec);
@@ -141,10 +143,23 @@ export class JobManager {
     };
   }
 
+  private usageSinkFor(rec: JobRecord): UsageSink {
+    const emit = this.emitFor(rec);
+    return record => {
+      rec.state.llmUsage.push(record);
+      emit('llm-usage', {
+        op: record.op,
+        featureId: record.featureId,
+        inputTokens: record.inputTokens,
+        outputTokens: record.outputTokens,
+      });
+    };
+  }
+
   private async runIrPhase(rec: JobRecord): Promise<void> {
     const emit = this.emitFor(rec);
     try {
-      const llm = await makeLlm();
+      const llm = await makeLlm(this.usageSinkFor(rec));
       const { substrate } = await runEncodingAndIR(rec.state, llm, emit);
       rec.substrate = substrate;
     } catch (e) {
@@ -173,7 +188,7 @@ export class JobManager {
   private async runBuildPhase(rec: JobRecord): Promise<void> {
     const emit = this.emitFor(rec);
     try {
-      const llm = await makeLlm();
+      const llm = await makeLlm(this.usageSinkFor(rec));
       await runBuild(rec.state, rec.substrate!, llm, emit);
     } catch (e) {
       this.fail(rec, e);
@@ -183,7 +198,7 @@ export class JobManager {
   private async runRhaPhase(rec: JobRecord): Promise<void> {
     const emit = this.emitFor(rec);
     try {
-      const llm = await makeLlm();
+      const llm = await makeLlm(this.usageSinkFor(rec));
       rec.state.phase = 'healing';
       emit('phase', { phase: 'healing' });
       const report = await applyRha(

@@ -22,6 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  EscalationEntry,
   Finding,
   IRManifest,
   FeatureSpec,
@@ -280,23 +281,123 @@ export async function applyRha(
     });
   }
 
-  // --- final proof: the whole frozen corpus
-  const finalRun = runVitest(dir);
+  // --- final proof: the whole frozen corpus + detectors
+  const final = fullSweep(dir, manifest);
   const done = substrate.recordNode({
     type: 'result',
-    status: finalRun.failed === 0 && finalRun.passed > 0 ? 'pass' : 'fail',
-    summary: `RHA complete: ${finalRun.passed} passed, ${finalRun.failed} failed across the frozen corpus`,
+    status: final.totalFailed === 0 && final.totalPassed > 0 ? 'pass' : 'fail',
+    summary: `RHA complete: ${final.totalPassed} passed, ${final.totalFailed} failed across the frozen corpus`,
   });
-  substrate.commit(done, `rha: complete (${finalRun.passed} passed, ${finalRun.failed} failed)`);
+  substrate.commit(done, `rha: complete (${final.totalPassed} passed, ${final.totalFailed} failed)`);
+
+  // --- escalation report: everything still failing, surfaced properly
+  const escalations = buildEscalations(spec, final, attemptsByFeature, substrate);
+  if (escalations.length) {
+    fs.writeFileSync(path.join(dir, '.supergit', 'escalation.md'), renderEscalationMd(spec, escalations));
+    const escNode = substrate.recordNode({
+      type: 'decision',
+      status: 'fail',
+      artifactPath: '.supergit/escalation.md',
+      summary: `escalation report: ${escalations.length} node(s) surfaced to user`,
+    });
+    substrate.commit(escNode, `rha: escalation report (${escalations.length} nodes)`);
+    emit('escalation', { nodes: escalations.map(e => e.featureId) });
+  }
 
   return {
-    totalTests: finalRun.passed + finalRun.failed,
-    passed: finalRun.passed,
-    failed: finalRun.failed,
+    totalTests: final.totalPassed + final.totalFailed,
+    passed: final.totalPassed,
+    failed: final.totalFailed,
     episodes,
     filesTouchedByRha: [...filesTouched],
     wholeArtifactRegenerated: false,
     ledgerRows: substrate.allRows().length,
     commits: substrate.commitCount,
+    escalations,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Escalation report
+// ---------------------------------------------------------------------------
+
+export function buildEscalations(
+  spec: FeatureSpec,
+  final: Sweep,
+  attemptsByFeature: Map<string, number>,
+  substrate: Substrate,
+): EscalationEntry[] {
+  const entries: EscalationEntry[] = [];
+  const failingSuites = new Set(
+    final.findings.filter(f => f.bugClass === 'test-failure').map(f => f.featureId),
+  );
+  for (const [featureId, findings] of final.byFeature) {
+    if (featureId === '(unbound)') continue;
+    const feature = spec.features.find(f => f.id === featureId)!;
+    // Non-runtime findings (tsc/taxonomy) that point INTO the frozen IR mean
+    // the suite itself doesn't hold against the declared interfaces: a
+    // contract problem, unhealable by bounded code repair BY DESIGN.
+    const frozenFindings = findings.filter(
+      f => f.bugClass !== 'test-failure' && f.file.startsWith('tests/'),
+    );
+    const greenDeps = feature.deps.filter(d => !failingSuites.has(d) &&
+      !final.findings.some(f => f.featureId === d));
+    const skew = frozenFindings.length && greenDeps.length
+      ? {
+          withFeatures: greenDeps,
+          evidence: frozenFindings[0].message,
+        }
+      : null;
+    const lastError = substrate.latest('error', featureId);
+    const attempts = attemptsByFeature.get(featureId) ?? 0;
+    entries.push({
+      featureId,
+      featureName: feature.name,
+      bugClass: dominantClass(findings),
+      attempts,
+      findings,
+      frozenContractFindings: frozenFindings.length > 0,
+      suspectedContractSkew: skew,
+      ledgerTrail: lastError ? substrate.lineage(lastError.id) : [],
+      recommendation: skew
+        ? `The frozen contract is internally inconsistent: ${featureId}'s suite calls an interface its green dependencies (${skew.withFeatures.join(', ')}) do not declare. Code repair cannot fix a contract, so RHA correctly stopped. Re-run the job — interface stubs and the cross-suite consistency gate now reject this class at gate 1.`
+        : frozenFindings.length
+          ? `Findings live in the frozen IR itself; RHA may not modify tests, so this requires human review of the contract.`
+          : attempts > 0
+            ? `Bounded repair did not converge within the attempt budget. Review the node's ledger trail and its frozen suite; the failure is localized to ${feature.files.join(', ')}.`
+            : `Node was never repaired (a prior node exhausted the episode budget first). Re-running RHA may heal it.`,
+    });
+  }
+  return entries;
+}
+
+export function renderEscalationMd(spec: FeatureSpec, entries: EscalationEntry[]): string {
+  const lines: string[] = [
+    `# Escalation report — ${spec.title}`,
+    ``,
+    `RHA stopped with ${entries.length} feature node(s) unhealed. Nothing was regenerated and the frozen IR was not modified; the findings below are surfaced for human judgment.`,
+    ``,
+  ];
+  for (const e of entries) {
+    lines.push(
+      `## ${e.featureId} — ${e.featureName}`,
+      ``,
+      `- dominant bug class: \`${e.bugClass}\``,
+      `- bounded repair attempts: ${e.attempts}`,
+      `- frozen-contract findings: ${e.frozenContractFindings ? 'yes' : 'no'}`,
+      e.suspectedContractSkew
+        ? `- suspected contract skew with: ${e.suspectedContractSkew.withFeatures.join(', ')} — "${e.suspectedContractSkew.evidence}"`
+        : `- suspected contract skew: none detected`,
+      ``,
+      `**Recommendation:** ${e.recommendation}`,
+      ``,
+      `### Findings`,
+      ...e.findings.map(f => `- [${f.bugClass}] ${f.file}${f.line ? ':' + f.line : ''}${f.testName ? ' (' + f.testName + ')' : ''} — ${f.message.split('\n')[0].slice(0, 200)}`),
+      ``,
+      `### Ledger trail`,
+      ...e.ledgerTrail.map(l => `- ${l}`),
+      ``,
+    );
+  }
+  return lines.join('\n');
 }

@@ -40,13 +40,15 @@ afterAll(() => {
 });
 
 describe('full pipeline (mock llm)', () => {
-  const llm = new MockLlm();
+  const usage: { op: string }[] = [];
+  const llm = new MockLlm(r => usage.push(r));
 
   it('Phase A+B: encodes features and generates the IR artifact', async () => {
     job = {
       id: 'e2e', title: '', prompt: 'A URL shortener library with TTL and hit stats.',
       phase: 'created', createdAt: new Date().toISOString(), workspaceDir: WS,
-      spec: null, manifest: null, buildResults: [], report: null, error: null, events: [],
+      spec: null, manifest: null, buildResults: [], report: null, error: null,
+      events: [], llmUsage: [],
     };
     ({ substrate } = await runEncodingAndIR(job, llm, emit));
 
@@ -121,5 +123,12 @@ describe('full pipeline (mock llm)', () => {
     // supergit sync: every repair commit carries the node trailer
     const log = substrate.git(['log', '--format=%B']);
     expect(log).toContain(`Supergit-Node: ${repairRow!.id}`);
+
+    // a healed run escalates nothing, and every LLM call was metered:
+    // 1 encode + 4 ir + 4 build + 3 repair
+    expect(report.escalations).toEqual([]);
+    expect(usage.map(u => u.op).sort()).toEqual(
+      ['build', 'build', 'build', 'build', 'encode', 'ir', 'ir', 'ir', 'ir', 'repair', 'repair', 'repair'],
+    );
   }, 240_000);
 });

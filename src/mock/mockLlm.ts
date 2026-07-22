@@ -17,8 +17,10 @@ import type {
   FeatureNode,
   FeatureSpec,
   GeneratedFile,
+  LlmCallRecord,
   LlmClient,
   RepairInput,
+  UsageSink,
 } from '../core/types';
 
 const STUBS: Record<string, GeneratedFile[]> = {
@@ -466,8 +468,33 @@ const REPAIR_OUTPUT: Record<string, GeneratedFile[]> = {
   F4: [{ path: 'src/stats.ts', content: STATS_OK }],
 };
 
+const MOCK_TOKENS: Record<LlmCallRecord['op'], [number, number]> = {
+  encode: [800, 1500],
+  ir: [1200, 900],
+  build: [2500, 1400],
+  repair: [3000, 800],
+};
+
 export class MockLlm implements LlmClient {
+  constructor(private onUsage?: UsageSink) {}
+
+  private meter(op: LlmCallRecord['op'], featureId: string | null) {
+    const [inp, out] = MOCK_TOKENS[op];
+    this.onUsage?.({
+      ts: new Date().toISOString(),
+      op,
+      featureId,
+      model: 'mock-fixture',
+      ms: 1,
+      inputTokens: inp,
+      outputTokens: out,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    });
+  }
+
   async encodeFeatures(prompt: string): Promise<FeatureSpec> {
+    this.meter('encode', null);
     return {
       title: 'URL Shortener Library',
       prompt,
@@ -484,6 +511,7 @@ export class MockLlm implements LlmClient {
   }
 
   async generateTests(_spec: FeatureSpec, feature: FeatureNode): Promise<string> {
+    this.meter('ir', feature.id);
     const t = TESTS[feature.id];
     if (!t) throw new Error(`mock has no IR fixture for ${feature.id}`);
     return t;
@@ -493,12 +521,14 @@ export class MockLlm implements LlmClient {
     _spec: FeatureSpec,
     feature: FeatureNode,
   ): Promise<GeneratedFile[]> {
+    this.meter('build', feature.id);
     const files = BUILD_OUTPUT[feature.id];
     if (!files) throw new Error(`mock has no build fixture for ${feature.id}`);
     return files.map(f => ({ ...f }));
   }
 
   async repair(input: RepairInput): Promise<GeneratedFile[]> {
+    this.meter('repair', input.feature.id);
     const files = REPAIR_OUTPUT[input.feature.id];
     if (!files) throw new Error(`mock has no repair fixture for ${input.feature.id}`);
     return files.map(f => ({ ...f }));

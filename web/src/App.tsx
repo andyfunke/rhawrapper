@@ -15,6 +15,29 @@ interface FeatureNode {
 
 interface IRCase { featureId: string; name: string; kind: string }
 
+interface Escalation {
+  featureId: string;
+  featureName: string;
+  bugClass: string;
+  attempts: number;
+  findings: { bugClass: string; file: string; line: number | null; message: string; testName?: string }[];
+  frozenContractFindings: boolean;
+  suspectedContractSkew: { withFeatures: string[]; evidence: string } | null;
+  ledgerTrail: string[];
+  recommendation: string;
+}
+
+interface LlmCall {
+  op: 'encode' | 'ir' | 'build' | 'repair';
+  featureId: string | null;
+  model: string;
+  ms: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
 interface Job {
   id: string;
   title: string;
@@ -30,8 +53,31 @@ interface Job {
     episodes: { episode: number; featureId: string; bugClass: string; attempt: number; outcome: string; parentRecheck: string; summary: string }[];
     filesTouchedByRha: string[];
     ledgerRows: number; commits: number;
+    escalations: Escalation[];
   } | null;
   error: string | null;
+  llmUsage: LlmCall[];
+}
+
+// Opus 4.8 list pricing per token; only applied when the call's model matches.
+const OPUS48 = { in: 5 / 1e6, out: 25 / 1e6, cacheRead: 0.5 / 1e6, cacheWrite: 6.25 / 1e6 };
+
+function usageTotals(calls: LlmCall[]) {
+  const t = { calls: calls.length, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, priced: 0 };
+  for (const c of calls) {
+    t.input += c.inputTokens; t.output += c.outputTokens;
+    t.cacheRead += c.cacheReadTokens; t.cacheWrite += c.cacheWriteTokens;
+    if (c.model.startsWith('claude-opus-4-8')) {
+      t.priced++;
+      t.cost += c.inputTokens * OPUS48.in + c.outputTokens * OPUS48.out
+        + c.cacheReadTokens * OPUS48.cacheRead + c.cacheWriteTokens * OPUS48.cacheWrite;
+    }
+  }
+  return t;
+}
+
+function fmtTokens(n: number): string {
+  return n >= 1000 ? (n / 1000).toFixed(n >= 100_000 ? 0 : 1) + 'k' : String(n);
 }
 
 interface JobEvent { seq: number; ts: string; kind: string; data: Record<string, unknown> }
@@ -176,6 +222,7 @@ function JobView({ job, onChange }: { job: Job; onChange: () => Promise<void> })
       <header className="jobhead">
         <h2>{job.title || 'Untitled artifact'}</h2>
         <code className="jid">{job.id}</code>
+        <TokenMeter calls={job.llmUsage ?? []} />
       </header>
       <Stepper step={step} phase={job.phase} />
       {job.error && <div className="error">✕ {job.error}</div>}
@@ -350,6 +397,8 @@ function ReportStage({ job }: { job: Job }) {
           </tbody>
         </table>
       )}
+      <EscalationReport escalations={r.escalations ?? []} />
+      <MetricsPanel calls={job.llmUsage ?? []} />
       <p className="stagenote">
         Artifact: <code>{job.workspaceDir}</code> — a git repo whose commits carry supergit node trailers.
         {' '}<a href={`/api/jobs/${job.id}/artifact.zip`}>Download the artifact (.zip — code, frozen tests, ledger, git history)</a>
@@ -358,6 +407,100 @@ function ReportStage({ job }: { job: Job }) {
         {' '}{r.filesTouchedByRha.length > 0 ? r.filesTouchedByRha.join(', ') : 'no files (built clean)'}.
       </p>
     </section>
+  );
+}
+
+function TokenMeter({ calls }: { calls: LlmCall[] }) {
+  if (!calls.length) return null;
+  const t = usageTotals(calls);
+  return (
+    <span className="tokenmeter" title="LLM expenditure for this job (live)">
+      {t.calls} calls · {fmtTokens(t.input)} in / {fmtTokens(t.output)} out
+      {t.priced > 0 && <> · ~${t.cost.toFixed(2)}</>}
+    </span>
+  );
+}
+
+function MetricsPanel({ calls }: { calls: LlmCall[] }) {
+  if (!calls.length) return null;
+  const ops: LlmCall['op'][] = ['encode', 'ir', 'build', 'repair'];
+  const t = usageTotals(calls);
+  return (
+    <>
+      <h3 className="sechead">Token expenditure</h3>
+      <table className="authtable">
+        <thead><tr><th>phase</th><th>calls</th><th>input</th><th>output</th><th>time</th><th>est. cost</th></tr></thead>
+        <tbody>
+          {ops.map(op => {
+            const sub = calls.filter(c => c.op === op);
+            if (!sub.length) return null;
+            const s = usageTotals(sub);
+            const ms = sub.reduce((n, c) => n + c.ms, 0);
+            return (
+              <tr key={op}>
+                <td><code>{op}</code></td>
+                <td>{s.calls}</td>
+                <td>{fmtTokens(s.input)}</td>
+                <td>{fmtTokens(s.output)}</td>
+                <td>{(ms / 1000).toFixed(0)}s</td>
+                <td>{s.priced ? '$' + s.cost.toFixed(2) : '—'}</td>
+              </tr>
+            );
+          })}
+          <tr className="totalrow">
+            <td>total</td>
+            <td>{t.calls}</td>
+            <td>{fmtTokens(t.input)}</td>
+            <td>{fmtTokens(t.output)}</td>
+            <td>{(calls.reduce((n, c) => n + c.ms, 0) / 1000).toFixed(0)}s</td>
+            <td>{t.priced ? '$' + t.cost.toFixed(2) : '—'}</td>
+          </tr>
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function EscalationReport({ escalations }: { escalations: Escalation[] }) {
+  if (!escalations.length) return null;
+  return (
+    <>
+      <h3 className="sechead">Escalation report — surfaced for your judgment</h3>
+      <p className="stagenote">
+        RHA stopped without healing these nodes. Nothing was regenerated and the frozen IR was not
+        modified; each entry explains why bounded repair could not proceed and what to do.
+        This report is also in the artifact export as <code>.supergit/escalation.md</code>.
+      </p>
+      {escalations.map(e => (
+        <div className="card esc" key={e.featureId}>
+          <div className="cardhead">
+            <b>{e.featureId}</b> {e.featureName}
+            <span className="deps"><code>{e.bugClass}</code> · {e.attempts} repair attempt{e.attempts === 1 ? '' : 's'}</span>
+          </div>
+          {e.suspectedContractSkew && (
+            <p className="skew">
+              ⚠ suspected contract skew with {e.suspectedContractSkew.withFeatures.join(', ')} —
+              “{e.suspectedContractSkew.evidence.slice(0, 160)}”
+            </p>
+          )}
+          <p className="rec">{e.recommendation}</p>
+          <details>
+            <summary>{e.findings.length} finding(s)</summary>
+            <ul>
+              {e.findings.slice(0, 12).map((f, i) => (
+                <li key={i}><i className="k-edge">{f.bugClass}</i> <code>{f.file}{f.line ? ':' + f.line : ''}</code> {f.testName ? `(${f.testName}) ` : ''}{f.message.split('\n')[0].slice(0, 140)}</li>
+              ))}
+            </ul>
+          </details>
+          {e.ledgerTrail.length > 0 && (
+            <details>
+              <summary>ledger trail</summary>
+              <ul>{e.ledgerTrail.map((l, i) => <li key={i}><code>{l}</code></li>)}</ul>
+            </details>
+          )}
+        </div>
+      ))}
+    </>
   );
 }
 
