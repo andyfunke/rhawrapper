@@ -23,6 +23,8 @@ import {
 } from './prompts';
 
 const MODEL = process.env.RHA_MODEL || 'claude-opus-4-8';
+/** low|medium|high|xhigh|max — trade generation depth for latency. */
+const EFFORT = (process.env.RHA_EFFORT || 'xhigh') as 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 const FEATURE_SCHEMA = {
   type: 'object',
@@ -93,7 +95,7 @@ export class ClaudeClient implements LlmClient {
       model: MODEL,
       max_tokens: 64000,
       thinking: { type: 'adaptive' },
-      output_config: { effort: 'xhigh', format: { type: 'json_schema', schema } } as any,
+      output_config: { effort: EFFORT, format: { type: 'json_schema', schema } } as any,
       system,
       messages: [{ role: 'user', content: user }],
     });

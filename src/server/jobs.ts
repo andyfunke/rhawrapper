@@ -3,6 +3,7 @@
  * gates in between the automated phases. Everything else is automatic.
  */
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JobEvent, JobState, LlmClient } from '../core/types';
@@ -26,8 +27,58 @@ async function makeLlm(): Promise<LlmClient> {
   return new ClaudeClient();
 }
 
+/** Phases where an LLM call may be in flight — not survivable across restarts. */
+const ACTIVE_PHASES = new Set(['created', 'encoding', 'generating-ir', 'building', 'healing']);
+
 export class JobManager {
   private jobs = new Map<string, JobRecord>();
+
+  constructor() {
+    this.restore();
+  }
+
+  /**
+   * Reload persisted jobs from workspaces/<id>/.supergit/job.json. Jobs that
+   * were mid-phase when the server stopped are marked failed (their LLM call
+   * died with the process); jobs at a gate or terminal state restore fully —
+   * the substrate reopens from the on-disk ledger, so approvals still work.
+   */
+  private restore(): void {
+    const root = path.join(ROOT, 'workspaces');
+    if (!fs.existsSync(root)) return;
+    for (const id of fs.readdirSync(root)) {
+      const jobFile = path.join(root, id, '.supergit', 'job.json');
+      if (!fs.existsSync(jobFile)) continue;
+      try {
+        const state = JSON.parse(fs.readFileSync(jobFile, 'utf8')) as JobState;
+        state.workspaceDir = path.join(root, id); // tolerate a moved checkout
+        if (ACTIVE_PHASES.has(state.phase)) {
+          state.phase = 'failed';
+          state.error = 'server restarted mid-phase; workspace and ledger preserved on disk';
+        }
+        let substrate: Substrate | null = null;
+        try {
+          substrate = Substrate.open(state.workspaceDir);
+        } catch {
+          /* no ledger yet */
+        }
+        const seq = state.events.length ? state.events[state.events.length - 1].seq : 0;
+        this.jobs.set(state.id, { state, substrate, listeners: new Set(), seq });
+      } catch {
+        /* unreadable job.json — leave the workspace alone, skip */
+      }
+    }
+  }
+
+  private persist(rec: JobRecord): void {
+    try {
+      const dir = path.join(rec.state.workspaceDir, '.supergit');
+      if (!fs.existsSync(dir)) return; // workspace not scaffolded yet
+      fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(rec.state, null, 2));
+    } catch {
+      /* persistence is best-effort; the run itself must not die on it */
+    }
+  }
 
   list(): JobState[] {
     return [...this.jobs.values()].map(r => r.state);
@@ -86,6 +137,7 @@ export class JobManager {
       const ev: JobEvent = { seq: ++rec.seq, ts: new Date().toISOString(), kind, data };
       rec.state.events.push(ev);
       for (const l of rec.listeners) l(ev);
+      this.persist(rec);
     };
   }
 

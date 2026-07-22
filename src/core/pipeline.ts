@@ -31,6 +31,35 @@ import { runVitest, scaffoldWorkspace, sha256, toFeatureResult } from './sandbox
 
 export type Emit = (kind: string, data?: Record<string, unknown>) => void;
 
+/** Max concurrent LLM calls during fan-out phases. */
+export function concurrency(): number {
+  const n = Number(process.env.RHA_CONCURRENCY || 4);
+  return Number.isInteger(n) && n > 0 ? n : 4;
+}
+
+/**
+ * Run `fn` over `items` with at most `limit` in flight. Results keep the
+ * input order, so ledger recording stays deterministic even though the
+ * network calls overlap.
+ */
+export async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const i = next++;
+      if (i >= items.length) return;
+      results[i] = await fn(items[i]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 // ---------------------------------------------------------------------------
 // Feature-tree utilities
 // ---------------------------------------------------------------------------
@@ -244,7 +273,12 @@ export async function runEncodingAndIR(
 
   const cases: IRTestCase[] = [];
   const freezeHashes: Record<string, string> = {};
-  for (const f of topoOrder(spec.features)) {
+
+  // Suites are independent by construction (strict input isolation: each is
+  // derived from the spec alone), so generation fans out. Only the network
+  // calls overlap — validation runs per task, and everything that touches
+  // the ledger or git happens in the serial pass below, in topo order.
+  const generated = await mapLimit(topoOrder(spec.features), concurrency(), async f => {
     let content = await llm.generateTests(spec, f);
     let problems = validateTestFile(content);
     if (problems.length) {
@@ -255,6 +289,11 @@ export async function runEncodingAndIR(
         throw new Error(`IR for ${f.id} failed the deterministic gate:\n- ${problems.join('\n- ')}`);
       }
     }
+    emit('ir-generated', { featureId: f.id });
+    return { f, content };
+  });
+
+  for (const { f, content } of generated) {
     writeFiles(job.workspaceDir, [{ path: f.testFile, content }]);
     const fCases = extractCases(f.id, content);
     cases.push(...fCases);
@@ -337,23 +376,42 @@ export async function runBuild(
   emit('phase', { phase: job.phase });
   job.buildResults = [];
 
+  // Group features by dependency depth: everything in a level is mutually
+  // independent, so implementation generation fans out within a level while
+  // levels themselves run in order (a dependent always finds its deps'
+  // files on disk). Writes, ledger nodes, commits and authentication stay
+  // serial per level, in topo order, for a deterministic record.
+  const depth = depthOf(spec.features);
+  const levels: FeatureNode[][] = [];
   for (const f of topoOrder(spec.features)) {
-    await new Promise<void>(r => setImmediate(r)); // let SSE flush between features
-    verifyFreeze(job.workspaceDir, manifest);
-    const frozenTest = fs.readFileSync(path.join(job.workspaceDir, f.testFile), 'utf8');
-    const depFiles = f.deps.flatMap(d => spec.features.find(x => x.id === d)!.files);
-    const depContext = readFiles(job.workspaceDir, depFiles);
+    const d = depth.get(f.id)!;
+    (levels[d] ??= []).push(f);
+  }
 
-    emit('build-feature', { featureId: f.id, name: f.name });
-    let files = await llm.generateImplementation(spec, f, frozenTest, depContext);
-    let violations = boundaryViolations(files, f);
-    if (violations.length) {
-      files = await llm.generateImplementation(spec, f, frozenTest, depContext);
-      violations = boundaryViolations(files, f);
+  for (const level of levels) {
+    if (!level) continue;
+    verifyFreeze(job.workspaceDir, manifest);
+
+    const generated = await mapLimit(level, concurrency(), async f => {
+      const frozenTest = fs.readFileSync(path.join(job.workspaceDir, f.testFile), 'utf8');
+      const depFiles = f.deps.flatMap(d => spec.features.find(x => x.id === d)!.files);
+      const depContext = readFiles(job.workspaceDir, depFiles);
+
+      emit('build-feature', { featureId: f.id, name: f.name });
+      let files = await llm.generateImplementation(spec, f, frozenTest, depContext);
+      let violations = boundaryViolations(files, f);
       if (violations.length) {
-        throw new Error(`build for ${f.id} violated the write boundary:\n- ${violations.join('\n- ')}`);
+        files = await llm.generateImplementation(spec, f, frozenTest, depContext);
+        violations = boundaryViolations(files, f);
+        if (violations.length) {
+          throw new Error(`build for ${f.id} violated the write boundary:\n- ${violations.join('\n- ')}`);
+        }
       }
-    }
+      return { f, files };
+    });
+
+    for (const { f, files } of generated) {
+    await new Promise<void>(r => setImmediate(r)); // let SSE flush between features
     writeFiles(job.workspaceDir, files);
 
     const testNode = substrate.latest('test', f.id);
@@ -386,6 +444,7 @@ export async function runBuild(
       failed: result.failed,
       failures: result.failures.slice(0, 5),
     });
+    }
   }
 
   job.phase = 'awaiting-build-approval';

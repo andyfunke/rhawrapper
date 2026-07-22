@@ -5,6 +5,7 @@ import {
   depthOf,
   dependentsOf,
   extractCases,
+  mapLimit,
   topoOrder,
   validateSpec,
   validateTestFile,
@@ -46,6 +47,38 @@ describe('feature tree', () => {
   it('finds dependents (the parent-recheck set)', () => {
     const f = [feature({ id: 'A' }), feature({ id: 'B', deps: ['A'] }), feature({ id: 'C', deps: ['A'] })];
     expect(dependentsOf('A', f).map(x => x.id).sort()).toEqual(['B', 'C']);
+  });
+});
+
+describe('mapLimit (fan-out with bounded concurrency)', () => {
+  it('preserves input order regardless of completion order', async () => {
+    const out = await mapLimit([30, 5, 20, 1], 4, async ms => {
+      await new Promise(r => setTimeout(r, ms));
+      return ms;
+    });
+    expect(out).toEqual([30, 5, 20, 1]);
+  });
+
+  it('never exceeds the concurrency cap', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    await mapLimit(Array.from({ length: 9 }, (_, i) => i), 3, async () => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise(r => setTimeout(r, 10));
+      inFlight--;
+    });
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(peak).toBeGreaterThan(1); // it did actually overlap
+  });
+
+  it('propagates task failures', async () => {
+    await expect(
+      mapLimit([1, 2, 3], 2, async n => {
+        if (n === 2) throw new Error('boom');
+        return n;
+      }),
+    ).rejects.toThrow('boom');
   });
 });
 
