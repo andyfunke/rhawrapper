@@ -6,6 +6,8 @@
   "description": "Test-First IR / RHA / Supergit pipeline — deterministic verification wrapper for LLM codegen",
   "scripts": {
     "dev": "tsx src/server/index.ts",
+    "dev:mock": "MOCK_LLM=1 tsx src/server/index.ts",
+    "dev:web": "vite",
     "start": "tsx src/server/index.ts",
     "build:web": "vite build",
     "test": "vitest run tests",

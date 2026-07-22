@@ -8,12 +8,29 @@ import { fileURLToPath } from 'node:url';
 import { JobManager } from './jobs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+// Load .env if present (ANTHROPIC_API_KEY, RHA_MODEL, ...). Values already in
+// the environment win.
+try {
+  process.loadEnvFile(path.join(ROOT, '.env'));
+} catch {
+  /* no .env — fine; the SDK also resolves `ant auth login` profiles */
+}
+
 const PORT = Number(process.env.PORT || 4100);
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
 const manager = new JobManager();
+
+app.get('/api/meta', (_req, res) => {
+  const mock = process.env.MOCK_LLM === '1';
+  res.json({
+    mock,
+    model: mock ? 'mock fixture (URL Shortener Library — prompt is ignored)' : (process.env.RHA_MODEL || 'claude-opus-4-8'),
+  });
+});
 
 app.post('/api/jobs', (req, res) => {
   const prompt = String(req.body?.prompt ?? '').trim();

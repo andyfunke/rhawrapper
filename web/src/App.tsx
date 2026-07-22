@@ -50,11 +50,16 @@ const PHASE_STEP: Record<string, number> = {
   healing: 3, complete: 4, failed: 4,
 };
 
+interface Meta { mock: boolean; model: string }
+
 export function App() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
+  const [meta, setMeta] = useState<Meta | null>(null);
+
+  useEffect(() => { void api<Meta>('/api/meta').then(setMeta).catch(() => {}); }, []);
 
   const refresh = useCallback(async () => {
     setJobs(await api<Job[]>('/api/jobs'));
@@ -89,6 +94,14 @@ export function App() {
       <aside className="side">
         <h1>RHA<span>Wrapper</span></h1>
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
+        {meta?.mock && (
+          <div className="mockbadge">
+            MOCK LLM — your prompt is ignored; every job runs the built-in fixture
+            (URL Shortener Library with 3 injected bugs). Start the
+            <code> rha-wrapper-live</code> server for real generation.
+          </div>
+        )}
+        {meta && !meta.mock && <div className="livebadge">live · {meta.model}</div>}
         <textarea
           value={prompt}
           placeholder="Describe the artifact. V1 builds logic, not design — e.g. 'A URL shortener library with TTL and hit stats.'"
