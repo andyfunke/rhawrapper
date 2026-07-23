@@ -38,13 +38,23 @@ interface LlmCall {
   cacheWriteTokens: number;
 }
 
+interface PromptAssessment {
+  sufficient: boolean;
+  featuresIdentified: string[];
+  deficiencies: { aspect: string; issue: string; question: string }[];
+  suggestedRewrite: string;
+}
+
 interface Job {
   id: string;
   title: string;
   prompt: string;
   phase: string;
   createdAt: string;
+  autopilot?: boolean;
   workspaceDir: string;
+  promptAssessment: PromptAssessment | null;
+  irEscalations: { featureId: string; featureName: string; diagnostics: string[] }[];
   spec: { title: string; features: FeatureNode[] } | null;
   manifest: { cases: IRCase[]; frozenAt: string | null } | null;
   buildResults: { featureId: string; passed: number; failed: number; failures: { name: string; message: string }[] }[];
@@ -80,6 +90,217 @@ function fmtTokens(n: number): string {
   return n >= 1000 ? (n / 1000).toFixed(n >= 100_000 ? 0 : 1) + 'k' : String(n);
 }
 
+function fmtEta(ms: number): string | undefined {
+  const s = Math.round(ms / 1000);
+  if (s < 15) return undefined;
+  if (s < 60) return `~${s}s`;
+  return `~${Math.ceil(s / 60)}m`;
+}
+
+function computeProgress(
+  job: Job,
+  events: JobEvent[],
+): { overall: number; byFeature: Map<string, number>; eta?: string } {
+  const features = job.spec?.features ?? [];
+  const N = features.length;
+  const phase = job.phase;
+
+  if (phase === 'complete' || phase === 'failed' || phase === 'insufficient-input') {
+    return { overall: 100, byFeature: new Map(features.map(f => [f.id, 100])) };
+  }
+  if (N === 0 || phase === 'created' || phase === 'encoding') {
+    return { overall: 2, byFeature: new Map() };
+  }
+
+  const irDone = new Set(
+    events.filter(e => e.kind === 'ir-generated').map(e => e.data.featureId as string),
+  );
+  const builtDone = new Set(
+    events.filter(e => e.kind === 'auth-result').map(e => e.data.featureId as string),
+  );
+  const rhaHealed = new Set(
+    events
+      .filter(e => e.kind === 'rha-repair' && e.data.outcome === 'healed')
+      .map(e => e.data.featureId as string),
+  );
+
+  // Per-feature pipeline stages: 0 → 33 (IR) → 67 (built) → 100 (healed/done)
+  const byFeature = new Map<string, number>();
+  for (const f of features) {
+    let fp = 0;
+    if (irDone.has(f.id)) fp = 33;
+    if (builtDone.has(f.id)) fp = 67;
+    if (rhaHealed.has(f.id)) fp = 100;
+    byFeature.set(f.id, fp);
+  }
+
+  // Overall: encode 0–5 %, IR 5–35 %, gate 35–37 %, build 37–75 %, heal 75–95 %
+  let overall = 0;
+  if (phase === 'encoding') {
+    overall = events.some(e => e.kind === 'stubs-ready') ? 4 : 2;
+  } else if (phase === 'generating-ir') {
+    overall = 5 + (irDone.size / N) * 30;
+  } else if (phase === 'awaiting-ir-approval') {
+    overall = 35;
+  } else if (phase === 'building') {
+    overall = 37 + (builtDone.size / N) * 38;
+  } else if (phase === 'awaiting-build-approval') {
+    overall = 75;
+  } else if (phase === 'healing') {
+    const failingN = Math.max((job.buildResults ?? []).filter(r => r.failed > 0).length, 1);
+    const sweepCount = events.filter(e => e.kind === 'rha-sweep').length;
+    const healFrac = Math.max(rhaHealed.size / failingN, Math.min(sweepCount / 4, 0.85));
+    overall = 75 + Math.min(healFrac, 0.95) * 20;
+  }
+
+  // Self-correcting ETA: once first features finish a phase, extrapolate the rest
+  let eta: string | undefined;
+  const now = Date.now();
+  if (phase === 'generating-ir' && irDone.size > 0 && irDone.size < N) {
+    const startEv = [...events].reverse().find(e => e.kind === 'phase' && e.data.phase === 'generating-ir');
+    if (startEv) {
+      const avg = (now - new Date(startEv.ts).getTime()) / irDone.size;
+      eta = fmtEta(avg * (N - irDone.size));
+    }
+  } else if (phase === 'building' && builtDone.size > 0 && builtDone.size < N) {
+    const startEv = [...events].reverse().find(e => e.kind === 'phase' && e.data.phase === 'building');
+    if (startEv) {
+      const avg = (now - new Date(startEv.ts).getTime()) / builtDone.size;
+      eta = fmtEta(avg * (N - builtDone.size));
+    }
+  }
+
+  return { overall, byFeature, eta };
+}
+
+function OverallBar({ pct, eta, phase }: { pct: number; eta?: string; phase: string }) {
+  const clamped = Math.max(0, Math.min(100, pct));
+  const fillCls = phase === 'complete' ? 'progressfill done'
+    : phase === 'failed' ? 'progressfill fail'
+    : phase === 'insufficient-input' ? 'progressfill gate'
+    : 'progressfill';
+  return (
+    <div className="progresswrap">
+      <div className="progresstrack">
+        <div className={fillCls} style={{ width: `${clamped}%` }} />
+      </div>
+      <span className="progresspct">
+        {Math.round(clamped)}%
+        {eta && <span className="progresseta"> · {eta} left</span>}
+      </span>
+    </div>
+  );
+}
+
+function fmtTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function elapsedStr(startIso: string, endMs: number): string {
+  const s = Math.max(0, Math.floor((endMs - new Date(startIso).getTime()) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return `${m}m${(s % 60).toString().padStart(2, '0')}s`;
+}
+
+function relTime(startIso: string, evIso: string): string {
+  return elapsedStr(startIso, new Date(evIso).getTime());
+}
+
+function useElapsed(startIso: string, running: boolean, lastEventTs?: string): string {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [running]);
+  // For finished jobs use the last event's timestamp so we show run duration, not time-since.
+  const endMs = !running && lastEventTs ? new Date(lastEventTs).getTime() : now;
+  return elapsedStr(startIso, endMs);
+}
+
+const TERMINAL = new Set(['complete', 'failed', 'insufficient-input']);
+
+function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' | 'accent' } {
+  const d = ev.data;
+  switch (ev.kind) {
+    case 'phase': return { label: `→ ${phaseLabel(d.phase as string)}`, tone: 'accent' };
+    case 'prompt-gate-enum': return { label: `input gate: enumerated ${d.features} feature(s) to probe`, tone: 'accent' };
+    case 'prompt-gate-probe': return (d.clear as boolean)
+      ? { label: `  probe ✓ ${d.feature}`, tone: 'ok' }
+      : { label: `  probe ✗ ${d.feature} — intent unclear`, tone: 'warn' };
+    case 'prompt-gate': return (d.sufficient as boolean)
+      ? { label: `input gate ✓ — ${d.features} feature(s) demarcated`, tone: 'ok' }
+      : { label: `input gate: ${d.deficiencies} feature(s) left intent ambiguous — surfaced to author`, tone: 'warn' };
+    case 'gate-override': return { label: 'input gate: human operator override — proceeding on manual authentication', tone: 'accent' };
+    case 'autopilot': return {
+      label: `⚡ autopilot: ${d.gate === 'input' ? 'input gate overridden' : d.gate === 'ir' ? 'IR contract auto-approved' : 'build auto-approved'} — continuing unsupervised (recorded in ledger)`,
+      tone: 'accent',
+    };
+    case 'rha-fresh-take': return { label: `⟳ entropy reset ${d.featureId}: ${d.width} fresh draw(s) from the frozen contract (baseline ${d.baseline} failing)`, tone: 'warn' };
+    case 'ir-fresh-take': return { label: `⟳ entropy reset ${d.featureId}: ${d.width} fresh suite draw(s) (baseline ${d.baseline} findings)`, tone: 'warn' };
+    case 'ir-fresh-take-kept': return { label: `⟳ fresh draw kept for ${d.featureId}: ${d.baseline}→${d.now} findings`, tone: 'ok' };
+    case 'ir-escalated': return { label: `⚠ IR escalated ${d.featureId} — suite could not conform to the stubs (${d.findings} findings); excluded, run continues`, tone: 'warn' };
+    case 'ir-escalations': return { label: `IR: ${d.count} feature(s) escalated and excluded — rest frozen`, tone: 'warn' };
+    case 'encoding-retry': return { label: `⚠ re-encoding (${d.reason}, ${d.findings} issues)`, tone: 'warn' };
+    case 'stub-repair': return { label: `⚠ stub repair pass ${d.pass}: fixing ${(d.files as string[]).length} file(s) (${d.findings} errors)`, tone: 'warn' };
+    case 'ir-repair': return { label: `⚠ IR repair ${d.featureId} pass ${d.pass} (${d.findings} findings)`, tone: 'warn' };
+    case 'feature-encoded': return { label: `encoded ${d.featureId} · ${d.name as string}` };
+    case 'stubs-ready': return { label: `interface stubs compiled (${(d.files as string[]).length} files)`, tone: 'ok' };
+    case 'ir-generated': return { label: `IR generated: ${d.featureId}` };
+    case 'consistency-gate': return (d.pass as boolean)
+      ? { label: 'cross-suite consistency gate ✓', tone: 'ok' }
+      : { label: `cross-suite gate ✗ — ${d.findings} findings in ${(d.files as string[]).length} file(s)`, tone: 'bad' };
+    case 'ir-feature': return { label: `${d.featureId}: ${d.cases} cases  (${d.edge} edge)` };
+    case 'build-feature': return { label: `building ${d.featureId} · ${d.name as string}` };
+    case 'auth-result': return {
+      label: Number(d.failed) === 0
+        ? `${d.featureId}: ${d.passed}/${d.passed} passed ✓`
+        : `${d.featureId}: ${d.failed} failed · ${d.passed} passing ✕`,
+      tone: Number(d.failed) === 0 ? 'ok' : 'bad',
+    };
+    case 'rha-sweep': return { label: `RHA sweep #${d.episode}: ${d.findings} finding(s)` };
+    case 'rha-episode': return { label: `localizing ${d.bugClass} on ${d.featureId}` };
+    case 'rha-repair': return {
+      label: `repair ${d.featureId}: ${d.outcome}`,
+      tone: d.outcome === 'healed' ? 'ok' : 'bad',
+    };
+    case 'complete': {
+      const r = d.report as { totalTests: number; passed: number; failed: number } | undefined;
+      if (!r) return { label: 'complete', tone: 'ok' };
+      return r.failed === 0
+        ? { label: `complete — ${r.passed}/${r.totalTests} tests passing ✓`, tone: 'ok' }
+        : { label: `complete — ${r.failed}/${r.totalTests} tests failing (escalated)`, tone: 'bad' };
+    }
+    case 'llm-usage': {
+      const ms = d.ms as number | undefined;
+      const t = ms != null && !isNaN(ms) ? ` · ${(ms / 1000).toFixed(1)}s` : '';
+      return { label: `LLM ${d.op}${d.featureId ? ' · ' + d.featureId : ''}: ${fmtTokens(d.inputTokens as number)} in / ${fmtTokens(d.outputTokens as number)} out${t}` };
+    }
+    default: return { label: `${ev.kind}${Object.keys(d).length ? ' · ' + JSON.stringify(d).slice(0, 70) : ''}` };
+  }
+}
+
+function EventLog({ events, startTs, defaultOpen }: { events: JobEvent[]; startTs: string; defaultOpen?: boolean }) {
+  if (!events.length) return null;
+  return (
+    <details className="eventlog" open={defaultOpen}>
+      <summary>{events.length} pipeline events — full audit log</summary>
+      <div className="logbody">
+        {events.map(ev => {
+          const { label, tone } = fmtEvent(ev);
+          return (
+            <div key={ev.seq} className={`logrow tone-${tone ?? 'neutral'}`}>
+              <span className="logts">{relTime(startTs, ev.ts)}</span>
+              <span className="loglabel">{label}</span>
+            </div>
+          );
+        })}
+      </div>
+    </details>
+  );
+}
+
 interface JobEvent { seq: number; ts: string; kind: string; data: Record<string, unknown> }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -93,16 +314,17 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 const PHASE_STEP: Record<string, number> = {
   created: 1, encoding: 1, 'generating-ir': 1, 'awaiting-ir-approval': 1,
   building: 2, 'awaiting-build-approval': 2,
-  healing: 3, complete: 4, failed: 4,
+  healing: 3, complete: 4, failed: 4, 'insufficient-input': 1,
 };
 
-interface Meta { mock: boolean; model: string }
+interface Meta { mock: boolean; local?: boolean; model: string }
 
 export function App() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
+  const [autopilot, setAutopilot] = useState(false);
   const [meta, setMeta] = useState<Meta | null>(null);
 
   useEffect(() => { void api<Meta>('/api/meta').then(setMeta).catch(() => {}); }, []);
@@ -126,7 +348,7 @@ export function App() {
     if (!prompt.trim()) return;
     setBusy(true);
     try {
-      const job = await api<Job>('/api/jobs', { method: 'POST', body: JSON.stringify({ prompt }) });
+      const job = await api<Job>('/api/jobs', { method: 'POST', body: JSON.stringify({ prompt, autopilot }) });
       setPrompt('');
       await refresh();
       setActiveId(job.id);
@@ -138,7 +360,10 @@ export function App() {
   return (
     <div className="shell">
       <aside className="side">
-        <h1>RHA<span>Wrapper</span></h1>
+        <a className="brand" href="/" title="RHA — home">
+          <img className="brandmark" src="/logo.svg" alt="RHA" width="42" height="42" />
+          <h1>RHA<span>Wrapper</span></h1>
+        </a>
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
         {meta?.mock && (
           <div className="mockbadge">
@@ -147,28 +372,188 @@ export function App() {
             <code> rha-wrapper-live</code> server for real generation.
           </div>
         )}
-        {meta && !meta.mock && <div className="livebadge">live · {meta.model}</div>}
+        {meta && !meta.mock && !meta.local && <div className="livebadge">live · {meta.model}</div>}
+        {meta?.local && <div className="localbadge">local · {meta.model}</div>}
         <textarea
           value={prompt}
           placeholder="Describe the artifact. V1 builds logic, not design — e.g. 'A URL shortener library with TTL and hit stats.'"
           onChange={e => setPrompt(e.target.value)}
         />
+        <label className="autochk" title="No hard stops: input gate, IR approval and build approval become recorded ledger decisions; escalations ride to the final report for post-hoc authentication.">
+          <input type="checkbox" checked={autopilot} onChange={e => setAutopilot(e.target.checked)} />
+          ⚡ Unsupervised E2E — no approval gates
+        </label>
         <button className="primary" disabled={busy || !prompt.trim()} onClick={() => void createJob()}>
           {busy ? 'Encoding…' : 'Compile'}
         </button>
-        <div className="joblist">
-          {jobs.map(j => (
-            <button key={j.id} className={'jobitem' + (j.id === activeId ? ' active' : '')} onClick={() => setActiveId(j.id)}>
-              <strong>{j.title || j.prompt.slice(0, 40)}</strong>
-              <em className={'phase p-' + j.phase}>{phaseLabel(j.phase)}</em>
-            </button>
-          ))}
+        <ExtensionGuide />
+        <JobList
+          jobs={jobs}
+          activeId={activeId}
+          onSelect={setActiveId}
+          onChanged={refresh}
+        />
+        <div className="footlinks">
+          <a href="/landing.html">about</a>
+          <span>·</span>
+          <a href="/privacy.html">privacy</a>
+          <span>·</span>
+          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
         </div>
       </aside>
       <main className="main">
         {active ? <JobView job={active} onChange={refresh} /> : <Empty />}
       </main>
     </div>
+  );
+}
+
+function JobList({ jobs, activeId, onSelect, onChanged }: {
+  jobs: Job[];
+  activeId: string | null;
+  onSelect: (id: string | null) => void;
+  onChanged: () => Promise<void>;
+}) {
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const dragId = useRef<string | null>(null);
+
+  const del = async (j: Job) => {
+    if (!confirm(`Delete "${j.title || j.prompt.slice(0, 40)}" and its workspace?`)) return;
+    try {
+      await api(`/api/jobs/${j.id}`, { method: 'DELETE' });
+      if (activeId === j.id) onSelect(null);
+      await onChanged();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const clearAll = async () => {
+    if (!confirm(`Delete all ${jobs.length} runs and their workspaces? Active runs are kept.`)) return;
+    await api('/api/jobs', { method: 'DELETE' });
+    onSelect(null);
+    await onChanged();
+  };
+
+  const commitRename = async (id: string) => {
+    const title = draft.trim();
+    setRenaming(null);
+    if (!title) return;
+    await api(`/api/jobs/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) });
+    await onChanged();
+  };
+
+  const dropOn = async (targetId: string) => {
+    const src = dragId.current;
+    dragId.current = null;
+    if (!src || src === targetId) return;
+    const ids = jobs.map(j => j.id);
+    const from = ids.indexOf(src);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0) return;
+    ids.splice(to, 0, ...ids.splice(from, 1));
+    await api('/api/jobs/order', { method: 'PUT', body: JSON.stringify({ ids }) });
+    await onChanged();
+  };
+
+  return (
+    <>
+      {jobs.length > 0 && (
+        <div className="listtools">
+          <span className="dim small">{jobs.length} run{jobs.length === 1 ? '' : 's'} · drag to reorder · double-click to rename</span>
+          <button className="clearall" onClick={() => void clearAll()}>clear all</button>
+        </div>
+      )}
+      <div className="joblist">
+        {jobs.map(j => (
+          <div
+            key={j.id}
+            className={'jobitem' + (j.id === activeId ? ' active' : '')}
+            draggable={renaming !== j.id}
+            onDragStart={() => { dragId.current = j.id; }}
+            onDragOver={e => e.preventDefault()}
+            onDrop={() => void dropOn(j.id)}
+            onClick={() => onSelect(j.id)}
+          >
+            {renaming === j.id ? (
+              <input
+                className="renamebox"
+                value={draft}
+                autoFocus
+                onChange={e => setDraft(e.target.value)}
+                onBlur={() => void commitRename(j.id)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') void commitRename(j.id);
+                  if (e.key === 'Escape') setRenaming(null);
+                }}
+                onClick={e => e.stopPropagation()}
+              />
+            ) : (
+              <strong
+                onDoubleClick={e => {
+                  e.stopPropagation();
+                  setRenaming(j.id);
+                  setDraft(j.title || j.prompt.slice(0, 40));
+                }}
+              >
+                {j.title || j.prompt.slice(0, 40)}
+              </strong>
+            )}
+            <div className="jobitem-foot">
+              <em className={'phase p-' + j.phase}>{phaseLabel(j.phase)}</em>
+              <span className="jobts">{fmtTime(j.createdAt)}</span>
+              <button
+                className="jobdel"
+                title="Delete this run and its workspace"
+                onClick={e => { e.stopPropagation(); void del(j); }}
+              >×</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function ExtensionGuide() {
+  const [copied, setCopied] = useState(false);
+  const copyAddr = () => {
+    void navigator.clipboard.writeText('chrome://extensions').then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    });
+  };
+  return (
+    <details className="extguide">
+      <summary>🔐 Provider Vault — Chrome extension</summary>
+      <p className="extnote">
+        Store API keys in an encrypted vault and switch this server between Claude, a local LM, or
+        mock — without restarts.
+      </p>
+      <ol className="extsteps">
+        <li>
+          <a href="/api/extension.zip" download>Download the extension (.zip)</a> and extract it
+          somewhere permanent (Chrome loads it from that folder).
+        </li>
+        <li>
+          Open{' '}
+          <button className="copychip" onClick={copyAddr} title="Chrome blocks links to chrome:// pages — copy and paste it into the address bar">
+            chrome://extensions {copied ? '✓ copied' : '⧉'}
+          </button>{' '}
+          in a new tab (paste it — Chrome blocks direct links to its own pages).
+        </li>
+        <li>Toggle <b>Developer mode</b> (top-right switch).</li>
+        <li>Click <b>Load unpacked</b> and select the extracted folder.</li>
+        <li>Pin the RHA icon, open it, and create your vault (password ≥ 8 chars).</li>
+        <li>
+          Add a provider: your Anthropic API key for Claude, or your LM&nbsp;Studio / Ollama URL
+          (e.g. <code>http://localhost:1234/v1</code>) for a local model. Keys are AES-256-GCM
+          encrypted on your machine and never leave it except to the provider you configured.
+        </li>
+        <li>Hit <b>Set Active</b> — this server hot-reloads onto that provider. Prosper.</li>
+      </ol>
+    </details>
   );
 }
 
@@ -190,7 +575,7 @@ function phaseLabel(p: string): string {
     created: 'starting', encoding: 'encoding features', 'generating-ir': 'generating IR',
     'awaiting-ir-approval': 'IR ready — review', building: 'building',
     'awaiting-build-approval': 'build ready — review', healing: 'applying RHA',
-    complete: 'complete', failed: 'failed',
+    complete: 'complete', failed: 'failed', 'insufficient-input': 'input insufficient — revise',
   } as Record<string, string>)[p] ?? p;
 }
 
@@ -212,6 +597,10 @@ function JobView({ job, onChange }: { job: Job; onChange: () => Promise<void> })
   }, [job.id]);
 
   const step = PHASE_STEP[job.phase] ?? 1;
+  const running = !TERMINAL.has(job.phase);
+  const lastEventTs = events.length ? events[events.length - 1].ts : undefined;
+  const elapsed = useElapsed(job.createdAt, running, lastEventTs);
+  const { overall, byFeature, eta } = computeProgress(job, events);
   const approve = async (gate: 'ir' | 'build') => {
     await api(`/api/jobs/${job.id}/approve`, { method: 'POST', body: JSON.stringify({ gate }) });
     await onChange();
@@ -222,15 +611,24 @@ function JobView({ job, onChange }: { job: Job; onChange: () => Promise<void> })
       <header className="jobhead">
         <h2>{job.title || 'Untitled artifact'}</h2>
         <code className="jid">{job.id}</code>
+        <span className="elapsed">{fmtTime(job.createdAt)} · {elapsed}</span>
+        {job.autopilot && <span className="autobadge" title="Unsupervised E2E — gates auto-approved, decisions recorded in the ledger">⚡ unsupervised</span>}
         <TokenMeter calls={job.llmUsage ?? []} />
       </header>
       <Stepper step={step} phase={job.phase} />
+      <OverallBar pct={overall} eta={eta} phase={job.phase} />
       {job.error && <div className="error">✕ {job.error}</div>}
 
-      {step === 1 && <IrStage job={job} events={events} onApprove={() => void approve('ir')} />}
-      {step === 2 && <BuildStage job={job} events={events} onApprove={() => void approve('build')} />}
+      {job.phase === 'insufficient-input' && job.promptAssessment && (
+        <InputGateStage assessment={job.promptAssessment} prompt={job.prompt} jobId={job.id} onChange={onChange} />
+      )}
+      {job.irEscalations?.length > 0 && <IrEscalations items={job.irEscalations} />}
+      {job.phase !== 'insufficient-input' && step === 1 && <IrStage job={job} events={events} byFeature={byFeature} onApprove={() => void approve('ir')} />}
+      {step === 2 && <BuildStage job={job} events={events} byFeature={byFeature} onApprove={() => void approve('build')} />}
       {step === 3 && <HealingStage events={events} />}
       {step === 4 && job.report && <ReportStage job={job} />}
+
+      <EventLog events={events} startTs={job.createdAt} defaultOpen={TERMINAL.has(job.phase)} />
     </div>
   );
 }
@@ -252,9 +650,136 @@ function Stepper({ step, phase }: { step: number; phase: string }) {
   );
 }
 
+// --- IR-level escalations (partial success) ----------------------------------
+
+function IrEscalations({ items }: { items: { featureId: string; featureName: string; diagnostics: string[] }[] }) {
+  return (
+    <div className="iresc">
+      <h3 className="sechead">⚠ {items.length} feature(s) escalated at the IR gate — the rest of the run proceeded</h3>
+      <p className="stagenote">
+        These features&apos; test suites could not be made to conform to the interface stubs within the
+        bounded budget. Because suites are independent given the frozen stubs, each was excluded
+        individually and the remaining features were frozen and built — one stuck feature no longer
+        fails the whole job. Each is recorded in the ledger.
+      </p>
+      {items.map(e => (
+        <div className="card gap" key={e.featureId}>
+          <div className="cardhead"><b>{e.featureId}</b> {e.featureName}</div>
+          <details>
+            <summary>{e.diagnostics.length} finding(s)</summary>
+            <ul>{e.diagnostics.slice(0, 12).map((d, i) => <li key={i}><code>{d}</code></li>)}</ul>
+          </details>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// --- Phase 0 outcome: input gate ----------------------------------------------
+
+function buildResolverQuery(prompt: string, assessment: PromptAssessment): string {
+  const decisions = assessment.deficiencies
+    .map((d, i) => `${i + 1}. ${d.aspect}\n   ${d.question}`)
+    .join('\n');
+  return [
+    `I'm feeding a specification into a test-first code generator. It compiles a spec into frozen tests, then implementations. It needs every feature to have OBSERVABLE, TESTABLE behavior (inputs, outputs, state changes, edge cases) — but it does NOT need implementation internals; it picks algorithms and data structures itself. It paused because a few features left the *intent* ambiguous, listed below.`,
+    ``,
+    `Please make concrete, sensible product decisions for every open question — do NOT ask me anything back, decide for me — and return ONE complete, self-contained specification I can paste straight back in. For each feature, state what it DOES in observable terms and the key edge cases. Do not prescribe specific algorithms; describe behavior a test could assert.`,
+    ``,
+    `=== MY ORIGINAL SPEC ===`,
+    prompt.trim(),
+    ``,
+    `=== FEATURES ALREADY CLEAR (keep these) ===`,
+    assessment.featuresIdentified.map(f => `- ${f}`).join('\n') || '(none listed)',
+    ``,
+    `=== OPEN DECISIONS TO RESOLVE (decide each, then fold into the spec) ===`,
+    decisions || '(none)',
+    ``,
+    `=== RETURN ===`,
+    `The full revised specification only — a numbered list of features, each "Feature N: <name> — <observable behavior + concrete decisions + edge cases>". No preamble, no questions.`,
+  ].join('\n');
+}
+
+function InputGateStage({ assessment, prompt, jobId, onChange }: {
+  assessment: PromptAssessment; prompt: string; jobId: string; onChange: () => Promise<void>;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState<'reassess' | 'override' | null>(null);
+  const query = buildResolverQuery(prompt, assessment);
+  const copy = () => {
+    void navigator.clipboard.writeText(query).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    });
+  };
+  const reassess = async () => {
+    setBusy('reassess');
+    try { await api(`/api/jobs/${jobId}/reassess`, { method: 'POST' }); await onChange(); }
+    catch (e) { alert(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
+  };
+  const override = async () => {
+    if (!confirm(`Override the gate and build anyway? You are authenticating that these ${assessment.deficiencies.length} flagged feature(s) are acceptable. The decision is recorded in the ledger.`)) return;
+    setBusy('override');
+    try { await api(`/api/jobs/${jobId}/override`, { method: 'POST' }); await onChange(); }
+    catch (e) { alert(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
+  };
+  return (
+    <section>
+      <div className="verdict gate">
+        ⚠ Input insufficient — this is an analysis, not a failure
+      </div>
+      <p className="stagenote">
+        RHA compiles feature-demarcated specifications; it does not synthesize natural language into
+        procedures. Convergence criteria are human-defined and exist at the feature level. The gate
+        found intent it would have to guess — but you don&apos;t have to answer these yourself.
+        No tokens were spent building on a guess.
+      </p>
+      <div className="gatelevers">
+        <button className="primary" disabled={busy !== null} onClick={() => void reassess()}>
+          {busy === 'reassess' ? 'Re-evaluating…' : '↻ Re-evaluate (push back — resample the judge)'}
+        </button>
+        <button className="ghostbtn" disabled={busy !== null} onClick={() => void override()}>
+          {busy === 'override' ? 'Overriding…' : '⏵ Override & build anyway'}
+        </button>
+      </div>
+      <p className="stagenote small">
+        <b>Re-evaluate</b> reruns the per-feature judge (it resamples — borderline features may clear).
+        <b> Override</b> proceeds to build on your authentication; the decision is recorded in the ledger.
+        Or clarify below and recompile.
+      </p>
+      {assessment.featuresIdentified.length > 0 && (
+        <>
+          <h3 className="sechead">Features already demarcated clearly</h3>
+          <ul className="gatelist ok-list">
+            {assessment.featuresIdentified.map((f, i) => <li key={i}>✓ {f}</li>)}
+          </ul>
+        </>
+      )}
+      <h3 className="sechead">Open decisions — the human layer</h3>
+      {assessment.deficiencies.map((d, i) => (
+        <div className="card gap" key={i}>
+          <div className="cardhead"><b>{d.aspect}</b></div>
+          <p>{d.issue}</p>
+          <p className="gatequestion">? {d.question}</p>
+        </div>
+      ))}
+      <h3 className="sechead">Don&apos;t know the answers? Hand them to any LLM.</h3>
+      <p className="stagenote">
+        Copy the query below, paste it into Claude, ChatGPT, or whatever model you have open. It will
+        resolve every open decision into concrete product choices and hand back a complete spec —
+        paste that into the prompt box on the left and hit Compile.
+      </p>
+      <div className="queryhead">
+        <button className="primary" onClick={copy}>{copied ? '✓ copied' : '⧉ Copy the query for your LLM'}</button>
+      </div>
+      <pre className="rewrite">{query}</pre>
+    </section>
+  );
+}
+
 // --- Stage 1: IR contract ----------------------------------------------------
 
-function IrStage({ job, events, onApprove }: { job: Job; events: JobEvent[]; onApprove: () => void }) {
+function IrStage({ job, events, byFeature, onApprove }: { job: Job; events: JobEvent[]; byFeature: Map<string, number>; onApprove: () => void }) {
   const waiting = job.phase !== 'awaiting-ir-approval';
   const caseCount = (fid: string) => job.manifest?.cases.filter(c => c.featureId === fid) ?? [];
   return (
@@ -271,6 +796,7 @@ function IrStage({ job, events, onApprove }: { job: Job; events: JobEvent[]; onA
           <div className="cards">
             {job.spec?.features.map(f => {
               const cases = caseCount(f.id);
+              const fp = byFeature.get(f.id) ?? 0;
               return (
                 <div className="card" key={f.id}>
                   <div className="cardhead">
@@ -290,6 +816,7 @@ function IrStage({ job, events, onApprove }: { job: Job; events: JobEvent[]; onA
                       <ul>{cases.map(c => <li key={c.name}><i className={'k-' + c.kind}>{c.kind}</i> {c.name}</li>)}</ul>
                     </details>
                   )}
+                  <div className="featprog"><div className="featprogfill" style={{ width: `${fp}%` }} /></div>
                 </div>
               );
             })}
@@ -303,7 +830,7 @@ function IrStage({ job, events, onApprove }: { job: Job; events: JobEvent[]; onA
 
 // --- Stage 2: build + real-time authentication -------------------------------
 
-function BuildStage({ job, events, onApprove }: { job: Job; events: JobEvent[]; onApprove: () => void }) {
+function BuildStage({ job, events, byFeature, onApprove }: { job: Job; events: JobEvent[]; byFeature: Map<string, number>; onApprove: () => void }) {
   const building = job.phase === 'building';
   const rows = useMemo(() => {
     const byId = new Map(job.buildResults.map(r => [r.featureId, r]));
@@ -317,23 +844,36 @@ function BuildStage({ job, events, onApprove }: { job: Job; events: JobEvent[]; 
         recorded as error nodes in the supergit ledger — RHA will sweep them after approval.
       </p>
       <table className="authtable">
-        <thead><tr><th>node</th><th>feature</th><th>authentication</th></tr></thead>
+        <thead><tr><th>node</th><th>feature</th><th>progress</th><th>authentication</th></tr></thead>
         <tbody>
-          {rows.map(({ feature, result }) => (
-            <tr key={feature.id}>
-              <td><b>{feature.id}</b></td>
-              <td>{feature.name}</td>
-              <td>
-                {result ? (
-                  result.failed === 0 && result.passed > 0
-                    ? <span className="ok">✓ {result.passed}/{result.passed} passed</span>
-                    : <span className="bad">✕ {result.failed} failing · {result.passed} passing</span>
-                ) : building && inFlight?.data.featureId === feature.id
-                  ? <span className="spin">generating…</span>
-                  : <span className="dim">queued</span>}
-              </td>
-            </tr>
-          ))}
+          {rows.map(({ feature, result }) => {
+            const total = result ? result.passed + result.failed : 0;
+            const testPct = total > 0 ? (result!.passed / total) * 100 : 0;
+            const pipelinePct = byFeature.get(feature.id) ?? 0;
+            const barPct = result ? testPct : (building && inFlight?.data.featureId === feature.id ? 15 : pipelinePct);
+            const barColor = result
+              ? (result.failed === 0 ? 'var(--ok)' : 'var(--bad)')
+              : 'var(--accent)';
+            return (
+              <tr key={feature.id}>
+                <td><b>{feature.id}</b></td>
+                <td>{feature.name}</td>
+                <td className="progcell">
+                  <div className="minibar"><div style={{ width: `${barPct}%`, background: barColor }} /></div>
+                  <span className="minipct">{Math.round(barPct)}%</span>
+                </td>
+                <td>
+                  {result ? (
+                    result.failed === 0 && result.passed > 0
+                      ? <span className="ok">✓ {result.passed}/{result.passed} passed</span>
+                      : <span className="bad">✕ {result.failed} failing · {result.passed} passing</span>
+                  ) : building && inFlight?.data.featureId === feature.id
+                    ? <span className="spin">generating…</span>
+                    : <span className="dim">queued</span>}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       {job.phase === 'awaiting-build-approval' && (
@@ -505,12 +1045,12 @@ function EscalationReport({ escalations }: { escalations: Escalation[] }) {
 }
 
 function Working({ label, events }: { label: string; events: JobEvent[] }) {
-  const recent = events.slice(-4).reverse();
+  const last = events.length ? fmtEvent(events[events.length - 1]).label : null;
   return (
     <div className="healing">
       <div className="spinner" />
       <h3>{label}…</h3>
-      {recent.map(e => <p key={e.seq} className="dim small">{e.kind} {JSON.stringify(e.data).slice(0, 90)}</p>)}
+      {last && <p className="dim small">{last}</p>}
     </div>
   );
 }

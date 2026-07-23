@@ -5,7 +5,10 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type {
+  DrawOpts,
+  FeatureCandidate,
   FeatureNode,
+  FeatureProbe,
   FeatureSpec,
   GeneratedFile,
   LlmCallRecord,
@@ -16,13 +19,23 @@ import type {
 import {
   BUILD_SYSTEM,
   ENCODE_SYSTEM,
+  FEATURE_ENUM_SYSTEM,
+  FEATURE_PROBE_SYSTEM,
+  IR_CASE_FIX_SYSTEM,
   IR_SYSTEM,
   RHA_SYSTEM,
+  STUB_FIX_SYSTEM,
   buildUser,
   encodeUser,
+  featureEnumUser,
+  featureProbeUser,
+  irCaseFixUser,
   irUser,
   rhaUser,
+  stubFixUser,
 } from './prompts';
+import { assembleTestFile } from './irScaffold';
+import type { IRCaseGen, IRImport, IRParts } from './irScaffold';
 
 const MODEL = process.env.RHA_MODEL || 'claude-opus-4-8';
 /** low|medium|high|xhigh|max — trade generation depth for latency. */
@@ -74,11 +87,72 @@ const FEATURE_SCHEMA = {
   },
 } as const;
 
-const TEST_FILE_SCHEMA = {
+const IR_PARTS_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['testFile'],
-  properties: { testFile: { type: 'string' } },
+  required: ['imports', 'cases'],
+  properties: {
+    imports: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['from', 'symbols'],
+        properties: {
+          from: { type: 'string' },
+          symbols: { type: 'array', items: { type: 'string' } },
+        },
+      },
+    },
+    cases: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'kind', 'body'],
+        properties: {
+          name: { type: 'string' },
+          kind: { type: 'string', enum: ['behavior', 'edge', 'integration'] },
+          body: { type: 'string' },
+        },
+      },
+    },
+  },
+} as const;
+
+const STUB_CONTENT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['content'],
+  properties: { content: { type: 'string' } },
+} as const;
+
+const FEATURE_ENUM_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['features'],
+  properties: {
+    features: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'scope'],
+        properties: { name: { type: 'string' }, scope: { type: 'string' } },
+      },
+    },
+  },
+} as const;
+
+const FEATURE_PROBE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['clear', 'assertion', 'question'],
+  properties: {
+    clear: { type: 'boolean' },
+    assertion: { type: 'string' },
+    question: { type: 'string' },
+  },
 } as const;
 
 const FILES_SCHEMA = {
@@ -109,6 +183,7 @@ export class ClaudeClient implements LlmClient {
     system: string,
     user: string,
     schema: object,
+    temperature?: number,
   ): Promise<T> {
     const started = Date.now();
     const stream = this.client.messages.stream({
@@ -118,6 +193,8 @@ export class ClaudeClient implements LlmClient {
       output_config: { effort: EFFORT, format: { type: 'json_schema', schema } } as any,
       system,
       messages: [{ role: 'user', content: user }],
+      // Decorrelation for swarm/fresh-take draws; Anthropic clamps to [0,1].
+      ...(temperature != null ? { temperature: Math.min(1, temperature) } : {}),
     });
     const msg = await stream.finalMessage();
     this.onUsage?.({
@@ -139,26 +216,77 @@ export class ClaudeClient implements LlmClient {
     return JSON.parse(text.text) as T;
   }
 
-  async encodeFeatures(prompt: string): Promise<FeatureSpec> {
+  async enumerateFeatures(prompt: string): Promise<FeatureCandidate[]> {
+    const out = await this.call<{ features: FeatureCandidate[] }>(
+      'encode',
+      null,
+      FEATURE_ENUM_SYSTEM,
+      featureEnumUser(prompt),
+      FEATURE_ENUM_SCHEMA,
+    );
+    return out.features;
+  }
+
+  async probeFeature(candidate: FeatureCandidate): Promise<FeatureProbe> {
+    return this.call<FeatureProbe>(
+      'encode',
+      null,
+      FEATURE_PROBE_SYSTEM,
+      featureProbeUser(candidate.name, candidate.scope),
+      FEATURE_PROBE_SCHEMA,
+    );
+  }
+
+  async encodeFeatures(prompt: string, stubFeedback?: string): Promise<FeatureSpec> {
     const out = await this.call<{ title: string; features: FeatureNode[] }>(
       'encode',
       null,
       ENCODE_SYSTEM,
-      encodeUser(prompt),
+      encodeUser(prompt, stubFeedback),
       FEATURE_SCHEMA,
     );
     return { title: out.title, prompt, features: out.features };
   }
 
-  async generateTests(spec: FeatureSpec, feature: FeatureNode, feedback?: string): Promise<string> {
-    const out = await this.call<{ testFile: string }>(
+  async fixStub(path: string, content: string, diagnostics: string): Promise<string> {
+    const out = await this.call<{ content: string }>(
+      'encode',
+      null,
+      STUB_FIX_SYSTEM,
+      stubFixUser(path, content, diagnostics),
+      STUB_CONTENT_SCHEMA,
+    );
+    return out.content;
+  }
+
+  async generateTests(spec: FeatureSpec, feature: FeatureNode, feedback?: string, opts?: DrawOpts): Promise<{ content: string; parts?: IRParts }> {
+    const out = await this.call<{ imports: IRImport[]; cases: IRCaseGen[] }>(
       'ir',
       feature.id,
       IR_SYSTEM,
       irUser(spec, feature, feedback),
-      TEST_FILE_SCHEMA,
+      IR_PARTS_SCHEMA,
+      opts?.temperature,
     );
-    return out.testFile;
+    // Deterministic assembly: structure is the harness's job, not the model's.
+    return { content: assembleTestFile(feature, out.imports, out.cases), parts: { imports: out.imports, cases: out.cases } };
+  }
+
+  async fixTestCases(
+    spec: FeatureSpec,
+    feature: FeatureNode,
+    brokenCases: { name: string; kind: IRCaseGen['kind']; body: string; errors: string[] }[],
+    importErrors: string[],
+    currentImports: IRImport[],
+  ): Promise<{ imports?: IRImport[]; cases: IRCaseGen[] }> {
+    const out = await this.call<{ imports?: IRImport[]; cases: IRCaseGen[] }>(
+      'ir',
+      feature.id,
+      IR_CASE_FIX_SYSTEM,
+      irCaseFixUser(spec, feature, brokenCases, importErrors, currentImports),
+      IR_PARTS_SCHEMA,
+    );
+    return { imports: out.imports, cases: out.cases };
   }
 
   async generateImplementation(
@@ -166,13 +294,15 @@ export class ClaudeClient implements LlmClient {
     feature: FeatureNode,
     frozenTest: string,
     dependencyContext: GeneratedFile[],
+    opts?: DrawOpts,
   ): Promise<GeneratedFile[]> {
     const out = await this.call<{ files: GeneratedFile[] }>(
       'build',
       feature.id,
       BUILD_SYSTEM,
-      buildUser(spec, feature, frozenTest, dependencyContext),
+      buildUser(spec, feature, frozenTest, dependencyContext, opts?.avoid),
       FILES_SCHEMA,
+      opts?.temperature,
     );
     return out.files;
   }

@@ -493,7 +493,26 @@ export class MockLlm implements LlmClient {
     });
   }
 
-  async encodeFeatures(prompt: string): Promise<FeatureSpec> {
+  async enumerateFeatures(_prompt: string): Promise<import('../core/types').FeatureCandidate[]> {
+    this.meter('encode', null);
+    return [
+      { name: 'URL shortening', scope: 'shorten a long URL to a short code and resolve it back' },
+      { name: 'TTL expiry', scope: 'codes expire after a configurable time-to-live' },
+      { name: 'hit statistics', scope: 'count resolutions per code' },
+    ];
+  }
+
+  async probeFeature(_candidate: import('../core/types').FeatureCandidate): Promise<import('../core/types').FeatureProbe> {
+    this.meter('encode', null);
+    // The fixture is internally sufficient — every feature is clear.
+    return { clear: true, assertion: 'shorten(url) returns a code; expand(code) returns url', question: '' };
+  }
+
+  async fixStub(_path: string, content: string, _diagnostics: string): Promise<string> {
+    return content;
+  }
+
+  async encodeFeatures(prompt: string, _stubFeedback?: string): Promise<FeatureSpec> {
     this.meter('encode', null);
     return {
       title: 'URL Shortener Library',
@@ -510,11 +529,24 @@ export class MockLlm implements LlmClient {
     };
   }
 
-  async generateTests(_spec: FeatureSpec, feature: FeatureNode): Promise<string> {
+  async generateTests(_spec: FeatureSpec, feature: FeatureNode): Promise<{ content: string; parts?: undefined }> {
     this.meter('ir', feature.id);
     const t = TESTS[feature.id];
     if (!t) throw new Error(`mock has no IR fixture for ${feature.id}`);
-    return t;
+    // Fixtures are internally consistent, so the mock never reaches the
+    // cross-suite gate's per-case repair; it therefore emits no structured parts.
+    return { content: t };
+  }
+
+  async fixTestCases(
+    _spec: FeatureSpec,
+    _feature: FeatureNode,
+    brokenCases: { name: string; kind: 'behavior' | 'edge' | 'integration'; body: string; errors: string[] }[],
+    _importErrors: string[],
+    _currentImports: { from: string; symbols: string[] }[],
+  ): Promise<{ imports?: { from: string; symbols: string[] }[]; cases: { name: string; kind: 'behavior' | 'edge' | 'integration'; body: string }[] }> {
+    // Mock fixtures never fail the gate; echo the cases unchanged for interface parity.
+    return { cases: brokenCases.map(c => ({ name: c.name, kind: c.kind, body: c.body })) };
   }
 
   async generateImplementation(

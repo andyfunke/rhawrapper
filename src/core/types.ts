@@ -10,6 +10,8 @@
  *   step index.
  */
 
+import type { IRCaseGen, IRImport, IRParts } from './irScaffold';
+
 // ---------------------------------------------------------------------------
 // Feature encoding (Phase A)
 // ---------------------------------------------------------------------------
@@ -158,7 +160,36 @@ export type JobPhase =
   | 'awaiting-build-approval'
   | 'healing'       // Phase D: RHA (automatic)
   | 'complete'
-  | 'failed';
+  | 'failed'
+  /**
+   * Terminal ANALYSIS outcome, not an error: the prompt is not demarcated
+   * into features clearly enough to compile. RHA does not synthesize NL into
+   * procedures — convergence criteria are human-defined and live at the
+   * feature level. The gate reports what is missing; the human revises.
+   */
+  | 'insufficient-input';
+
+export interface PromptDeficiency {
+  /** The aspect of the prompt that is under-demarcated (e.g. "persistence"). */
+  aspect: string;
+  /** Why tests cannot be derived from it without guessing intent. */
+  issue: string;
+  /** The question the human must answer to close the gap. */
+  question: string;
+}
+
+export interface PromptAssessment {
+  sufficient: boolean;
+  /** Feature boundaries the prompt already demarcates clearly. */
+  featuresIdentified: string[];
+  deficiencies: PromptDeficiency[];
+  /**
+   * The same information reorganized into demarcated features. Gaps are
+   * marked [DECIDE: ...] — never silently filled. Human-editable seed for
+   * the next attempt.
+   */
+  suggestedRewrite: string;
+}
 
 export interface RepairEpisode {
   episode: number;
@@ -235,11 +266,29 @@ export interface JobState {
   prompt: string;
   phase: JobPhase;
   createdAt: string;
+  /** Manual list position (drag-and-drop); falls back to createdAt order. */
+  sortIndex?: number;
+  /**
+   * Unsupervised E2E: every human hard-stop (input gate, IR approval, build
+   * approval) is converted into a RECORDED autopilot decision in the ledger
+   * and the run proceeds — escalations ride through to the final report for
+   * post-hoc authentication. Default is supervised.
+   */
+  autopilot?: boolean;
   workspaceDir: string;
   spec: FeatureSpec | null;
   manifest: IRManifest | null;
   buildResults: FeatureTestResult[];
   report: JobReport | null;
+  /** Set when phase is 'insufficient-input' — the input-gate analysis. */
+  promptAssessment: PromptAssessment | null;
+  /**
+   * Features whose IR could not be made to converge. They are excluded from
+   * the frozen manifest and the build; the rest of the run proceeds. One stuck
+   * feature no longer kills the whole job — suites are independent given the
+   * frozen stubs, so an unfixable one escalates alone.
+   */
+  irEscalations: { featureId: string; featureName: string; diagnostics: string[] }[];
   error: string | null;
   events: JobEvent[];
   llmUsage: LlmCallRecord[];
@@ -254,21 +303,80 @@ export interface GeneratedFile {
   content: string;
 }
 
+/** One feature the prompt describes, with the text span that describes it. */
+export interface FeatureCandidate {
+  name: string;
+  scope: string;
+}
+
+/** A bounded per-feature verdict from the input gate. */
+export interface FeatureProbe {
+  clear: boolean;
+  /** A concrete observable assertion, when clear. */
+  assertion: string;
+  /** The single intent question, when not clear. */
+  question: string;
+}
+
+/**
+ * Per-draw decorrelation controls for fresh-take / swarm sampling.
+ * Continuity belongs to the substrate; amnesia belongs to the agent — these
+ * make a "new instance" statistically real, not just contextually real:
+ *  - temperature: identical prompt + identical sampling = the same mode; a
+ *    ladder across draws reaches basins a single setting cannot.
+ *  - avoid: tabu constraints distilled from the ledger's ORACLE facts
+ *    (expected vs got from discarded attempts) — the graveyard's shape
+ *    without the old code, so it informs without re-anchoring.
+ */
+export interface DrawOpts {
+  temperature?: number;
+  avoid?: string;
+}
+
 export interface LlmClient {
-  /** Phase A: prompt -> feature-coded spec. */
-  encodeFeatures(prompt: string): Promise<FeatureSpec>;
   /**
-   * Phase B: feature spec + interface stubs -> vitest test file content
-   * (strict isolation from implementation; stubs are headers, not impl).
-   * `feedback` carries consistency-gate diagnostics on a retry.
+   * Phase 0a: enumerate the features a prompt describes (name + the text span
+   * describing each). No judgment — just the split, done once over the whole
+   * prompt so per-feature probes can run on small, isolated context.
    */
-  generateTests(spec: FeatureSpec, feature: FeatureNode, feedback?: string): Promise<string>;
+  enumerateFeatures(prompt: string): Promise<FeatureCandidate[]>;
+  /**
+   * Phase 0b: the BOUNDED input-gate unit. Judge ONE feature from its own
+   * text alone. Small context keeps a weak model coherent; cheap enough to
+   * resample for variance. Returns clear + an assertion, or a single question.
+   */
+  probeFeature(candidate: FeatureCandidate): Promise<FeatureProbe>;
+  /** Phase A: prompt -> feature-coded spec. `stubFeedback` carries tsc diagnostics on a retry. */
+  encodeFeatures(prompt: string, stubFeedback?: string): Promise<FeatureSpec>;
+  /** Phase A repair: fix ONE broken interface stub file (bounded — syntax/imports only). */
+  fixStub(path: string, content: string, diagnostics: string): Promise<string>;
+  /**
+   * Phase B: feature spec + interface stubs -> a vitest suite. Returns the
+   * assembled file AND its structured parts (imports + cases) so a later gate
+   * can repair a single failing case instead of regenerating the whole suite.
+   * `parts` is absent only for clients that emit fixed fixtures (the mock).
+   * `feedback` carries deterministic-gate diagnostics on a retry.
+   */
+  generateTests(spec: FeatureSpec, feature: FeatureNode, feedback?: string, opts?: DrawOpts): Promise<{ content: string; parts?: IRParts }>;
+  /**
+   * Phase B repair (bounded): fix ONLY the listed failing test cases against
+   * the stubs, preserving every other case. Returns one corrected case per
+   * input case, in the same order, plus corrected imports if imports failed.
+   */
+  fixTestCases(
+    spec: FeatureSpec,
+    feature: FeatureNode,
+    brokenCases: { name: string; kind: IRCaseGen['kind']; body: string; errors: string[] }[],
+    importErrors: string[],
+    currentImports: IRImport[],
+  ): Promise<{ imports?: IRImport[]; cases: IRCaseGen[] }>;
   /** Phase C: frozen tests + spec -> implementation files for ONE feature. */
   generateImplementation(
     spec: FeatureSpec,
     feature: FeatureNode,
     frozenTest: string,
     dependencyContext: GeneratedFile[],
+    opts?: DrawOpts,
   ): Promise<GeneratedFile[]>;
   /** Phase D: bounded repair for one error node. */
   repair(input: RepairInput): Promise<GeneratedFile[]>;

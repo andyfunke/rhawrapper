@@ -35,7 +35,7 @@ describe('escalation path', () => {
     const job: JobState = {
       id: 'esc', title: '', prompt: 'A URL shortener library.',
       phase: 'created', createdAt: new Date().toISOString(), workspaceDir: WS,
-      spec: null, manifest: null, buildResults: [], report: null, error: null,
+      spec: null, manifest: null, buildResults: [], report: null, promptAssessment: null, irEscalations: [], error: null,
       events: [], llmUsage: [],
     };
     const emit = () => {};

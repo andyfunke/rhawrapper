@@ -24,6 +24,7 @@ import path from 'node:path';
 import type {
   EscalationEntry,
   Finding,
+  GeneratedFile,
   IRManifest,
   FeatureSpec,
   JobReport,
@@ -36,8 +37,14 @@ import { sweepTaxonomy } from './taxonomy';
 import { boundaryViolations, dependentsOf, depthOf, readFiles, verifyFreeze, writeFiles } from './pipeline';
 import type { Emit } from './pipeline';
 
-const MAX_EPISODES = 12;
-const MAX_ATTEMPTS_PER_NODE = 2;
+// Ceilings are backstops, not the mechanism: a node is escalated when its
+// finding signature stops changing (stall), not when an arbitrary count hits.
+// Bounded passes are cheap, so a weak model may spend many as long as each
+// one moves. Tune per deployment: a local model on free tokens can afford
+// far more passes than metered API calls.
+const MAX_EPISODES = Number(process.env.RHA_MAX_EPISODES || 50);
+const MAX_ATTEMPTS_PER_NODE = Number(process.env.RHA_MAX_ATTEMPTS || 25);
+const STALL_LIMIT = Number(process.env.RHA_STALL_LIMIT || 2);
 
 /** Yield to the event loop so queued SSE writes flush between blocking runs. */
 const tick = () => new Promise<void>(r => setImmediate(r));
@@ -111,6 +118,19 @@ export async function applyRha(
   const filesTouched = new Set<string>();
   const depth = depthOf(spec.features);
   const attemptsByFeature = new Map<string, number>();
+  // Progress detection: a node whose finding signature is identical across
+  // STALL_LIMIT consecutive attempts is stalled — repairs are changing
+  // nothing — and gets escalated regardless of remaining attempt budget.
+  const lastSigByFeature = new Map<string, string>();
+  const stallByFeature = new Map<string, number>();
+  // PROGRESS-based stall (oscillation-proof). Signature-identity is blind to a
+  // node whose findings keep CHANGING but never DROP (the 1,2,3,1,2 grind).
+  // Track the fewest findings ever seen; no improvement across STALL_LIMIT
+  // attempts = stalled, even when every attempt looks "different".
+  const bestCountByFeature = new Map<string, number>();
+  const noImproveByFeature = new Map<string, number>();
+  const findingSig = (list: Finding[]) =>
+    list.map(x => `${x.bugClass}:${x.file}:${x.line}:${x.message.slice(0, 80)}`).sort().join('|');
 
   for (let episode = 1; episode <= MAX_EPISODES; episode++) {
     await tick();
@@ -147,20 +167,120 @@ export async function applyRha(
     const attempt = (attemptsByFeature.get(targetId) ?? 0) + 1;
     attemptsByFeature.set(targetId, attempt);
 
-    if (attempt > MAX_ATTEMPTS_PER_NODE) {
-      // Bounded repair could not converge on this node. Record the
-      // escalation decision and stop — never fall back to regeneration.
+    // Stall check — two signals, whichever trips first:
+    //  (a) identical finding signature across consecutive attempts (fast exact-
+    //      stuck), and
+    //  (b) PROGRESS: the fewest findings seen never drops for STALL_LIMIT
+    //      attempts. This catches the oscillating grind (1,2,3,1,2 findings,
+    //      always "different" so (a) is blind, but never actually converging).
+    const sig = findingSig(findings);
+    if (lastSigByFeature.get(targetId) === sig) {
+      stallByFeature.set(targetId, (stallByFeature.get(targetId) ?? 0) + 1);
+    } else {
+      stallByFeature.set(targetId, 0);
+    }
+    lastSigByFeature.set(targetId, sig);
+    const prevBest = bestCountByFeature.get(targetId) ?? Infinity;
+    if (findings.length < prevBest) {
+      bestCountByFeature.set(targetId, findings.length);
+      noImproveByFeature.set(targetId, 0);
+    } else {
+      noImproveByFeature.set(targetId, (noImproveByFeature.get(targetId) ?? 0) + 1);
+    }
+    const stalled = (stallByFeature.get(targetId) ?? 0) >= STALL_LIMIT
+      || (noImproveByFeature.get(targetId) ?? 0) >= STALL_LIMIT;
+
+    // ENTROPY RESET (anti-anchoring). A repeated identical signature means the
+    // repairs are CORRELATED: the model keeps editing its own broken impl
+    // (anchored) instead of exploring, so every attempt re-warms the same wrong
+    // basin. Before giving up, take FRESH DRAWS from the frozen contract ALONE
+    // — no broken impl in context — a swarm of them, and let the verifier keep
+    // the best. Supergit branch logic brought to repair: grinding one basin ⇒
+    // branch to fresh ones. Bounded to THIS node's files — not artifact-wide
+    // regeneration. Different-each-run variance says the answer IS in the
+    // model's distribution; this un-anchors so it can land on it.
+    if (stalled && attempt <= MAX_ATTEMPTS_PER_NODE) {
+      const width = Math.max(1, Number(process.env.RHA_SWARM_WIDTH || 3));
+      const frozenTest = fs.readFileSync(path.join(dir, feature.testFile), 'utf8');
+      const depCtx = readFiles(dir, feature.deps.flatMap(d => spec.features.find(x => x.id === d)!.files));
+      const snapshot = readFiles(dir, feature.files);
+      // Score candidates by the SAME metric that targets/stalls the node:
+      // taxonomy findings on this node + its test failures. Judging by tests
+      // alone is blind to detector classes (todo-stub etc.) — a baseline of 0
+      // test-failures made every draw undiscardable-loser by definition, and
+      // threw away draws that actually fixed the finding.
+      const nodeScore = () =>
+        sweepTaxonomy(dir, manifest).filter(f => f.featureId === targetId).length
+        + runVitest(dir, [feature.testFile]).failed;
+      const baseline = nodeScore();
+      // Decorrelate the fresh instances, or they all sample the same mode:
+      //  - tabu: ORACLE facts from the discarded attempts (findings' expected/
+      //    got lines) — the graveyard's shape, never the old code.
+      //  - temperature ladder: same prompt at one temperature is one basin;
+      //    the ladder reaches basins a single setting cannot.
+      const tabu = findings
+        .map(f => `- ${f.testName ? f.testName + ': ' : ''}${f.message.split('\n')[0].slice(0, 180)}`)
+        .join('\n');
+      const TEMPS = [0.5, 0.8, 1.0];
+      emit('rha-fresh-take', { featureId: targetId, width, baseline });
+      const draws = await Promise.all(Array.from({ length: width }, (_, i) =>
+        llm.generateImplementation(spec, feature, frozenTest, depCtx, {
+          temperature: TEMPS[i % TEMPS.length],
+          avoid: tabu,
+        })));
+      let best: GeneratedFile[] | null = null;
+      let bestFail = baseline;
+      for (const files of draws) {
+        if (boundaryViolations(files, feature).length) continue;
+        writeFiles(dir, files);
+        const score = nodeScore();
+        if (score < bestFail) { bestFail = score; best = files; }
+        if (score === 0) break;
+      }
+      if (best && bestFail < baseline) {
+        writeFiles(dir, best);
+        for (const f of best) filesTouched.add(normalize(f.path));
+        const fresh = substrate.recordNode({
+          type: 'repair',
+          featureId: targetId,
+          parentId: substrate.latest('code', targetId)?.id ?? null,
+          status: bestFail === 0 ? 'pass' : 'info',
+          summary: `fresh-take (entropy reset, width ${width}): ${baseline}→${bestFail} failing`,
+        });
+        substrate.commit(fresh, `rha(${targetId}): fresh-take from frozen contract (${baseline}→${bestFail})`);
+        stallByFeature.set(targetId, 0);      // new basin — clear the stall
+        lastSigByFeature.delete(targetId);    // do not re-trigger on the old signature
+        noImproveByFeature.set(targetId, 0);  // fresh basin — progress clock resets
+        bestCountByFeature.set(targetId, bestFail);
+        episodes.push({
+          episode, featureId: targetId, bugClass, attempt,
+          outcome: bestFail === 0 ? 'healed' : 'failed',
+          parentRecheck: 'n/a',
+          summary: `fresh-take reset: ${baseline}→${bestFail} failing`,
+        });
+        continue; // re-sweep with the fresh impl
+      }
+      writeFiles(dir, snapshot); // fresh draws did not beat the anchored impl — restore and escalate
+    }
+
+    if (stalled || attempt > MAX_ATTEMPTS_PER_NODE) {
+      // Bounded repair (incl. the fresh-take entropy reset) could not converge.
+      // Record the escalation decision and stop — never fall back to WHOLE-
+      // artifact regeneration.
+      const why = stalled
+        ? `stalled: no progress across ${STALL_LIMIT} consecutive attempts + fresh-take (attempt ${attempt})`
+        : `attempt ceiling: ${MAX_ATTEMPTS_PER_NODE} bounded attempts spent`;
       const esc = substrate.recordNode({
         type: 'decision',
         featureId: targetId,
         status: 'fail',
-        summary: `escalation: ${targetId} not healed after ${MAX_ATTEMPTS_PER_NODE} bounded attempts — surfacing to user`,
+        summary: `escalation: ${targetId} not healed — ${why} — surfacing to user`,
       });
-      substrate.commit(esc, `rha(${targetId}): escalate after ${MAX_ATTEMPTS_PER_NODE} attempts`);
+      substrate.commit(esc, `rha(${targetId}): escalate (${stalled ? 'stall' : 'ceiling'})`);
       episodes.push({
         episode, featureId: targetId, bugClass, attempt,
         outcome: 'failed', parentRecheck: 'n/a',
-        summary: 'did not converge within the bounded-attempt budget',
+        summary: why,
       });
       break;
     }
@@ -214,8 +334,13 @@ export async function applyRha(
       });
       continue; // next episode re-sweeps; attempt counter already advanced
     }
+    // Ratchet (same doctrine as the cross-suite gate): a repair that leaves the
+    // node WORSE than the sweep that targeted it gets REVERTED, not kept. The
+    // smoke run walked a 6-passing node down to 3-passing straight through
+    // here — regressions must never survive a repair episode.
+    const preRepairFiles = readFiles(dir, feature.files);
+    const preScore = findings.length;
     writeFiles(dir, repaired);
-    for (const f of repaired) filesTouched.add(normalize(f.path));
     const repairNode = substrate.recordNode({
       type: 'repair',
       featureId: targetId,
@@ -240,6 +365,26 @@ export async function applyRha(
       status: localOk ? 'pass' : 'fail',
       summary: `local recheck: tests ${local.passed}/${local.passed + local.failed}, detectors ${localTaxonomy.length} finding(s)`,
     });
+
+    const postScore = local.failed + localTaxonomy.length;
+    if (postScore > preScore) {
+      writeFiles(dir, preRepairFiles); // ratchet: the regression never lands
+      substrate.recordNode({
+        type: 'decision',
+        featureId: targetId,
+        causeId: repairNode,
+        status: 'fail',
+        summary: `repair reverted (ratchet): node worsened ${preScore}→${postScore} finding(s) — previous state restored`,
+      });
+      emit('rha-repair', { episode, featureId: targetId, outcome: 'reverted-ratchet', attempt });
+      episodes.push({
+        episode, featureId: targetId, bugClass, attempt,
+        outcome: 'failed', parentRecheck: 'n/a',
+        summary: `repair reverted (ratchet): ${preScore}→${postScore} findings`,
+      });
+      continue;
+    }
+    for (const f of repaired) filesTouched.add(normalize(f.path));
 
     if (!localOk) {
       emit('rha-repair', { episode, featureId: targetId, outcome: 'still-failing', attempt });

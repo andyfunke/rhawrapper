@@ -11,6 +11,7 @@ import { Substrate } from '../core/substrate';
 import { runBuild, runEncodingAndIR } from '../core/pipeline';
 import { applyRha } from '../core/rha';
 import { MockLlm } from '../mock/mockLlm';
+import type { Telemetry } from './telemetry';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -23,6 +24,10 @@ interface JobRecord {
 
 async function makeLlm(onUsage: UsageSink): Promise<LlmClient> {
   if (process.env.MOCK_LLM === '1') return new MockLlm(onUsage);
+  if (process.env.LOCAL_LLM === '1') {
+    const { LocalLlmClient } = await import('../core/localLlm');
+    return new LocalLlmClient(onUsage);
+  }
   const { ClaudeClient } = await import('../core/llm');
   return new ClaudeClient(onUsage);
 }
@@ -33,7 +38,7 @@ const ACTIVE_PHASES = new Set(['created', 'encoding', 'generating-ir', 'building
 export class JobManager {
   private jobs = new Map<string, JobRecord>();
 
-  constructor() {
+  constructor(private telemetry?: Telemetry) {
     this.restore();
   }
 
@@ -82,7 +87,57 @@ export class JobManager {
   }
 
   list(): JobState[] {
-    return [...this.jobs.values()].map(r => r.state);
+    return [...this.jobs.values()]
+      .map(r => r.state)
+      .sort((a, b) => {
+        const ai = a.sortIndex ?? Number.MAX_SAFE_INTEGER;
+        const bi = b.sortIndex ?? Number.MAX_SAFE_INTEGER;
+        if (ai !== bi) return ai - bi;
+        return b.createdAt.localeCompare(a.createdAt); // newest first among unsorted
+      });
+  }
+
+  /** Delete one job and its workspace. Refused while an LLM call may be in flight. */
+  delete(id: string): { ok: boolean; error?: string } {
+    const rec = this.jobs.get(id);
+    if (!rec) return { ok: false, error: 'job not found' };
+    if (ACTIVE_PHASES.has(rec.state.phase)) {
+      return { ok: false, error: `job is ${rec.state.phase} — wait for it to finish or fail` };
+    }
+    try {
+      fs.rmSync(rec.state.workspaceDir, { recursive: true, force: true });
+    } catch {
+      /* workspace removal is best-effort; the record still goes */
+    }
+    this.jobs.delete(id);
+    return { ok: true };
+  }
+
+  /** Clear all non-active jobs. Returns how many were deleted. */
+  clearAll(): number {
+    let n = 0;
+    for (const id of [...this.jobs.keys()]) {
+      if (this.delete(id).ok) n++;
+    }
+    return n;
+  }
+
+  rename(id: string, title: string): { ok: boolean; error?: string } {
+    const rec = this.jobs.get(id);
+    if (!rec) return { ok: false, error: 'job not found' };
+    rec.state.title = title.trim().slice(0, 120);
+    this.persist(rec);
+    return { ok: true };
+  }
+
+  /** Persist a full manual ordering (drag-and-drop). Unknown ids are ignored. */
+  reorder(ids: string[]): void {
+    ids.forEach((id, i) => {
+      const rec = this.jobs.get(id);
+      if (!rec) return;
+      rec.state.sortIndex = i;
+      this.persist(rec);
+    });
   }
 
   get(id: string): JobState | undefined {
@@ -111,12 +166,13 @@ export class JobManager {
     return () => rec.listeners.delete(listener);
   }
 
-  create(prompt: string): JobState {
+  create(prompt: string, autopilot = false): JobState {
     const id = randomUUID().slice(0, 8);
     const state: JobState = {
       id,
       title: '',
       prompt,
+      autopilot,
       phase: 'created',
       createdAt: new Date().toISOString(),
       workspaceDir: path.join(ROOT, 'workspaces', id),
@@ -124,12 +180,15 @@ export class JobManager {
       manifest: null,
       buildResults: [],
       report: null,
+      promptAssessment: null,
+      irEscalations: [],
       error: null,
       events: [],
       llmUsage: [],
     };
     const rec: JobRecord = { state, substrate: null, listeners: new Set(), seq: 0 };
     this.jobs.set(id, rec);
+    this.telemetry?.recordRunStart();
     void this.runIrPhase(rec);
     return state;
   }
@@ -156,15 +215,81 @@ export class JobManager {
     };
   }
 
-  private async runIrPhase(rec: JobRecord): Promise<void> {
+  private async runIrPhase(rec: JobRecord, opts: { skipGate?: boolean } = {}): Promise<void> {
     const emit = this.emitFor(rec);
     try {
       const llm = await makeLlm(this.usageSinkFor(rec));
-      const { substrate } = await runEncodingAndIR(rec.state, llm, emit);
+      const { substrate } = await runEncodingAndIR(rec.state, llm, emit, opts);
       rec.substrate = substrate;
+      if (rec.state.autopilot) this.autopilotAdvance(rec);
     } catch (e) {
       this.fail(rec, e);
     }
+  }
+
+  /**
+   * Unsupervised E2E: convert each human hard-stop into a RECORDED autopilot
+   * decision and keep going. The gates are not deleted — every bypass is a
+   * ledger decision node, and escalations ride to the final report for
+   * post-hoc human authentication. Supervised remains the default.
+   */
+  private autopilotAdvance(rec: JobRecord): void {
+    const emit = this.emitFor(rec);
+    const { state } = rec;
+    if (state.phase === 'insufficient-input') {
+      emit('autopilot', { gate: 'input', action: 'override' });
+      if (rec.substrate) {
+        const n = rec.substrate.recordNode({
+          type: 'decision', status: 'info',
+          summary: 'autopilot: input gate overridden — unsupervised E2E (deficiency analysis retained in ledger)',
+        });
+        rec.substrate.commit(n, 'autopilot: input gate override');
+      }
+      state.error = null;
+      state.promptAssessment = null;
+      state.phase = 'created';
+      void this.runIrPhase(rec, { skipGate: true });
+      return;
+    }
+    if (state.phase === 'awaiting-ir-approval') {
+      emit('autopilot', { gate: 'ir', action: 'approve' });
+      if (rec.substrate) {
+        const n = rec.substrate.recordNode({
+          type: 'decision', status: 'info',
+          summary: `autopilot: IR contract auto-approved — unsupervised E2E (${rec.state.irEscalations.length} escalated feature(s) ride to the final report)`,
+        });
+        rec.substrate.commit(n, 'autopilot: IR auto-approved');
+      }
+      void this.runBuildPhase(rec);
+    }
+  }
+
+  /**
+   * Human operator levers on a blocked input gate:
+   *  - reassess: re-run the gate (the judge resamples; borderline features
+   *    may clear). This is "pushback" — the operator disagrees, look again.
+   *  - override: skip the gate and proceed to build on manual authentication,
+   *    recorded in the ledger. The economical final say, since the whole
+   *    artifact is authenticated downstream anyway.
+   */
+  reassess(id: string): { ok: boolean; error?: string } {
+    return this.rerunGate(id, { skipGate: false });
+  }
+
+  overrideGate(id: string): { ok: boolean; error?: string } {
+    return this.rerunGate(id, { skipGate: true });
+  }
+
+  private rerunGate(id: string, opts: { skipGate?: boolean }): { ok: boolean; error?: string } {
+    const rec = this.jobs.get(id);
+    if (!rec) return { ok: false, error: 'job not found' };
+    if (rec.state.phase !== 'insufficient-input') {
+      return { ok: false, error: `can only act on an insufficient-input job (is ${rec.state.phase})` };
+    }
+    rec.state.error = null;
+    rec.state.phase = 'created';
+    void this.runIrPhase(rec, opts);
+    return { ok: true };
   }
 
   approve(id: string, gate: 'ir' | 'build'): { ok: boolean; error?: string } {
@@ -190,6 +315,18 @@ export class JobManager {
     try {
       const llm = await makeLlm(this.usageSinkFor(rec));
       await runBuild(rec.state, rec.substrate!, llm, emit);
+      if (rec.state.autopilot && rec.state.phase === 'awaiting-build-approval') {
+        emit('autopilot', { gate: 'build', action: 'approve' });
+        if (rec.substrate) {
+          const failing = rec.state.buildResults.filter(r => r.failed > 0).length;
+          const n = rec.substrate.recordNode({
+            type: 'decision', status: 'info',
+            summary: `autopilot: build auto-approved — unsupervised E2E (${failing} failing node(s) handed to RHA)`,
+          });
+          rec.substrate.commit(n, 'autopilot: build auto-approved');
+        }
+        void this.runRhaPhase(rec);
+      }
     } catch (e) {
       this.fail(rec, e);
     }
@@ -214,6 +351,7 @@ export class JobManager {
       if (report.failed > 0) {
         rec.state.error = `RHA left ${report.failed} failing test(s) — escalated for review`;
       }
+      this.telemetry?.recordRunEnd(report.failed === 0);
       emit('phase', { phase: rec.state.phase });
       emit('complete', { report: report as unknown as Record<string, unknown> });
     } catch (e) {
@@ -224,6 +362,7 @@ export class JobManager {
   private fail(rec: JobRecord, e: unknown): void {
     rec.state.phase = 'failed';
     rec.state.error = e instanceof Error ? e.message : String(e);
+    this.telemetry?.recordRunEnd(false);
     this.emitFor(rec)('phase', { phase: 'failed', error: rec.state.error });
   }
 }

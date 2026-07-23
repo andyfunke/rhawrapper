@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RHA Wrapper — Test-First Compilation for LLM Codegen</title>
+<meta name="description" content="Prompt → frozen IR → build → bounded repair. Deterministically verified artifacts from any LLM, including your local one.">
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
+<style>
+  /* Same design tokens as the app (web/src/styles.css) — one system. Violet +
+     tritium frost blue. (Prev: --accent#4f8ef7 --bg#0e1116 — revert here.) */
+  @font-face { font-family:"Trajan Pro"; font-weight:400 700; font-style:normal; font-display:swap; src:url("/fonts/TrajanPro3-Semibold.otf") format("opentype"); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #08060f; --panel: #130f1e; --line: #2b2440; --ink: #e8e2f7;
+    --dim: #9990b3; --accent: #b14dff; --violet: #b14dff; --frost: #5fd7ee;
+    --ok: #3fb96f; --bad: #e5604c; --warn: #d9a441;
+    /* Archaic Latin, one font. REVERT: --font-body to "SF Mono",ui-monospace,Menlo,monospace */
+    --font-body: "Trajan Pro", "Trajan", "Copperplate", serif;
+    --font-display: var(--font-body);
+  }
+  body { background: var(--bg); color: var(--ink); font: 14px/1.65 var(--font-body); }
+  h1, h2, .sec, .card b, .btn, b, strong { font-weight: 700; }
+  em, i, .stamp, .callout, .dim { font-style: italic; }
+  a { color: var(--frost); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 0 24px; }
+
+  nav { display: flex; align-items: center; gap: 12px; padding: 18px 0; border-bottom: 1px solid var(--line); }
+  nav .brand { display: flex; align-items: center; gap: 9px; }
+  nav .brand img { filter: drop-shadow(0 0 6px rgba(177,77,255,0.5)); }
+  nav .logo { font-size: 17px; font-weight: 700; letter-spacing: 1px; color: var(--ink); font-family: var(--font-display); }
+  nav .logo span { color: var(--frost); }
+  nav .links { margin-left: auto; display: flex; gap: 16px; font-size: 12px; }
+  .btn { display: inline-block; background: var(--accent); color: #fff; border-radius: 6px; padding: 9px 16px; font-weight: 600; }
+  .btn:hover { text-decoration: none; opacity: 0.9; }
+  .btn.ghost { background: none; border: 1px solid var(--line); color: var(--ink); }
+  .btn.ghost:hover { border-color: var(--accent); color: var(--accent); }
+
+  header.hero { padding: 64px 0 40px; }
+  .hero h1 { font-size: 30px; line-height: 1.25; letter-spacing: 0.5px; max-width: 21ch; }
+  .hero h1 em { color: var(--accent); font-style: normal; }
+  .hero p { color: var(--dim); margin: 16px 0 26px; max-width: 62ch; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+
+  .term { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; margin: 36px 0; font-size: 12.5px; line-height: 1.7; overflow-x: auto; }
+  .term .t-dim { color: var(--dim); }
+  .term .t-ok { color: var(--ok); }
+  .term .t-warn { color: var(--warn); }
+  .term .t-acc { color: var(--accent); }
+
+  h2.sec { font-size: 15px; letter-spacing: 0.5px; margin: 44px 0 14px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+  .card b { color: var(--accent); display: block; margin-bottom: 6px; }
+  .card p { color: var(--dim); font-size: 12.5px; }
+
+  .steps { counter-reset: s; display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+  .steps li { list-style: none; color: var(--dim); padding-left: 34px; position: relative; }
+  .steps li::before { counter-increment: s; content: counter(s); position: absolute; left: 0; top: 1px;
+    width: 22px; height: 22px; border-radius: 50%; background: var(--line); color: var(--ink);
+    display: inline-flex; align-items: center; justify-content: center; font-size: 11px; }
+  .steps b { color: var(--ink); }
+  .steps code { color: var(--ink); font-size: 12px; }
+
+  footer { border-top: 1px solid var(--line); margin-top: 56px; padding: 22px 0 40px; color: var(--dim); font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="brand" href="/" title="RHA — home">
+      <img src="/logo.svg" alt="RHA" width="34" height="34">
+      <span class="logo">RHA<span>Wrapper</span></span>
+    </a>
+    <span class="links">
+      <a href="#doctrine">Doctrine</a>
+      <a href="#extension">Extension</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="/api/extension.zip" download>Download extension</a>
+    </span>
+    <a class="btn" href="/">Launch App</a>
+  </nav>
+
+  <header class="hero">
+    <h1>Stop regenerating.<br>Start <em>converging</em>.</h1>
+    <p>
+      RHA Wrapper compiles a prompt into a frozen test contract before any implementation exists,
+      builds each feature against it, and repairs failures inside bounded node boundaries.
+      Iterate while progress is being made; escalate — never regenerate — when it stalls.
+      Works with Claude, or the model already loaded in your LM&nbsp;Studio / Ollama.
+    </p>
+    <div class="cta">
+      <a class="btn" href="/">Launch App</a>
+      <a class="btn ghost" href="/api/extension.zip" download>Get the Provider Vault extension</a>
+    </div>
+  </header>
+
+  <div class="term">
+<span class="t-dim">0s&nbsp;&nbsp;&nbsp;&nbsp;</span><span class="t-acc">→ encoding features</span><br>
+<span class="t-dim">41s&nbsp;&nbsp;&nbsp;</span>encoded F1 · Identity, Permissions, and Governance<br>
+<span class="t-dim">41s&nbsp;&nbsp;&nbsp;</span><span class="t-warn">⚠ stub repair pass 1: fixing 1 file(s) (8 errors)</span><br>
+<span class="t-dim">3m32s&nbsp;</span><span class="t-warn">⚠ stub repair pass 5: fixing 1 file(s) (1 errors)</span><br>
+<span class="t-dim">3m40s&nbsp;</span><span class="t-ok">interface stubs compiled (12 files)</span><br>
+<span class="t-dim">3m40s&nbsp;</span><span class="t-acc">→ generating IR</span><br>
+<span class="t-dim">&hellip;</span><br>
+<span class="t-dim">84m&nbsp;&nbsp;&nbsp;</span><span class="t-ok">✓ 143/149 frozen tests passing · 6 escalated for human judgment</span>
+  </div>
+
+  <h2 class="sec" id="doctrine">The doctrine — three levels</h2>
+  <div class="cards">
+    <div class="card">
+      <b>L1 · Frozen IR</b>
+      <p>The prompt is feature-encoded; every node receives a test suite derived from the spec alone,
+      before any code exists. The suite freezes. Implementations conform to it — never the reverse.</p>
+    </div>
+    <div class="card">
+      <b>L2 · Bounded repair</b>
+      <p>Failures localize to one node of the tree. Repair touches only that node's files, iterating
+      while each pass changes the error signature. A 2B local model can spend fifty cheap bounded
+      passes; it can never re-roll the artifact.</p>
+    </div>
+    <div class="card">
+      <b>L3 · Escalation, not synthesis</b>
+      <p>Stalled repair, deficient input, ambiguous intent — all surface to you as structured
+      analysis with the ledger trail attached. Convergence criteria are human-defined; the machine
+      flags gaps, it never invents your decisions.</p>
+    </div>
+  </div>
+
+  <h2 class="sec" id="extension">Bring your own model — keys stay on your machine</h2>
+  <ol class="steps">
+    <li><a href="/">Launch the app</a> and describe your artifact. V1 builds logic, not design.</li>
+    <li><a href="/api/extension.zip" download>Download the Provider Vault extension</a> and extract it somewhere permanent.</li>
+    <li>Paste <code>chrome://extensions</code> into Chrome, enable <b>Developer mode</b>, click <b>Load unpacked</b>, pick the folder.</li>
+    <li>Create your vault (AES-256-GCM, PBKDF2 — the key never leaves the extension's memory).</li>
+    <li>Add a provider: an Anthropic API key, or your local server (e.g. <code>http://localhost:1234/v1</code>) — RHA auto-detects the loaded model.</li>
+    <li><b>Set Active</b> — the server hot-reloads onto that provider, no restart. Compile.</li>
+  </ol>
+
+  <footer>
+    <span>RHA Wrapper — a design pattern, not a package.</span>
+    <a href="/">Launch App</a>
+    <a href="/api/extension.zip" download>Extension</a>
+    <a href="/privacy.html">Privacy</a>
+    <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+    <span>© 2026 Andy Funke — free to use, even commercially, with attribution.</span>
+  </footer>
+</div>
+</body>
+</html>

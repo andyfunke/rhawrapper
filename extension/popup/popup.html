@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>RHA Provider Vault</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+
+<!-- ── Lock screen ─────────────────────────────────────────────────────────── -->
+<div class="screen active" id="screen-lock">
+  <div class="lock-icon" id="lock-icon">🔒</div>
+  <h2 id="lock-title">Unlock Vault</h2>
+  <p id="lock-desc">Enter your vault password to access your provider keys.</p>
+  <input type="password" id="pw-input" placeholder="Vault password" autocomplete="current-password">
+  <button class="btn-primary" id="pw-submit">Unlock</button>
+  <p class="error-msg" id="pw-error" style="display:none"></p>
+  <button class="btn-ghost btn-sm" id="create-vault-link" style="margin-top:6px">Create new vault</button>
+</div>
+
+<!-- ── Create vault screen ─────────────────────────────────────────────────── -->
+<div class="screen" id="screen-create">
+  <div class="lock-icon">🔐</div>
+  <h2>Create Vault</h2>
+  <p style="color:var(--dim);font-size:12px;text-align:center;max-width:28ch">
+    Choose a strong password. This encrypts all stored API keys with AES-256-GCM.
+    There is no recovery — do not lose this password.
+  </p>
+  <input type="password" id="new-pw" placeholder="New password" autocomplete="new-password">
+  <input type="password" id="new-pw2" placeholder="Confirm password" autocomplete="new-password">
+  <button class="btn-primary" id="create-submit">Create Vault</button>
+  <p class="error-msg" id="create-error" style="display:none"></p>
+  <button class="btn-ghost btn-sm" id="back-to-unlock">Back</button>
+</div>
+
+<!-- ── Main app ─────────────────────────────────────────────────────────────── -->
+<div class="screen" id="screen-main">
+  <header>
+    <img class="brandmark" src="../logo.svg" alt="">
+    <h1>RHA <span>Provider Vault</span></h1>
+    <button class="lock-btn" id="lock-btn" title="Lock vault">🔒</button>
+  </header>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="providers">Providers</button>
+    <button class="tab" data-tab="audit">Audit Log</button>
+    <button class="tab" data-tab="security">Security</button>
+  </div>
+
+  <!-- Providers tab -->
+  <div class="tab-content active" id="tab-providers" style="display:flex;flex-direction:column;flex:1">
+    <!-- List view -->
+    <div id="view-list" style="display:flex;flex-direction:column;flex:1">
+      <div class="provider-list" id="provider-list">
+        <div class="empty">No providers yet. Add one below.</div>
+      </div>
+      <div style="padding:12px 16px;border-top:1px solid var(--line)">
+        <button class="btn-primary" id="add-provider-btn" style="width:100%">+ Add Provider</button>
+      </div>
+    </div>
+
+    <!-- Edit view -->
+    <div id="view-edit" style="display:none;flex-direction:column;flex:1">
+      <div style="padding:10px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px">
+        <button class="btn-ghost btn-sm" id="back-btn">← Back</button>
+        <span id="edit-title" style="font-weight:600;font-size:13px;flex:1"></span>
+        <button class="btn-danger btn-sm" id="delete-btn">Delete</button>
+      </div>
+
+      <div class="detail">
+        <div class="field">
+          <label>Name</label>
+          <input type="text" id="f-name" placeholder="e.g. My LM Studio">
+        </div>
+        <div class="field">
+          <label>Type</label>
+          <select id="f-type">
+            <option value="openai-compat">OpenAI-Compatible (LM Studio, Ollama…)</option>
+            <option value="claude">Anthropic Claude</option>
+            <option value="mock">Mock (fixture — no key needed)</option>
+          </select>
+        </div>
+        <div class="field" id="field-baseurl">
+          <label>Base URL</label>
+          <input type="text" id="f-baseurl" placeholder="http://localhost:1234/v1">
+        </div>
+        <div class="field" id="field-model">
+          <label>Model override <span style="color:var(--dim);font-weight:400">(blank = auto-detect)</span></label>
+          <input type="text" id="f-model" placeholder="auto">
+        </div>
+        <div class="field" id="field-apikey">
+          <label>API Key</label>
+          <div class="key-status no-key" id="key-status">⬡ No key stored</div>
+          <div class="field-row" style="margin-top:6px">
+            <input type="password" id="f-apikey" placeholder="Paste key to store / replace" style="flex:1">
+            <button class="btn-ghost btn-sm" id="save-key-btn">Save</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>RHA Server URL</label>
+          <div class="rha-url-row">
+            <input type="text" id="f-rhaurl" placeholder="http://localhost:4100">
+          </div>
+          <span style="font-size:11px;color:var(--dim);margin-top:3px">Where your local RHA Wrapper server is running</span>
+        </div>
+        <p class="error-msg" id="edit-error" style="display:none"></p>
+      </div>
+
+      <div class="activate-bar">
+        <button class="btn-ghost" id="save-btn">Save</button>
+        <button class="btn-primary" id="activate-btn">Set Active</button>
+      </div>
+      <div style="padding:0 16px 12px" id="active-indicator" style="display:none"></div>
+    </div>
+  </div>
+
+  <!-- Audit Log tab -->
+  <div class="tab-content" id="tab-audit" style="display:none;flex-direction:column;flex:1">
+    <div style="padding:10px 16px;border-bottom:1px solid var(--line);font-size:11px;color:var(--dim)">
+      Last 50 operations. No prompt content or key material is logged.
+    </div>
+    <div class="audit-log" id="audit-log">
+      <div class="empty">No operations yet.</div>
+    </div>
+  </div>
+
+  <!-- Security tab -->
+  <div class="tab-content" id="tab-security" style="display:none;flex-direction:column;flex:1">
+    <div class="security-panel">
+      <div class="sec-item">
+        <h3>🔐 Encryption at rest</h3>
+        <p>All provider configs and API keys are encrypted with <code>AES-256-GCM</code> before being written to <code>chrome.storage.local</code>. Chrome storage is isolated to this extension — no website can read it.</p>
+      </div>
+      <div class="sec-item">
+        <h3>🔑 Key derivation</h3>
+        <p>Your vault password is never stored. Instead, a 256-bit encryption key is derived using <code>PBKDF2</code> with <code>100 000</code> iterations and <code>SHA-256</code>. The derived key lives in service-worker memory only and is cleared on lock.</p>
+      </div>
+      <div class="sec-item">
+        <h3>🚫 Keys never leave your machine</h3>
+        <p>When activating a provider, your API key is sent only to your local RHA server at <code>localhost</code>. For direct LLM proxying, keys go only to the provider's own endpoint (e.g. <code>api.anthropic.com</code>). Your key never touches any third-party server.</p>
+      </div>
+      <div class="sec-item">
+        <h3>🔒 Auto-lock</h3>
+        <p>The vault locks automatically after <code>5 minutes</code> of inactivity. The in-memory derived key is wiped; the vault cannot be accessed until the password is re-entered.</p>
+      </div>
+      <div class="sec-item">
+        <h3>🌐 Origin allowlist</h3>
+        <p>Only pre-approved origins can send messages to this extension (defined in <code>externally_connectable</code>). Arbitrary websites cannot request your keys or proxy calls through this extension.</p>
+      </div>
+      <div class="sec-item">
+        <h3>📋 Audit log</h3>
+        <p>Every activation and LLM proxy operation is logged with a timestamp, provider name, and outcome. No prompt content or key material is ever written to the log.</p>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <a href="https://andyfunke.com/rha" target="_blank">andyfunke.com/rha</a>
+    &nbsp;·&nbsp; keys on your machine, always
+  </footer>
+</div>
+
+<script src="popup.js"></script>
+</body>
+</html>

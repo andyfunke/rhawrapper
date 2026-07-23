@@ -47,7 +47,7 @@ describe('full pipeline (mock llm)', () => {
     job = {
       id: 'e2e', title: '', prompt: 'A URL shortener library with TTL and hit stats.',
       phase: 'created', createdAt: new Date().toISOString(), workspaceDir: WS,
-      spec: null, manifest: null, buildResults: [], report: null, error: null,
+      spec: null, manifest: null, buildResults: [], report: null, promptAssessment: null, irEscalations: [], error: null,
       events: [], llmUsage: [],
     };
     ({ substrate } = await runEncodingAndIR(job, llm, emit));
@@ -124,11 +124,15 @@ describe('full pipeline (mock llm)', () => {
     const log = substrate.git(['log', '--format=%B']);
     expect(log).toContain(`Supergit-Node: ${repairRow!.id}`);
 
-    // a healed run escalates nothing, and every LLM call was metered:
-    // 1 encode + 4 ir + 4 build + 3 repair
+    // a healed run escalates nothing, and every LLM call was metered. The
+    // input gate is bounded: 1 enumerate + 3 per-feature probes (mock clears
+    // each on the first draw) + 1 encodeFeatures = 5 encode-metered calls,
+    // then 4 ir + 4 build + 3 repair.
     expect(report.escalations).toEqual([]);
     expect(usage.map(u => u.op).sort()).toEqual(
-      ['build', 'build', 'build', 'build', 'encode', 'ir', 'ir', 'ir', 'ir', 'repair', 'repair', 'repair'],
+      ['build', 'build', 'build', 'build',
+       'encode', 'encode', 'encode', 'encode', 'encode',
+       'ir', 'ir', 'ir', 'ir', 'repair', 'repair', 'repair'],
     );
   }, 240_000);
 });

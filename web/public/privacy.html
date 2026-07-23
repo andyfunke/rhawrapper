@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RHA Wrapper — Privacy Policy</title>
+<meta name="description" content="We count six numbers and keep nothing else. Here is exactly what that means.">
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
+<style>
+  @font-face { font-family:"Trajan Pro"; font-weight:400 700; font-style:normal; font-display:swap; src:url("/fonts/TrajanPro3-Semibold.otf") format("opentype"); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg:#08060f; --panel:#130f1e; --line:#2b2440; --ink:#e8e2f7;
+    --dim:#9990b3; --accent:#b14dff; --violet:#b14dff; --frost:#5fd7ee; --ok:#3fb96f; --bad:#e5604c;
+    /* Archaic Latin, one font. REVERT: --font-body to "SF Mono",ui-monospace,Menlo,monospace */
+    --font-body: "Trajan Pro","Trajan","Copperplate",serif;
+    --font-display: var(--font-body);
+  }
+  body { background:var(--bg); color:var(--ink); font:15px/1.7 var(--font-body); }
+  h1, h2, b, strong { font-weight: 700; }
+  em, i, .dim, .stamp, .callout { font-style: italic; }
+  a { color:var(--frost); }
+  .wrap { max-width:760px; margin:0 auto; padding:0 24px; }
+  nav { display:flex; align-items:center; gap:12px; padding:18px 0; border-bottom:1px solid var(--line); }
+  nav .brand { display:flex; align-items:center; gap:9px; }
+  nav .brand img { filter: drop-shadow(0 0 6px rgba(177,77,255,0.5)); }
+  nav .logo { font-size:17px; font-weight:700; letter-spacing:1px; font-family: var(--font-display); }
+  nav .logo span { color:var(--frost); }
+  nav .links { margin-left:auto; display:flex; gap:16px; font-size:12px; }
+
+  header { padding:56px 0 8px; }
+  header h1 { font-size:27px; letter-spacing:0.5px; }
+  header p { color:var(--dim); margin-top:14px; font-size:14px; }
+  .stamp { color:var(--dim); font-size:12px; margin-top:10px; }
+
+  h2 { font-size:16px; margin:40px 0 12px; letter-spacing:0.4px; }
+  p.body { color:var(--ink); margin-bottom:12px; }
+  .dim { color:var(--dim); }
+
+  .collect, .never { border:1px solid var(--line); border-radius:8px; padding:18px 20px; margin:14px 0; }
+  .collect { border-color:rgba(63,185,111,0.4); background:rgba(63,185,111,0.05); }
+  .never { border-color:rgba(229,96,76,0.4); background:rgba(229,96,76,0.05); }
+  .collect h3 { color:var(--ok); font-size:14px; margin-bottom:10px; }
+  .never h3 { color:var(--bad); font-size:14px; margin-bottom:10px; }
+  ul { list-style:none; display:flex; flex-direction:column; gap:8px; }
+  li { padding-left:22px; position:relative; font-size:13.5px; }
+  .collect li::before { content:"+"; position:absolute; left:0; color:var(--ok); font-weight:700; }
+  .never li::before { content:"\00d7"; position:absolute; left:0; color:var(--bad); font-weight:700; }
+  li b { color:var(--ink); }
+
+  .callout { border-left:3px solid var(--accent); padding:6px 0 6px 16px; margin:16px 0; color:var(--dim); }
+  code { color:var(--ink); background:var(--panel); padding:1px 6px; border-radius:4px; font-size:13px; }
+  footer { border-top:1px solid var(--line); margin-top:52px; padding:22px 0 44px; color:var(--dim); font-size:12px; display:flex; gap:16px; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="brand" href="/" title="RHA — home">
+      <img src="/logo.svg" alt="RHA" width="34" height="34">
+      <span class="logo">RHA<span>Wrapper</span></span>
+    </a>
+    <span class="links">
+      <a href="/landing.html">About</a>
+      <a href="/">Launch App</a>
+    </span>
+  </nav>
+
+  <header>
+    <h1>We count six numbers.<br>We keep nothing else.</h1>
+    <p>
+      No cookies. No fingerprinting. No accounts. No IP logging. No content, ever.
+      This is not a legal shield written to permit collection — it is a description of
+      code that is <em>incapable</em> of collecting more than it states.
+    </p>
+    <div class="stamp">Effective 2026-07-23 · applies to the hosted instance at rha.software</div>
+  </header>
+
+  <h2>Everything we record</h2>
+  <div class="collect">
+    <h3>Six aggregate counters — integers that only ever go up</h3>
+    <ul>
+      <li><b>Human page views</b> — a visit to a page from a browser.</li>
+      <li><b>Bot page views</b> — a visit identified as an automated crawler.</li>
+      <li><b>Plugin downloads</b> — the number of times the Chrome extension was downloaded.</li>
+      <li><b>Runs executed</b> — how many pipeline runs were started.</li>
+      <li><b>Runs succeeded</b> — runs that finished with all frozen tests passing.</li>
+      <li><b>Runs failed</b> — runs that terminated in failure.</li>
+    </ul>
+  </div>
+  <p class="dim body">
+    That is the complete list. Each counter is also kept as a per-calendar-day total so we can
+    see a trend line. A daily total is still only a count — it is attached to a date, never to a
+    person, a session, or a request.
+  </p>
+
+  <h2>Everything we do <em>not</em> record</h2>
+  <div class="never">
+    <h3>None of this is stored, transmitted, or derivable from what we keep</h3>
+    <ul>
+      <li>Your <b>IP address</b> — never read into a variable, never written down.</li>
+      <li>Your <b>prompts</b> or any <b>content</b> you type, generate, or download.</li>
+      <li><b>Tokens</b> spent or saved, and any <b>cost</b> figure.</li>
+      <li><b>Duration</b>, <b>compute time</b>, or the <b>length</b> of any run.</li>
+      <li>Which <b>model</b> or <b>provider</b> you used.</li>
+      <li>Any <b>cookie</b>, <b>device fingerprint</b>, <b>session</b>, or <b>identifier</b>.</li>
+      <li>Anything <b>idiosyncratic to your system or your query</b>.</li>
+    </ul>
+  </div>
+
+  <div class="callout">
+    To tell a human visit from a crawler, the server inspects the <code>User-Agent</code> header in
+    memory for the duration of a single request and discards it immediately. Only the resulting
+    <code>+1</code> — to either the human or the bot counter — is ever written to disk. The header
+    itself is never stored.
+  </div>
+
+  <h2>Where it lives</h2>
+  <p class="body dim">
+    The counters live in a single file (<code>data/telemetry.json</code>) on the server that hosts
+    this instance. They are never sold, never shared, and never sent to a third party. There is no
+    analytics SDK, no tracking pixel, and no external beacon anywhere in this application.
+  </p>
+
+  <h2>Your keys</h2>
+  <p class="body dim">
+    If you use the Provider Vault Chrome extension, your API keys are encrypted (AES-256-GCM,
+    PBKDF2) and stored only inside the extension on your own machine. They never reach this server
+    except as a live request to the provider <em>you</em> configured, and they are never logged.
+  </p>
+
+  <footer>
+    <span>RHA Wrapper — a design pattern, not a package.</span>
+    <a href="/">Launch App</a>
+    <a href="/landing.html">About</a>
+    <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+    <span>© 2026 Andy Funke</span>
+  </footer>
+</div>
+</body>
+</html>

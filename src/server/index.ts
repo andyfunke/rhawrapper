@@ -8,8 +8,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JobManager } from './jobs';
+import { Telemetry } from './telemetry';
+import { createAdminRouter, resolveAdminConfig } from './admin';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const DATA_DIR = path.join(ROOT, 'data');
 
 // Load .env if present (ANTHROPIC_API_KEY, RHA_MODEL, ...). Values already in
 // the environment win.
@@ -24,13 +27,127 @@ const PORT = Number(process.env.PORT || 4100);
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-const manager = new JobManager();
+// Allow Chrome extensions and localhost origins to reach the API.
+app.use((req, res, next) => {
+  const origin = req.headers.origin || '';
+  if (origin.startsWith('chrome-extension://') || origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1')) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  if (req.method === 'OPTIONS') { res.sendStatus(204); return; }
+  next();
+});
 
-app.get('/api/meta', (_req, res) => {
+const telemetry = new Telemetry(DATA_DIR);
+const manager = new JobManager(telemetry);
+
+// Count page views only — never assets, API calls, or the admin panel. The
+// User-Agent is read here, used to classify human vs bot, and discarded; only
+// the resulting +1 is kept. No IP, path, or identifier is recorded.
+const adminCfg = resolveAdminConfig(DATA_DIR);
+app.use((req, res, next) => {
+  if (
+    req.method === 'GET' &&
+    !req.path.startsWith(`/${adminCfg.slug}`) &&
+    (req.path === '/' || req.path.endsWith('.html'))
+  ) {
+    telemetry.recordHit(req.headers['user-agent']);
+  }
+  next();
+});
+
+// The admin panel: mounted at its secret slug, before the SPA catch-all.
+app.use(`/${adminCfg.slug}`, createAdminRouter(adminCfg, telemetry));
+
+app.get('/api/meta', async (_req, res) => {
   const mock = process.env.MOCK_LLM === '1';
-  res.json({
-    mock,
-    model: mock ? 'mock fixture (URL Shortener Library — prompt is ignored)' : (process.env.RHA_MODEL || 'claude-opus-4-8'),
+  const local = process.env.LOCAL_LLM === '1';
+  const localUrl = (process.env.LOCAL_LLM_URL || 'http://localhost:1234/v1').replace(/\/$/, '');
+
+  let model: string;
+  if (mock) {
+    model = 'mock fixture (URL Shortener Library — prompt is ignored)';
+  } else if (local) {
+    try {
+      const r = await fetch(`${localUrl}/models`);
+      const j = await r.json() as { data: { id: string }[] };
+      model = j.data?.[0]?.id ?? 'unknown';
+    } catch {
+      model = 'unreachable';
+    }
+    model = `${model} @ ${localUrl}`;
+  } else {
+    model = process.env.RHA_MODEL || 'claude-opus-4-8';
+  }
+
+  res.json({ mock, local, model });
+});
+
+/**
+ * Hot-reload provider config pushed from the Chrome extension.
+ * Updates process.env in-memory — no restart, no .env rewrite.
+ * API key sent only over localhost; never logged or forwarded externally.
+ */
+app.post('/api/provider', (req, res) => {
+  const { type, baseURL, modelOverride, apiKey } = req.body ?? {};
+
+  // Clear all provider flags first so no stale config leaks across switches.
+  delete process.env.MOCK_LLM;
+  delete process.env.LOCAL_LLM;
+  delete process.env.LOCAL_LLM_URL;
+  delete process.env.LOCAL_LLM_MODEL;
+  delete process.env.RHA_MODEL;
+
+  switch (type) {
+    case 'claude':
+      if (apiKey)        process.env.ANTHROPIC_API_KEY = apiKey;
+      if (modelOverride) process.env.RHA_MODEL         = modelOverride;
+      break;
+    case 'openai-compat':
+      process.env.LOCAL_LLM = '1';
+      if (baseURL)       process.env.LOCAL_LLM_URL   = baseURL;
+      if (modelOverride) process.env.LOCAL_LLM_MODEL = modelOverride;
+      break;
+    case 'mock':
+      process.env.MOCK_LLM = '1';
+      break;
+    default:
+      res.status(400).json({ error: `Unknown type: ${type}` });
+      return;
+  }
+
+  res.json({ ok: true, type });
+});
+
+// Ship the Provider Vault Chrome extension with the app: the user downloads
+// the zip here, extracts it, and loads it unpacked at chrome://extensions.
+// An admin-uploaded override (data/extension-override.zip) takes precedence
+// over the bundled folder, so the plugin can be updated without a redeploy.
+app.get('/api/extension.zip', (_req, res) => {
+  telemetry.recordDownload();
+  const override = path.join(DATA_DIR, 'extension-override.zip');
+  if (fs.existsSync(override)) {
+    res.download(override, 'rha-provider-vault.zip');
+    return;
+  }
+  const src = path.join(ROOT, 'extension');
+  if (!fs.existsSync(src)) {
+    res.status(404).json({ error: 'extension not bundled with this build' });
+    return;
+  }
+  const out = path.join(os.tmpdir(), `rha-extension-${Date.now()}.zip`);
+  try {
+    execFileSync('zip', ['-qr', out, '.', '-x', 'node_modules/*', '-x', '.DS_Store'], {
+      cwd: src,
+      timeout: 30_000,
+    });
+  } catch (e) {
+    res.status(500).json({ error: `zip failed: ${e instanceof Error ? e.message : String(e)}` });
+    return;
+  }
+  res.download(out, 'rha-provider-vault.zip', () => {
+    try { fs.unlinkSync(out); } catch { /* ignore */ }
   });
 });
 
@@ -40,12 +157,50 @@ app.post('/api/jobs', (req, res) => {
     res.status(400).json({ error: 'prompt is required' });
     return;
   }
-  const state = manager.create(prompt);
+  const state = manager.create(prompt, Boolean(req.body?.autopilot));
   res.status(201).json(publicState(state));
 });
 
 app.get('/api/jobs', (_req, res) => {
   res.json(manager.list().map(publicState));
+});
+
+// History management: clear all (non-active) jobs.
+app.delete('/api/jobs', (_req, res) => {
+  res.json({ ok: true, deleted: manager.clearAll() });
+});
+
+app.delete('/api/jobs/:id', (req, res) => {
+  const out = manager.delete(req.params.id);
+  if (!out.ok) {
+    res.status(out.error === 'job not found' ? 404 : 409).json({ error: out.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.patch('/api/jobs/:id', (req, res) => {
+  const title = String(req.body?.title ?? '').trim();
+  if (!title) {
+    res.status(400).json({ error: 'title is required' });
+    return;
+  }
+  const out = manager.rename(req.params.id, title);
+  if (!out.ok) {
+    res.status(404).json({ error: out.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.put('/api/jobs/order', (req, res) => {
+  const ids = req.body?.ids;
+  if (!Array.isArray(ids) || !ids.every(x => typeof x === 'string')) {
+    res.status(400).json({ error: 'ids must be an array of job ids' });
+    return;
+  }
+  manager.reorder(ids);
+  res.json({ ok: true });
 });
 
 app.get('/api/jobs/:id', (req, res) => {
@@ -55,6 +210,26 @@ app.get('/api/jobs/:id', (req, res) => {
     return;
   }
   res.json(publicState(state));
+});
+
+// Input-gate operator levers: re-evaluate (resample the judge) or override
+// (proceed on manual authentication). Both act only on a blocked gate.
+app.post('/api/jobs/:id/reassess', (req, res) => {
+  const out = manager.reassess(req.params.id);
+  if (!out.ok) {
+    res.status(out.error === 'job not found' ? 404 : 409).json({ error: out.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/jobs/:id/override', (req, res) => {
+  const out = manager.overrideGate(req.params.id);
+  if (!out.ok) {
+    res.status(out.error === 'job not found' ? 404 : 409).json({ error: out.error });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 app.post('/api/jobs/:id/approve', (req, res) => {

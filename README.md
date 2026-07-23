@@ -88,3 +88,11 @@ Open http://localhost:4100. Tests: `npm test` (includes the full mock pipeline: 
 ## Known V2 directions
 
 - Async runners; mutation-testing adequacy gate on the IR (the validation report's "IR thinness" exposure); richer artifact classes (HTTP APIs with runtime deps); ledger-driven repair context windows; multi-candidate repair with diversity measurement (the Knight–Leveson caution).
+
+## License
+
+Licensed under the **Creative Commons Attribution 4.0 International License (CC BY 4.0)** — SPDX: `CC-BY-4.0`. Use it for anything, including commercially; just give credit and link the license. See [LICENSE](LICENSE).
+
+Suggested attribution: *"RHA Wrapper" by Andy Funke (https://rha.software), licensed under CC BY 4.0.*
+
+Note: the bundled **Trajan Pro 3** font is a commercial Adobe font under its own license (not CC BY 4.0) — swap it for a redistributable face (e.g. Cinzel, OFL) before publicly hosting or forking. See LICENSE for details.
