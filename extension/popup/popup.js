@@ -139,6 +139,63 @@ const TYPE_LABEL = {
   'mock':          'Mock (fixture)',
 };
 
+/** Preset fills type + baseURL + model placeholder; fields stay editable. */
+const PRESETS = {
+  claude: {
+    label: 'Claude (Anthropic)',
+    type: 'claude',
+    baseURL: '',
+    modelOverride: 'claude-opus-4-8',
+    needsKey: true,
+  },
+  openai: {
+    label: 'OpenAI',
+    type: 'openai-compat',
+    baseURL: 'https://api.openai.com/v1',
+    modelOverride: 'gpt-5',
+    needsKey: true,
+  },
+  gemini: {
+    label: 'Gemini (Google)',
+    type: 'openai-compat',
+    baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+    modelOverride: 'gemini-2.5-pro',
+    needsKey: true,
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    type: 'openai-compat',
+    baseURL: 'https://openrouter.ai/api/v1',
+    modelOverride: '',
+    needsKey: true,
+  },
+  local: {
+    label: 'Local (LM Studio / Ollama)',
+    type: 'openai-compat',
+    baseURL: 'http://localhost:1234/v1',
+    modelOverride: '',
+    needsKey: false,
+  },
+};
+
+function applyPreset(key) {
+  const p = PRESETS[key];
+  if (!p) return;
+  document.getElementById('f-type').value = p.type;
+  document.getElementById('f-baseurl').value = p.baseURL;
+  document.getElementById('f-model').value = p.modelOverride;
+  document.getElementById('f-model').placeholder = p.modelOverride || 'auto';
+  if (!document.getElementById('f-name').value.trim()) {
+    document.getElementById('f-name').value = p.label;
+  }
+  updateFieldVisibility(p.type, { forceNoKey: !p.needsKey });
+}
+
+document.getElementById('f-preset').addEventListener('change', e => {
+  const key = e.target.value;
+  if (key) applyPreset(key);
+});
+
 function renderList() {
   const el = document.getElementById('provider-list');
   if (!providers.length) {
@@ -186,6 +243,7 @@ function openEdit(p) {
   ev.style.display = 'flex';
 
   document.getElementById('edit-title').textContent = p._isNew ? 'New Provider' : p.name;
+  document.getElementById('f-preset').value = '';
   document.getElementById('f-name').value        = p.name        || '';
   document.getElementById('f-type').value        = p.type        || 'openai-compat';
   document.getElementById('f-baseurl').value     = p.baseURL     || 'http://localhost:1234/v1';
@@ -211,12 +269,16 @@ function openEdit(p) {
     p.id === activeProviderId ? 'Active ✓' : 'Set Active';
 }
 
-document.getElementById('f-type').addEventListener('change', e => updateFieldVisibility(e.target.value));
+document.getElementById('f-type').addEventListener('change', e => {
+  document.getElementById('f-preset').value = '';
+  updateFieldVisibility(e.target.value);
+});
 
-function updateFieldVisibility(type) {
+function updateFieldVisibility(type, opts = {}) {
   document.getElementById('field-baseurl').style.display = type === 'openai-compat' ? '' : 'none';
   document.getElementById('field-model').style.display   = type === 'mock'           ? 'none' : '';
-  document.getElementById('field-apikey').style.display  = type === 'mock'           ? 'none' : '';
+  const hideKey = type === 'mock' || opts.forceNoKey;
+  document.getElementById('field-apikey').style.display  = hideKey ? 'none' : '';
 }
 
 document.getElementById('back-btn').addEventListener('click', backToList);
