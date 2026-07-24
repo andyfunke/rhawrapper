@@ -519,6 +519,8 @@ export function App() {
           <span>·</span>
           <a href="/privacy.html">privacy</a>
           <span>·</span>
+          <a href="/admin">admin</a>
+          <span>·</span>
           <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
         </div>
       </aside>

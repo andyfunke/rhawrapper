@@ -118,6 +118,83 @@ export function createAdminRouter(cfg: AdminConfig, telemetry: Telemetry): Route
   return router;
 }
 
+/**
+ * User-facing telemetry page at a stable path (/admin). Shows the same six
+ * counters + daily trend as the owner panel, with no auth and no distribution
+ * controls. Per-instance local numbers only — the instance owner's own data.
+ */
+export function createUserAdminRouter(telemetry: Telemetry): Router {
+  const router = express.Router();
+  router.get('/', (_req, res) => {
+    res.type('html').send(USER_ADMIN_HTML);
+  });
+  router.get('/telemetry', (_req, res) => {
+    res.json(telemetry.snapshot());
+  });
+  return router;
+}
+
+const USER_ADMIN_HTML = `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
+<title>RHA Wrapper · admin</title>
+<style>
+  @font-face { font-family:"Trajan Pro"; font-weight:400 700; font-style:normal; font-display:swap; src:url("/fonts/TrajanPro3-Semibold.otf") format("opentype"); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root { --bg:#08060f; --panel:#130f1e; --line:#2b2440; --ink:#e8e2f7; --dim:#9990b3; --accent:#b14dff; --frost:#5fd7ee; --ok:#3fb96f; --bad:#e5604c; --warn:#d9a441;
+    --font-body:"Trajan Pro","Trajan","Copperplate",serif; --font-display:var(--font-body); }
+  body { background:var(--bg); color:var(--ink); font:14px/1.6 var(--font-body); }
+  b, strong, h1 { font-weight:700; }
+  .wrap { max-width:760px; margin:0 auto; padding:40px 24px; }
+  .brand { display:flex; align-items:center; gap:10px; text-decoration:none; margin-bottom:2px; }
+  .brand img { filter: drop-shadow(0 0 6px rgba(177,77,255,0.5)); }
+  h1 { font-size:18px; letter-spacing:1px; font-family:var(--font-display); color:var(--ink); } h1 span { color:var(--frost); }
+  .sub { color:var(--dim); font-size:12px; margin:4px 0 28px; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin:20px 0; }
+  .metric { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:16px; text-align:center; }
+  .metric b { display:block; font-size:26px; font-variant-numeric:tabular-nums; }
+  .metric span { color:var(--dim); font-size:11px; }
+  .metric.ratio b { color:var(--ok); }
+  .sec { font-size:13px; letter-spacing:.4px; margin:28px 0 10px; color:var(--dim); }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th,td { text-align:right; padding:5px 8px; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  th:first-child,td:first-child { text-align:left; }
+  th { color:var(--dim); font-weight:500; }
+  a { color:var(--accent); }
+</style></head><body>
+<div class="wrap">
+  <a class="brand" href="/" title="RHA Wrapper — home"><img src="/logo.svg" alt="RHA Wrapper" width="34" height="34"><h1>RHA<span>Wrapper</span> · admin</h1></a>
+  <div class="sub">this instance's telemetry — <a href="/privacy.html">privacy</a> · <a href="/">back to app</a></div>
+  <div class="grid" id="metrics"></div>
+  <div class="sec">success / failure</div>
+  <div class="grid" style="grid-template-columns:repeat(3,1fr)" id="ratiorow"></div>
+  <div class="sec">daily (last 14 days)</div>
+  <div style="overflow-x:auto"><table id="daily"></table></div>
+</div>
+<script>
+const LABEL = { hits:'human hits', botHits:'bot hits', pluginDownloads:'plugin downloads', runsExecuted:'runs executed', runsSucceeded:'runs succeeded', runsFailed:'runs failed' };
+async function load() {
+  const t = await fetch('/admin/telemetry').then(r => r.json());
+  const top = ['hits','botHits','pluginDownloads','runsExecuted'];
+  document.getElementById('metrics').innerHTML = top.map(k =>
+    '<div class="metric"><b>'+(t.totals[k]||0).toLocaleString()+'</b><span>'+LABEL[k]+'</span></div>').join('');
+  const s = t.totals.runsSucceeded||0, f = t.totals.runsFailed||0, tot = s+f;
+  const pct = tot ? Math.round(s/tot*100) : 0;
+  document.getElementById('ratiorow').innerHTML =
+    '<div class="metric"><b>'+s+'</b><span>succeeded</span></div>' +
+    '<div class="metric"><b>'+f+'</b><span>failed</span></div>' +
+    '<div class="metric ratio"><b>'+pct+'%</b><span>success rate ('+tot+' finished)</span></div>';
+  const days = Object.keys(t.daily).sort().slice(-14).reverse();
+  const cols = t.keys;
+  document.getElementById('daily').innerHTML =
+    '<thead><tr><th>day</th>'+cols.map(c=>'<th>'+c.replace('Hits','').replace('runs','').replace('plugin','plug.')+'</th>').join('')+'</tr></thead>' +
+    '<tbody>'+days.map(d=>'<tr><td>'+d+'</td>'+cols.map(c=>'<td>'+(t.daily[d][c]||0)+'</td>').join('')+'</tr>').join('')+'</tbody>';
+}
+load().catch(e => { document.getElementById('metrics').innerHTML = '<p style="color:var(--bad)">'+e.message+'</p>'; });
+</script>
+</body></html>`;
+
 // Self-contained admin page — same design tokens as the app.
 const ADMIN_HTML = `<!doctype html>
 <html lang="en"><head>

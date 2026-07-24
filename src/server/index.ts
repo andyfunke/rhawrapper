@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JobManager } from './jobs';
 import { Telemetry } from './telemetry';
-import { createAdminRouter, resolveAdminConfig } from './admin';
+import { createAdminRouter, createUserAdminRouter, resolveAdminConfig } from './admin';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DATA_DIR = path.join(ROOT, 'data');
@@ -50,6 +50,7 @@ app.use((req, res, next) => {
   if (
     req.method === 'GET' &&
     !req.path.startsWith(`/${adminCfg.slug}`) &&
+    !req.path.startsWith('/admin') &&
     (req.path === '/' || req.path.endsWith('.html'))
   ) {
     telemetry.recordHit(req.headers['user-agent']);
@@ -57,7 +58,9 @@ app.use((req, res, next) => {
   next();
 });
 
-// The admin panel: mounted at its secret slug, before the SPA catch-all.
+// User-facing telemetry (stable path) + owner admin (secret slug).
+app.use('/admin', createUserAdminRouter(telemetry));
+// The owner admin panel: mounted at its secret slug, before the SPA catch-all.
 app.use(`/${adminCfg.slug}`, createAdminRouter(adminCfg, telemetry));
 
 app.get('/api/meta', async (_req, res) => {
