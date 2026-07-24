@@ -18,12 +18,31 @@ import express, { type Request, type Response, type Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Telemetry } from './telemetry';
+import {
+  applyUpdateFromUrl,
+  compareVersions,
+  isLegacyInstall,
+  latestRelease,
+  listPatchVersions,
+  readApproval,
+  restorePatch,
+  scheduleRestart,
+  snapshotCurrent,
+  versionPayload,
+  writeApproval,
+} from './update';
+import { VERSION } from '../version';
 
 export interface AdminConfig {
   slug: string;
   password: string;
   /** Path where an uploaded override zip is stored (takes precedence over the folder). */
   extensionOverridePath: string;
+}
+
+export interface AdminPaths {
+  root: string;
+  dataDir: string;
 }
 
 /** Resolve slug/password from env, generating + logging any that are missing. */
@@ -50,8 +69,9 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return timingSafeEqual(ab, bb);
 }
 
-export function createAdminRouter(cfg: AdminConfig, telemetry: Telemetry): Router {
+export function createAdminRouter(cfg: AdminConfig, telemetry: Telemetry, paths: AdminPaths): Router {
   const router = express.Router();
+  const originDefault = (process.env.ORIGIN_URL || 'https://rha.software').replace(/\/$/, '');
 
   // token -> expiry(ms). In-memory only: tokens die with the process.
   const tokens = new Map<string, number>();
@@ -77,7 +97,17 @@ export function createAdminRouter(cfg: AdminConfig, telemetry: Telemetry): Route
   };
 
   router.get('/', (_req, res) => {
-    res.type('html').send(ADMIN_HTML.replace('__SLUG__', cfg.slug));
+    const legacy = isLegacyInstall(paths.root);
+    const brand = legacy
+      ? 'RHA<span>Wrapper</span> <em class="legacy">Legacy</em> · admin'
+      : 'RHA<span>Wrapper</span> · admin';
+    res.type('html').send(
+      ADMIN_HTML
+        .replaceAll('__SLUG__', cfg.slug)
+        .replaceAll('__VERSION__', VERSION)
+        .replaceAll('__ORIGIN__', originDefault)
+        .replaceAll('__BRAND__', brand),
+    );
   });
 
   router.post('/auth', express.json(), (req, res) => {
@@ -91,6 +121,132 @@ export function createAdminRouter(cfg: AdminConfig, telemetry: Telemetry): Route
 
   router.get('/telemetry', requireAuth, (_req, res) => {
     res.json(telemetry.snapshot());
+  });
+
+  router.get('/release', requireAuth, (_req, res) => {
+    const local = versionPayload(paths.root, paths.dataDir);
+    const approval = readApproval(paths.dataDir);
+    res.json({
+      localVersion: VERSION,
+      legacy: isLegacyInstall(paths.root),
+      published: local,
+      approval,
+      patches: listPatchVersions(paths.root).slice().reverse(),
+      originUrl: originDefault,
+    });
+  });
+
+  router.post('/release/approve', requireAuth, express.json(), (_req, res) => {
+    const latest = latestRelease(paths.root);
+    if (!latest) {
+      res.status(400).json({ error: 'no release.json history — run npm run release first' });
+      return;
+    }
+    writeApproval(paths.dataDir, latest.version);
+    res.json({ ok: true, approvedVersion: latest.version });
+  });
+
+  router.post('/release/check', requireAuth, express.json(), async (req, res) => {
+    const origin = String(req.body?.originUrl || originDefault).replace(/\/$/, '');
+    try {
+      const u = new URL(`${origin}/api/version`);
+      const localHost = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+      if (u.protocol !== 'https:' && !(u.protocol === 'http:' && localHost)) {
+        res.status(400).json({ error: 'ORIGIN_URL must be https (or http://localhost for testing)' });
+        return;
+      }
+      const r = await fetch(u.toString());
+      if (!r.ok) {
+        res.status(502).json({ error: `origin /api/version HTTP ${r.status}` });
+        return;
+      }
+      const remote = await r.json() as {
+        version: string; hash: string; sizeKB: number; publishedAt: string; approved: boolean;
+      };
+      const newer = compareVersions(remote.version, VERSION) > 0;
+      res.json({
+        origin,
+        remote,
+        localVersion: VERSION,
+        updateAvailable: !!(remote.approved && newer),
+        upToDate: !remote.approved || !newer,
+      });
+    } catch (e) {
+      res.status(502).json({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  router.post('/release/apply', requireAuth, express.json(), async (req, res) => {
+    const origin = String(req.body?.originUrl || originDefault).replace(/\/$/, '');
+    const confirmHash = String(req.body?.hash || '');
+    const confirmVersion = String(req.body?.version || '');
+    try {
+      const verRes = await fetch(`${origin}/api/version`);
+      if (!verRes.ok) throw new Error(`origin /api/version HTTP ${verRes.status}`);
+      const remote = await verRes.json() as {
+        version: string; hash: string; approved: boolean;
+      };
+      if (!remote.approved) {
+        res.status(409).json({ error: 'origin has not approved a fleet upgrade' });
+        return;
+      }
+      if (compareVersions(remote.version, VERSION) <= 0) {
+        res.status(409).json({ error: 'already up to date' });
+        return;
+      }
+      if (confirmVersion && confirmVersion !== remote.version) {
+        res.status(400).json({ error: 'version confirmation mismatch' });
+        return;
+      }
+      if (confirmHash && confirmHash !== remote.hash) {
+        res.status(400).json({ error: 'hash confirmation mismatch' });
+        return;
+      }
+      const latestRes = await fetch(`${origin}/api/update/latest`);
+      if (latestRes.status === 204) {
+        res.status(409).json({ error: 'origin reports no approved update' });
+        return;
+      }
+      if (!latestRes.ok) throw new Error(`origin /api/update/latest HTTP ${latestRes.status}`);
+      const latest = await latestRes.json() as { version: string; url: string; hash: string };
+      if (latest.hash !== remote.hash) {
+        res.status(502).json({ error: 'origin version.hash ≠ update.hash — refusing' });
+        return;
+      }
+      await applyUpdateFromUrl({
+        root: paths.root,
+        downloadUrl: latest.url,
+        expectedHash: latest.hash,
+        newVersion: latest.version,
+      });
+      res.json({
+        ok: true,
+        from: VERSION,
+        to: latest.version,
+        hash: latest.hash,
+        restarting: true,
+      });
+      scheduleRestart();
+    } catch (e) {
+      res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  router.post('/release/revert', requireAuth, express.json(), (req, res) => {
+    const version = String(req.body?.version || '');
+    if (!listPatchVersions(paths.root).includes(version)) {
+      res.status(404).json({ error: `patch ${version} not found` });
+      return;
+    }
+    try {
+      // Keep the current tip so Legacy detection works after reverting.
+      snapshotCurrent(paths.root, VERSION);
+      restorePatch(paths.root, version);
+      res.json({ ok: true, restored: version, restarting: true });
+      scheduleRestart();
+    } catch (e) {
+      res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+    }
   });
 
   // Replace the served extension with an uploaded zip. Raw body, zip only.
@@ -126,7 +282,7 @@ export function createAdminRouter(cfg: AdminConfig, telemetry: Telemetry): Route
 export function createUserAdminRouter(telemetry: Telemetry): Router {
   const router = express.Router();
   router.get('/', (_req, res) => {
-    res.type('html').send(USER_ADMIN_HTML);
+    res.type('html').send(USER_ADMIN_HTML.replaceAll('__VERSION__', VERSION));
   });
   router.get('/telemetry', (_req, res) => {
     res.json(telemetry.snapshot());
@@ -165,7 +321,7 @@ const USER_ADMIN_HTML = `<!doctype html>
 </style></head><body>
 <div class="wrap">
   <a class="brand" href="/" title="RHA Wrapper — home"><img src="/logo.svg" alt="RHA Wrapper" width="34" height="34"><h1>RHA<span>Wrapper</span> · admin</h1></a>
-  <div class="sub">this instance's telemetry — <a href="/privacy.html">privacy</a> · <a href="/">back to app</a></div>
+  <div class="sub">this instance's telemetry — <code>__VERSION__</code> — <a href="/privacy.html">privacy</a> · <a href="/">back to app</a></div>
   <div class="grid" id="metrics"></div>
   <div class="sec">success / failure</div>
   <div class="grid" style="grid-template-columns:repeat(3,1fr)" id="ratiorow"></div>
@@ -235,10 +391,12 @@ const ADMIN_HTML = `<!doctype html>
   .hidden { display:none; }
   .note { color:var(--dim); font-size:11.5px; margin-top:8px; }
   a { color:var(--accent); }
+  em.legacy { color:var(--warn); font-style:normal; font-weight:700; }
+  code.hash { font-size:11px; word-break:break-all; color:var(--frost); }
 </style></head><body>
 <div class="wrap">
-  <a class="brand" href="/landing.html" title="RHA — home"><img src="/logo.svg" alt="RHA" width="34" height="34"><h1>RHA<span>·</span>admin</h1></a>
-  <div class="sub">telemetry &amp; distribution — <a href="/privacy.html" target="_blank">privacy policy</a></div>
+  <a class="brand" href="/landing.html" title="RHA Wrapper — home"><img src="/logo.svg" alt="RHA Wrapper" width="34" height="34"><h1>__BRAND__</h1></a>
+  <div class="sub">telemetry &amp; distribution — <code>__VERSION__</code> — <a href="/privacy.html" target="_blank">privacy policy</a></div>
 
   <div id="login" class="card">
     <div class="row"><input id="pw" type="password" placeholder="admin password" autofocus>
@@ -253,6 +411,37 @@ const ADMIN_HTML = `<!doctype html>
 
     <div class="sec">daily (last 14 days)</div>
     <div style="overflow-x:auto"><table id="daily"></table></div>
+
+    <div class="sec">fleet upgrade (this instance as origin)</div>
+    <div class="card">
+      <div id="relinfo" class="note">loading…</div>
+      <div class="row" style="margin-top:12px">
+        <button id="approve" class="ghost">Approve fleet upgrade</button>
+      </div>
+      <div class="note">Until approved, clones checking this origin see “up to date” even if a newer build exists.</div>
+      <div id="relmsg" class="err"></div>
+    </div>
+
+    <div class="sec">self-update (pull from origin)</div>
+    <div class="card">
+      <div class="row">
+        <input id="origin" type="text" placeholder="ORIGIN_URL" value="__ORIGIN__" style="flex:1">
+        <button id="check" class="ghost">Check for updates</button>
+      </div>
+      <div id="checkinfo" class="note" style="margin-top:10px"></div>
+      <div class="row" style="margin-top:12px">
+        <button id="apply" class="ghost" disabled>Apply update</button>
+      </div>
+      <div class="note">Downloads only over HTTPS (localhost HTTP allowed). Verifies sha256 against origin <code>/api/version.hash</code> before unpacking. Restarts after apply.</div>
+      <div id="updmsg" class="err"></div>
+    </div>
+
+    <div class="sec">revert / legacy</div>
+    <div class="card">
+      <div id="patches" class="note">no local patches yet</div>
+      <div class="note" style="margin-top:8px">Restoring an older snapshot marks the brand <em class="legacy">Legacy</em> until you update forward again.</div>
+      <div id="revmsg" class="err"></div>
+    </div>
 
     <div class="sec">chrome extension distribution</div>
     <div class="card">
@@ -269,6 +458,7 @@ const ADMIN_HTML = `<!doctype html>
 <script>
 const BASE = '/__SLUG__';
 let token = '';
+let pending = null; // { version, hash, origin }
 const $ = id => document.getElementById(id);
 async function api(pathname, opts={}) {
   const r = await fetch(BASE + pathname, opts);
@@ -305,6 +495,96 @@ async function load() {
   $('daily').innerHTML =
     '<thead><tr><th>day</th>'+cols.map(c=>'<th>'+c.replace('Hits','').replace('runs','').replace('plugin','plug.')+'</th>').join('')+'</tr></thead>' +
     '<tbody>'+days.map(d=>'<tr><td>'+d+'</td>'+cols.map(c=>'<td>'+(t.daily[d][c]||0)+'</td>').join('')+'</tr>').join('')+'</tbody>';
+  await loadRelease();
+}
+
+async function loadRelease() {
+  const r = await api('/release', { headers:{ Authorization:'Bearer '+token } });
+  $('origin').value = r.originUrl || $('origin').value;
+  const p = r.published || {};
+  $('relinfo').innerHTML =
+    'running <b>'+r.localVersion+'</b>'+(r.legacy?' <em class="legacy">Legacy</em>':'')+
+    ' · published <b>'+(p.version||'—')+'</b>'+
+    ' · approved '+(p.approved ? '<b style="color:var(--ok)">yes</b> ('+(r.approval.approvedVersion||'')+')' : '<b style="color:var(--warn)">no</b>')+
+    (p.hash ? '<br>hash <code class="hash">'+p.hash+'</code>' : '');
+  if (r.patches && r.patches.length) {
+    $('patches').innerHTML = r.patches.map(v =>
+      '<div class="row" style="margin:6px 0"><code>'+v+'</code> <button class="ghost" data-revert="'+v+'">Revert</button></div>'
+    ).join('');
+    $('patches').querySelectorAll('[data-revert]').forEach(btn => {
+      btn.onclick = () => void doRevert(btn.getAttribute('data-revert'));
+    });
+  } else {
+    $('patches').textContent = 'no local patches yet';
+  }
+}
+
+$('approve').onclick = async () => {
+  $('relmsg').textContent = '';
+  try {
+    const r = await api('/release/approve', { method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body:'{}' });
+    $('relmsg').style.color = 'var(--ok)';
+    $('relmsg').textContent = 'fleet upgrade approved for '+r.approvedVersion;
+    await loadRelease();
+  } catch (e) { $('relmsg').style.color = 'var(--bad)'; $('relmsg').textContent = e.message; }
+};
+
+$('check').onclick = async () => {
+  $('updmsg').textContent = '';
+  $('checkinfo').textContent = 'checking…';
+  $('apply').disabled = true;
+  pending = null;
+  try {
+    const r = await api('/release/check', {
+      method:'POST',
+      headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
+      body: JSON.stringify({ originUrl: $('origin').value.trim() }),
+    });
+    const rem = r.remote || {};
+    if (r.updateAvailable) {
+      $('checkinfo').innerHTML =
+        'Update to <b>'+rem.version+'</b> available.<br>hash <code class="hash">'+rem.hash+'</code>';
+      pending = { version: rem.version, hash: rem.hash, origin: r.origin };
+      $('apply').disabled = false;
+    } else {
+      $('checkinfo').textContent = rem.approved
+        ? ('up to date with origin '+rem.version+' (local '+r.localVersion+')')
+        : ('origin '+rem.version+' exists but fleet upgrade is not approved — treating as up to date');
+    }
+  } catch (e) {
+    $('checkinfo').textContent = '';
+    $('updmsg').style.color = 'var(--bad)';
+    $('updmsg').textContent = e.message;
+  }
+};
+
+$('apply').onclick = async () => {
+  if (!pending) return;
+  if (!confirm('Apply update to '+pending.version+'?\\n\\nhash '+pending.hash+'\\n\\nCurrent install will be snapshotted under patches/, then the server restarts.')) return;
+  $('updmsg').textContent = 'applying…';
+  try {
+    const r = await api('/release/apply', {
+      method:'POST',
+      headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
+      body: JSON.stringify({ originUrl: pending.origin, version: pending.version, hash: pending.hash }),
+    });
+    $('updmsg').style.color = 'var(--ok)';
+    $('updmsg').textContent = 'applied '+r.from+' → '+r.to+' — restarting…';
+  } catch (e) { $('updmsg').style.color = 'var(--bad)'; $('updmsg').textContent = e.message; }
+};
+
+async function doRevert(version) {
+  if (!confirm('Revert to patch '+version+'? Server will restart. Brand will show Legacy if this is behind the newest snapshot.')) return;
+  $('revmsg').textContent = '';
+  try {
+    await api('/release/revert', {
+      method:'POST',
+      headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
+      body: JSON.stringify({ version }),
+    });
+    $('revmsg').style.color = 'var(--warn)';
+    $('revmsg').textContent = 'restored '+version+' — restarting…';
+  } catch (e) { $('revmsg').style.color = 'var(--bad)'; $('revmsg').textContent = e.message; }
 }
 
 $('upload').onclick = async () => {

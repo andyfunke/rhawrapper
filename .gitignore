@@ -3,6 +3,8 @@ dist/
 web/dist/
 workspaces/
 data/
+patches/
+releases/
 .env
 *.log
 .DS_Store

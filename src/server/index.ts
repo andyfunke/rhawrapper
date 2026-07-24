@@ -11,6 +11,13 @@ import { fileURLToPath } from 'node:url';
 import { JobManager } from './jobs';
 import { Telemetry } from './telemetry';
 import { createAdminRouter, createUserAdminRouter, resolveAdminConfig } from './admin';
+import {
+  isLegacyInstall,
+  latestRelease,
+  readReleaseFile,
+  versionPayload,
+} from './update';
+import { VERSION } from '../version';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DATA_DIR = path.join(ROOT, 'data');
@@ -62,7 +69,7 @@ app.use((req, res, next) => {
 // User-facing telemetry (stable path) + owner admin (secret slug).
 app.use('/admin', createUserAdminRouter(telemetry));
 // The owner admin panel: mounted at its secret slug, before the SPA catch-all.
-app.use(`/${adminCfg.slug}`, createAdminRouter(adminCfg, telemetry));
+app.use(`/${adminCfg.slug}`, createAdminRouter(adminCfg, telemetry, { root: ROOT, dataDir: DATA_DIR }));
 
 app.get('/api/meta', async (_req, res) => {
   const mock = process.env.MOCK_LLM === '1';
@@ -85,7 +92,51 @@ app.get('/api/meta', async (_req, res) => {
     model = process.env.RHA_MODEL || 'claude-opus-4-8';
   }
 
-  res.json({ mock, local, model });
+  res.json({
+    mock,
+    local,
+    model,
+    version: VERSION,
+    legacy: isLegacyInstall(ROOT),
+  });
+});
+
+app.get('/api/version', (_req, res) => {
+  res.json(versionPayload(ROOT, DATA_DIR));
+});
+
+app.get('/api/update/latest', (req, res) => {
+  const payload = versionPayload(ROOT, DATA_DIR);
+  if (!payload.approved) {
+    res.status(204).end();
+    return;
+  }
+  const latest = latestRelease(ROOT);
+  if (!latest) {
+    res.status(204).end();
+    return;
+  }
+  const base = `${req.protocol}://${req.get('host')}`;
+  res.json({
+    version: latest.version,
+    url: `${base}/api/update/artifact/${encodeURIComponent(latest.version)}`,
+    hash: latest.hash,
+  });
+});
+
+app.get('/api/update/artifact/:version', (req, res) => {
+  const version = String(req.params.version || '');
+  const entry = readReleaseFile(ROOT).history.find(h => h.version === version);
+  if (!entry) {
+    res.status(404).json({ error: 'unknown release' });
+    return;
+  }
+  const file = path.join(ROOT, entry.artifact);
+  if (!fs.existsSync(file)) {
+    res.status(404).json({ error: 'artifact missing on this instance' });
+    return;
+  }
+  res.download(file, `rha-wrapper-${entry.version}.zip`);
 });
 
 /**

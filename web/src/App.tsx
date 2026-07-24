@@ -385,7 +385,7 @@ const PHASE_STEP: Record<string, number> = {
   healing: 3, complete: 4, failed: 4, 'insufficient-input': 1,
 };
 
-interface Meta { mock: boolean; local?: boolean; model: string }
+interface Meta { mock: boolean; local?: boolean; model: string; version?: string; legacy?: boolean }
 interface ExtMeta { version: string; hash: string }
 
 declare global {
@@ -561,7 +561,10 @@ export function App() {
       <aside className="side">
         <a className="brand" href="/landing.html" title="RHA Wrapper — about">
           <img className="brandmark" src="/logo.svg" alt="RHA Wrapper" width="42" height="42" />
-          <h1>RHA<span>Wrapper</span></h1>
+          <h1>
+            RHA<span>Wrapper</span>
+            {meta?.legacy ? <>{' '}<em className="legacy">Legacy</em></> : null}
+          </h1>
         </a>
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
         {showExtBanner && (
@@ -626,6 +629,7 @@ export function App() {
           <a href="/admin">admin</a>
           <span>·</span>
           <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+          {meta?.version ? <><span>·</span><span className="footver">{meta.version}</span></> : null}
         </div>
       </aside>
       <main className="main">

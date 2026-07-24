@@ -12,7 +12,8 @@
     "build:web": "vite build",
     "test": "vitest run tests",
     "typecheck": "tsc --noEmit",
-    "gen:oracle": "tsx gen-oracle.ts"
+    "gen:oracle": "tsx gen-oracle.ts",
+    "release": "tsx scripts/release.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.113.0",
