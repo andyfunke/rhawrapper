@@ -215,7 +215,7 @@ export class JobManager {
     };
   }
 
-  private async runIrPhase(rec: JobRecord, opts: { skipGate?: boolean } = {}): Promise<void> {
+  private async runIrPhase(rec: JobRecord, opts: { skipGate?: boolean; overrideBy?: 'human' | 'autopilot' } = {}): Promise<void> {
     const emit = this.emitFor(rec);
     try {
       const llm = await makeLlm(this.usageSinkFor(rec));
@@ -238,17 +238,11 @@ export class JobManager {
     const { state } = rec;
     if (state.phase === 'insufficient-input') {
       emit('autopilot', { gate: 'input', action: 'override' });
-      if (rec.substrate) {
-        const n = rec.substrate.recordNode({
-          type: 'decision', status: 'info',
-          summary: 'autopilot: input gate overridden — unsupervised E2E (deficiency analysis retained in ledger)',
-        });
-        rec.substrate.commit(n, 'autopilot: input gate override');
-      }
       state.error = null;
       state.promptAssessment = null;
       state.phase = 'created';
-      void this.runIrPhase(rec, { skipGate: true });
+      // Pipeline records the override node on the reopened substrate (overrideBy).
+      void this.runIrPhase(rec, { skipGate: true, overrideBy: 'autopilot' });
       return;
     }
     if (state.phase === 'awaiting-ir-approval') {
@@ -277,10 +271,10 @@ export class JobManager {
   }
 
   overrideGate(id: string): { ok: boolean; error?: string } {
-    return this.rerunGate(id, { skipGate: true });
+    return this.rerunGate(id, { skipGate: true, overrideBy: 'human' });
   }
 
-  private rerunGate(id: string, opts: { skipGate?: boolean }): { ok: boolean; error?: string } {
+  private rerunGate(id: string, opts: { skipGate?: boolean; overrideBy?: 'human' | 'autopilot' }): { ok: boolean; error?: string } {
     const rec = this.jobs.get(id);
     if (!rec) return { ok: false, error: 'job not found' };
     if (rec.state.phase !== 'insufficient-input') {
@@ -288,7 +282,7 @@ export class JobManager {
     }
     rec.state.error = null;
     rec.state.phase = 'created';
-    void this.runIrPhase(rec, opts);
+    void this.runIrPhase(rec, { ...opts, overrideBy: 'human' });
     return { ok: true };
   }
 

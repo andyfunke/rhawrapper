@@ -238,14 +238,20 @@ export async function runEncodingAndIR(
   job: JobState,
   llm: LlmClient,
   emit: Emit,
-  opts: { skipGate?: boolean } = {},
+  opts: { skipGate?: boolean; overrideBy?: 'human' | 'autopilot' } = {},
 ): Promise<{ substrate: Substrate }> {
   job.phase = 'encoding';
   emit('phase', { phase: job.phase });
 
   fs.mkdirSync(job.workspaceDir, { recursive: true });
   scaffoldWorkspace(job.workspaceDir, job.title || 'artifact');
-  const substrate = Substrate.init(job.workspaceDir);
+  // Gate re-entry (reassess / override / autopilot) re-invokes this phase on an
+  // EXISTING workspace. init() truncates the append-only ledger and commits a
+  // second genesis — destroying the record of prior gate rounds. Reopen when a
+  // ledger exists; initialize only on first entry.
+  const substrate = fs.existsSync(path.join(job.workspaceDir, '.supergit', 'ledger.csv'))
+    ? Substrate.open(job.workspaceDir)
+    : Substrate.init(job.workspaceDir);
 
   // ---- Phase 0: the input gate (BOUNDED, per-feature) ---------------------
   // Deficient input is a legitimate terminal OUTCOME, not a retry trigger. But
@@ -267,7 +273,9 @@ export async function runEncodingAndIR(
     const ov = substrate.recordNode({
       type: 'decision',
       status: 'info',
-      summary: 'input gate: human operator override — proceeding past the gate on manual authentication',
+      summary: opts.overrideBy === 'autopilot'
+        ? 'input gate: AUTOPILOT override — unsupervised E2E, recorded for post-hoc human authentication'
+        : 'input gate: human operator override — proceeding past the gate on manual authentication',
     });
     substrate.commit(ov, 'input gate: human override (operator authenticated)');
     emit('gate-override', {});
