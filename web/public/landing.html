@@ -200,6 +200,17 @@
   </ol>
   <p class="whathappened"><b>What did it just do?</b> The launcher started RHA as a small web server on <em>your</em> machine and pointed your browser at it — that's all. No account, no upload, no background installer. Close the window to stop it; double-click <code>run</code> to start it again. The folder can live on your hard drive forever.</p>
 
+  <h3 class="sec" id="selfupdate" style="font-size:16px; margin-top:28px;">It self-updates — even as a downloaded clone</h3>
+  <p style="color:var(--dim); max-width:70ch; margin-bottom:12px;">
+    A copy on your disk is not a dead snapshot. From the owner admin panel you can
+    <b>Check for updates</b> against the origin (<a href="https://rha.software">rha.software</a>),
+    see the version and hash, and click once to apply a verified patch. Updates are never silent:
+    HTTPS only, sha256-matched, and only after an explicit click. You can also
+    <b>revert</b> to any of the last five patches. A reverted install shows as
+    <em class="legacy" style="color:var(--warn); font-style:normal; font-weight:700;">RHAWrapper Legacy</em>
+    (yellow/orange) until you update forward again.
+  </p>
+
   <h2 class="sec" id="ethos">Why Creative Commons — knowledge is freedom</h2>
   <p style="color:var(--dim); max-width:72ch;">
     RHA Wrapper is <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. That means anyone may:
