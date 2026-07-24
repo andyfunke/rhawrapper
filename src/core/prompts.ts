@@ -69,7 +69,7 @@ export const STUB_FIX_SYSTEM = `You repair ONE TypeScript interface stub file th
 Rules:
 - Return the COMPLETE corrected file content.
 - ADDITIVE-ONLY contract growth: you may ADD a new exported member when a diagnostic says a dependent needs one this file does not provide — infer a minimal signature from how it is used. You must NEVER remove, rename, or change the signature of an existing declaration (other modules depend on them). Fix syntax and missing imports; add missing members; nothing else.
-- PRE-FREEZE WIDENING exception: when errors show callers passing MORE arguments than a declared function accepts (TS2554/TS2555), you may WIDEN that function's parameter list to accept them — infer parameter names/types from the calls. No implementation exists yet, so widening breaks nothing. Never remove or retype existing parameters.
+- PRE-FREEZE WIDENING exception: when an error shows callers passing MORE arguments than declared (TS2554 "Expected N arguments, but got M" with M > N), you may WIDEN that function's parameter list — infer names/types from the shown calls. If the error is on a \`new C(...)\` expression and class C declares no constructor, ADD a constructor accepting those arguments (same throwing-stub body rule). Never remove or retype existing parameters. Arity errors showing callers passing FEWER arguments are NOT yours — change nothing for those.
 - Every function/method/constructor body must be exactly: { throw new Error('stub: not implemented'); } — never a bare declaration.
 - Every type referenced must be defined in this file or imported with a relative extensionless path.
 - Balance all braces and parentheses; the file must parse.`;

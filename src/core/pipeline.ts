@@ -130,6 +130,20 @@ export function mergeStubsByPath(stubs: GeneratedFile[]): GeneratedFile[] {
   return [...byPath.values()];
 }
 
+/** Resolve an IR import module to a workspace stub path (`src/foo.ts`). */
+function stubPathFromImport(from: string): string {
+  let m = normalizePath(from).replace(/\.ts$/, '');
+  if (m.startsWith('../')) m = m.replace(/^(\.\.\/)+/, '');
+  return m.endsWith('.ts') ? m : `${m}.ts`;
+}
+
+function findStubExact(stubs: GeneratedFile[], p: string): GeneratedFile | undefined {
+  const key = normalizePath(p);
+  const matches = stubs.filter(s => normalizePath(s.path) === key);
+  if (matches.length > 1) throw new Error(`stub invariant violated: ${matches.length} stubs for ${key}`);
+  return matches[0];
+}
+
 /**
  * Deterministic write-boundary enforcement: a generation/repair step for a
  * feature may only produce files that feature owns, and never anything under
@@ -462,7 +476,7 @@ export async function runEncodingAndIR(
     f.stubs = mergeStubsByPath(f.stubs);
   }
   for (const f of spec.features) writeFiles(job.workspaceDir, f.stubs);
-  const findStub = (p: string) => spec.features.flatMap(f => f.stubs).find(s => normalizePath(s.path) === normalizePath(p));
+  const findStub = (p: string) => findStubExact(spec.features.flatMap(f => f.stubs), p);
   // The diagnostic oracle drives repair (see core/diagnostics.ts): each error
   // is quicksorted into a cell that knows WHERE it is fixed (route), WHETHER
   // it is mechanical (deterministicFix, zero tokens), and the class-scoped
@@ -624,22 +638,6 @@ export async function runEncodingAndIR(
           continue;
         }
 
-        // Map each diagnostic line to the case (or import block) that owns it.
-        const map = assembleWithMap(entry.f, entry.parts.imports, entry.parts.cases);
-        const caseErrors = new Map<number, string[]>();
-        const importErrors: string[] = [];
-        for (const d of diags) {
-          const cr = map.caseRanges.find(r => d.line >= r.start && d.line <= r.end);
-          if (cr) {
-            if (!caseErrors.has(cr.index)) caseErrors.set(cr.index, []);
-            caseErrors.get(cr.index)!.push(fmtDiag(d));
-          } else {
-            importErrors.push(fmtDiag(d)); // import block or structural line
-          }
-        }
-        const brokenIdx = [...caseErrors.keys()];
-        if (!brokenIdx.length && !importErrors.length) continue;
-
         // Missing-member errors are REPORTED by the suite but OWNED by the
         // contract (the cross-module lie the oracle's route column encodes).
         // Pre-freeze, growth is safe: ADD the member the suite needs. TS2305
@@ -665,26 +663,59 @@ export async function runEncodingAndIR(
           }
         }
 
-        // Arity mismatches (TS2554/2555) route to the CONTRACT, not the test:
-        // the stub declared fewer parameters than the behavior needs, and a
-        // test cannot conform to a 0-arg revert() without gutting its
-        // assertion. Pre-freeze widening is safe — no implementation exists,
-        // the tests are the only callers. Widen the feature's own stubs with
-        // the suite as calling-context, then re-measure next pass.
-        const arity = diags.filter(d => d.code === 2554 || d.code === 2555);
+        // Arity: only "got MORE than declared" is contract-side (TS2554 with
+        // M > N). TS2555 ("expected at least N, got M") is a caller defect and
+        // stays test-side. Widen ONLY the stub that declares the called symbol,
+        // with the calling LINES as context — not the whole suite.
+        const arity = diags.filter(d => {
+          if (d.code !== 2554) return false;
+          const m = /Expected (\d+) arguments?, but got (\d+)/.exec(d.message);
+          return !!(m && Number(m[2]) > Number(m[1]));
+        });
         if (arity.length) {
-          for (const stub of entry.f.stubs) {
+          const line = entry.content.split('\n')[arity[0].line - 1] ?? '';
+          const ctor = /new\s+([A-Z]\w*)\s*\(/.exec(line)?.[1]; // missing-constructor case
+          const sym = ctor ?? /(?:^|[^\w.])(\w+)\s*\(/.exec(line)?.[1];
+          const imp = sym && entry.parts?.imports.find(i => i.symbols.includes(sym));
+          const target = imp ? stubPathFromImport(imp.from) : null;
+          const stubs = target
+            ? entry.f.stubs.filter(s => normalizePath(s.path) === target)
+            : entry.f.stubs; // unresolved symbol: last-resort fan-out, logged
+          if (!target) emit('stub-repair', { pass, files: ['<unresolved arity target>'], findings: arity.length, deterministic: 0 });
+          for (const stub of stubs) {
+            stubSnapshots.set(normalizePath(stub.path), stub.content); // for P2c
             stub.content = await llm.fixStub(
               stub.path,
               stub.content,
-              `Dependent TESTS call this contract with arguments the stub does not declare — WIDEN the parameter lists (pre-freeze):\n`
+              `Dependent TESTS call this contract with more arguments than declared — WIDEN (pre-freeze):\n`
               + arity.map(fmtDiag).join('\n')
-              + `\n\nThe calling suite (${entry.f.testFile}) — infer parameter names/types from these calls:\n${entry.content}`,
+              + (ctor ? `\nThe error is on \`new ${ctor}(...)\` and the stub declares no constructor — ADD one.` : '')
+              + `\n\nCalling lines (suite ${entry.f.testFile}):\n` + excerptAround(entry.content, arity[0].line),
             );
             writeFiles(job.workspaceDir, [stub]);
           }
-          continue; // stub widened — converge re-measures before touching cases
+          // do NOT continue past the file's other errors — fall through on testSide
         }
+
+        const contractOwned = new Set([...missing, ...arity].map(fmtDiag));
+        const testSide = diags.filter(d => !contractOwned.has(fmtDiag(d)));
+        if (!testSide.length) continue; // everything routed to stubs
+
+        // Map each remaining diagnostic line to the case (or import block) that owns it.
+        const map = assembleWithMap(entry.f, entry.parts.imports, entry.parts.cases);
+        const caseErrors = new Map<number, string[]>();
+        const importErrors: string[] = [];
+        for (const d of testSide) {
+          const cr = map.caseRanges.find(r => d.line >= r.start && d.line <= r.end);
+          if (cr) {
+            if (!caseErrors.has(cr.index)) caseErrors.set(cr.index, []);
+            caseErrors.get(cr.index)!.push(fmtDiag(d));
+          } else {
+            importErrors.push(fmtDiag(d)); // import block or structural line
+          }
+        }
+        const brokenIdx = [...caseErrors.keys()];
+        if (!brokenIdx.length && !importErrors.length) continue;
 
         const brokenCases = brokenIdx.map(i => ({
           name: entry.parts!.cases[i].name,
@@ -737,8 +768,9 @@ export async function runEncodingAndIR(
       const stubKeys = [...byFile.keys()].filter(k => k.startsWith('src/')).sort((a, b) => ownerDepth(a) - ownerDepth(b));
       for (const key of stubKeys) {
         const diags = byFile.get(key)!;
-        const stub = spec.features.flatMap(f => f.stubs).find(s => normalizePath(s.path) === key);
+        const stub = findStubExact(spec.features.flatMap(f => f.stubs), key);
         if (!stub) continue;
+        if (!stubSnapshots.has(key)) stubSnapshots.set(key, stub.content);
         let handled = false;
         for (const d of diags) {
           const next = deterministicFix(d, stub.content);
@@ -764,6 +796,19 @@ export async function runEncodingAndIR(
         entry.content = snap.content;
         writeFiles(job.workspaceDir, [{ path: entry.f.testFile, content: snap.content }]);
       }
+      // Stub ratchet: a widening/growth that made the whole artifact worse is
+      // reverted — stub edits are contract edits, they need the same
+      // monotonicity guarantee the suites get.
+      if (after.length > ds.length) {
+        for (const [p, content] of stubSnapshots) {
+          const stub = findStubExact(spec.features.flatMap(f => f.stubs), p);
+          if (stub && stub.content !== content) {
+            stub.content = content;
+            writeFiles(job.workspaceDir, [stub]);
+          }
+        }
+      }
+      stubSnapshots.clear();
     },
     });
     if (!gateOutcome.errors.length) break; // survivors all typecheck against the stubs
