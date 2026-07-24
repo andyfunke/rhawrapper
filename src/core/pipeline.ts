@@ -180,6 +180,24 @@ export function writeFiles(dir: string, files: GeneratedFile[]): void {
   }
 }
 
+/** LLM stub repair with before/after lengths — makes no-op widenings visible in one event. */
+async function applyFixStub(
+  llm: LlmClient,
+  emit: Emit,
+  stub: GeneratedFile,
+  diagnostics: string,
+): Promise<void> {
+  const beforeLen = stub.content.length;
+  const next = await llm.fixStub(stub.path, stub.content, diagnostics);
+  emit('fixStub', {
+    path: stub.path,
+    beforeLen,
+    afterLen: next.length,
+    noop: next === stub.content,
+  });
+  stub.content = next;
+}
+
 // ---------------------------------------------------------------------------
 // Spec validation (Phase A gate)
 // ---------------------------------------------------------------------------
@@ -550,7 +568,7 @@ export async function runEncodingAndIR(
       for (const [file, diags] of byFile) {
         const stub = findStub(file);
         if (!stub) continue;
-        stub.content = await llm.fixStub(stub.path, stub.content, diags.map(formatForRepair).join('\n'));
+        await applyFixStub(llm, emit, stub, diags.map(formatForRepair).join('\n'));
         writeFiles(job.workspaceDir, [stub]);
       }
     },
@@ -687,9 +705,10 @@ export async function runEncodingAndIR(
             : entry.f.stubs;
           for (const stub of stubs) {
             stubSnapshots.set(normalizePath(stub.path), stub.content); // T4 ratchet
-            stub.content = await llm.fixStub(
-              stub.path,
-              stub.content,
+            await applyFixStub(
+              llm,
+              emit,
+              stub,
               `A dependent TEST suite needs a member this contract does not provide — ADD it (pre-freeze, additive-only):\n`
               + fmtDiag(d)
               + `\n\nUsage context (calling lines only, suite ${entry.f.testFile}):\n`
@@ -720,9 +739,10 @@ export async function runEncodingAndIR(
           if (!target) emit('stub-repair', { pass, files: ['<unresolved arity target>'], findings: arity.length, deterministic: 0 });
           for (const stub of stubs) {
             stubSnapshots.set(normalizePath(stub.path), stub.content); // for P2c
-            stub.content = await llm.fixStub(
-              stub.path,
-              stub.content,
+            await applyFixStub(
+              llm,
+              emit,
+              stub,
               `Dependent TESTS call this contract with more arguments than declared — WIDEN (pre-freeze):\n`
               + arity.map(fmtDiag).join('\n')
               + (ctor ? `\nThe error is on \`new ${ctor}(...)\` and the stub declares no constructor — ADD one.` : '')
@@ -813,7 +833,7 @@ export async function runEncodingAndIR(
           if (next && next !== stub.content) { stub.content = next; handled = true; }
         }
         if (handled) { writeFiles(job.workspaceDir, [stub]); continue; }
-        stub.content = await llm.fixStub(stub.path, stub.content, diags.map(formatForRepair).join('\n'));
+        await applyFixStub(llm, emit, stub, diags.map(formatForRepair).join('\n'));
         writeFiles(job.workspaceDir, [stub]);
       }
 

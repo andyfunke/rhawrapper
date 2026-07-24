@@ -28,7 +28,7 @@ interface Escalation {
 }
 
 interface LlmCall {
-  op: 'encode' | 'ir' | 'build' | 'repair';
+  op: 'encode' | 'ir' | 'build' | 'repair' | 'fixStub';
   featureId: string | null;
   model: string;
   ms: number;
@@ -244,6 +244,10 @@ function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' |
     case 'ir-escalations': return { label: `IR: ${d.count} feature(s) escalated and excluded — rest frozen`, tone: 'warn' };
     case 'encoding-retry': return { label: `⚠ re-encoding (${d.reason}, ${d.findings} issues)`, tone: 'warn' };
     case 'stub-repair': return { label: `⚠ stub repair pass ${d.pass}: fixing ${(d.files as string[]).length} file(s) (${d.findings} errors)`, tone: 'warn' };
+    case 'fixStub': {
+      const noop = d.noop ? ' · NO-OP' : '';
+      return { label: `fixStub ${d.path}: ${d.beforeLen}→${d.afterLen} chars${noop}`, tone: d.noop ? 'warn' : 'accent' };
+    }
     case 'ir-repair': return { label: `⚠ IR repair ${d.featureId} pass ${d.pass} (${d.findings} findings)`, tone: 'warn' };
     case 'feature-encoded': return { label: `encoded ${d.featureId} · ${d.name as string}` };
     case 'stubs-ready': return { label: `interface stubs compiled (${(d.files as string[]).length} files)`, tone: 'ok' };
@@ -976,7 +980,7 @@ function TokenMeter({ calls }: { calls: LlmCall[] }) {
 
 function MetricsPanel({ calls }: { calls: LlmCall[] }) {
   if (!calls.length) return null;
-  const ops: LlmCall['op'][] = ['encode', 'ir', 'build', 'repair'];
+  const ops: LlmCall['op'][] = ['encode', 'ir', 'build', 'repair', 'fixStub'];
   const t = usageTotals(calls);
   return (
     <>

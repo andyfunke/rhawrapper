@@ -243,7 +243,7 @@ export interface JobReport {
 /** Token expenditure of a single LLM call. */
 export interface LlmCallRecord {
   ts: string;
-  op: 'encode' | 'ir' | 'build' | 'repair';
+  op: 'encode' | 'ir' | 'build' | 'repair' | 'fixStub';
   featureId: string | null;
   model: string;
   ms: number;

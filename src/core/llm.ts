@@ -250,7 +250,7 @@ export class ClaudeClient implements LlmClient {
 
   async fixStub(path: string, content: string, diagnostics: string): Promise<string> {
     const out = await this.call<{ content: string }>(
-      'encode',
+      'fixStub',
       null,
       STUB_FIX_SYSTEM,
       stubFixUser(path, content, diagnostics),

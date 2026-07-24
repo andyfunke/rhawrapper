@@ -473,6 +473,7 @@ const MOCK_TOKENS: Record<LlmCallRecord['op'], [number, number]> = {
   ir: [1200, 900],
   build: [2500, 1400],
   repair: [3000, 800],
+  fixStub: [600, 400],
 };
 
 export class MockLlm implements LlmClient {
