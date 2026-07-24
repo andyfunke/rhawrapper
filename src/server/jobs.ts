@@ -182,6 +182,7 @@ export class JobManager {
       report: null,
       promptAssessment: null,
       irEscalations: [],
+      gateRounds: 0,
       error: null,
       events: [],
       llmUsage: [],
@@ -279,6 +280,17 @@ export class JobManager {
     if (!rec) return { ok: false, error: 'job not found' };
     if (rec.state.phase !== 'insufficient-input') {
       return { ok: false, error: `can only act on an insufficient-input job (is ${rec.state.phase})` };
+    }
+    if (!opts.skipGate) {
+      const cap = Number(process.env.RHA_GATE_ROUNDS || 3);
+      const next = (rec.state.gateRounds ?? 0) + 1;
+      if (next > cap) {
+        return {
+          ok: false,
+          error: 'input gate round cap reached — override, or revise the prompt text (a revised prompt resets the loop)',
+        };
+      }
+      rec.state.gateRounds = next;
     }
     rec.state.error = null;
     rec.state.phase = 'created';

@@ -300,11 +300,14 @@ export async function runEncodingAndIR(
   // draw; a genuinely-ambiguous one keeps asking → honest deficiency. No
   // stronger model — bound the spot and loop the weak one.
   //
-  // The gate is a HARD block, but the human operator holds the levers:
-  // re-evaluate (resample the judge), clarify (the copy-query flow), or
-  // override (skipGate) — proceeding on operator authentication, recorded in
-  // the ledger. Since the whole artifact is authenticated downstream anyway,
-  // the operator's spot-check is the economical final say.
+  // The gate is a HARD block, but rounds are MONOTONIC (cleared features are
+  // cached across reassess) and BOUNDED (RHA_GATE_ROUNDS at the job level,
+  // matching the per-feature probe bound). The human operator holds the
+  // levers: re-evaluate (resample uncleared features), clarify (new compile
+  // with revised prompt — resets the round counter), or override (skipGate)
+  // — proceeding on operator authentication, recorded in the ledger. Since
+  // the whole artifact is authenticated downstream anyway, the operator's
+  // spot-check is the economical final say.
   if (opts.skipGate) {
     const ov = substrate.recordNode({
       type: 'decision',
@@ -330,11 +333,38 @@ export async function runEncodingAndIR(
     const s = a.trim();
     return s.length >= 15 && !NON_ASSERTION.test(s);
   };
+  const normKey = (name: string, scope: string) =>
+    `${name} ${scope}`.toLowerCase().replace(/\s+/g, ' ').trim();
   const productCtx = job.prompt.trim().replace(/\s+/g, ' ').slice(0, 240);
-  const candidates = await llm.enumerateFeatures(job.prompt);
-  emit('prompt-gate-enum', { features: candidates.length });
+  const rawCandidates = await llm.enumerateFeatures(job.prompt);
+  // Dedupe by normalized name — first occurrence wins (duplicate enum draws
+  // otherwise re-probe the same feature N times per round).
+  const seenNames = new Set<string>();
+  const candidates = rawCandidates.filter(c => {
+    const k = c.name.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (seenNames.has(k)) return false;
+    seenNames.add(k);
+    return true;
+  });
+  emit('prompt-gate-enum', { features: candidates.length, enumerated: rawCandidates.length });
+
+  const prior = new Map(
+    (job.promptAssessment?.verdicts ?? [])
+      .filter(v => v.clear)
+      .map(v => [normKey(v.name, v.scope), v] as const),
+  );
 
   const verdicts = await mapLimit(candidates, concurrency(), async c => {
+    const key = normKey(c.name, c.scope);
+    const cached = prior.get(key);
+    if (cached) {
+      emit('prompt-gate-probe', { feature: c.name, clear: true, cached: true });
+      return {
+        c,
+        clear: true,
+        probe: { clear: true, assertion: cached.assertion, question: '' } as FeatureProbe,
+      };
+    }
     // Enrich the isolated span with a sliver of product context so the model
     // isn't judging a bare fragment.
     const enriched = { name: c.name, scope: `Product context: ${productCtx}\n\nFeature: ${c.name}\nText: ${c.scope}` };
@@ -346,7 +376,7 @@ export async function runEncodingAndIR(
       if (isAssertion(p.assertion)) clearProbe = p;
     }
     const probe = clearProbe ?? lastProbe ?? { clear: false, assertion: '', question: '' };
-    emit('prompt-gate-probe', { feature: c.name, clear: clearProbe !== null });
+    emit('prompt-gate-probe', { feature: c.name, clear: clearProbe !== null, cached: false });
     return { c, clear: clearProbe !== null, probe };
   });
 
@@ -377,6 +407,12 @@ export async function runEncodingAndIR(
             ? `Feature: ${v.c.name} — ${v.probe.assertion}`
             : `Feature: ${v.c.name} — [DECIDE: ${v.probe.question.trim() || 'clarify the observable behavior'}]`)
           .join('\n'),
+    verdicts: verdicts.map(v => ({
+      name: v.c.name,
+      scope: v.c.scope,
+      clear: v.clear,
+      assertion: v.probe.assertion,
+    })),
   };
   emit('prompt-gate', {
     sufficient: assessment.sufficient,

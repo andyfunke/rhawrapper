@@ -189,6 +189,8 @@ export interface PromptAssessment {
    * the next attempt.
    */
   suggestedRewrite: string;
+  /** Per-feature verdicts, persisted so a reassess round only re-probes what changed. */
+  verdicts?: { name: string; scope: string; clear: boolean; assertion: string }[];
 }
 
 export interface RepairEpisode {
@@ -282,6 +284,11 @@ export interface JobState {
   report: JobReport | null;
   /** Set when phase is 'insufficient-input' — the input-gate analysis. */
   promptAssessment: PromptAssessment | null;
+  /**
+   * Input-gate reassess rounds on this job. Bounded by RHA_GATE_ROUNDS;
+   * a revised prompt (new compile) starts a fresh job at 0.
+   */
+  gateRounds?: number;
   /**
    * Features whose IR could not be made to converge. They are excluded from
    * the frozen manifest and the build; the rest of the run proceeds. One stuck
