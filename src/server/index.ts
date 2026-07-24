@@ -97,6 +97,7 @@ app.post('/api/provider', (req, res) => {
   delete process.env.LOCAL_LLM;
   delete process.env.LOCAL_LLM_URL;
   delete process.env.LOCAL_LLM_MODEL;
+  delete process.env.LLM_API_KEY;
   delete process.env.RHA_MODEL;
 
   switch (type) {
@@ -105,9 +106,12 @@ app.post('/api/provider', (req, res) => {
       if (modelOverride) process.env.RHA_MODEL         = modelOverride;
       break;
     case 'openai-compat':
+      // OpenAI, Gemini (OpenAI-compat endpoint), OpenRouter, LM Studio, Ollama —
+      // one client, distinguished only by base URL + key + model.
       process.env.LOCAL_LLM = '1';
       if (baseURL)       process.env.LOCAL_LLM_URL   = baseURL;
       if (modelOverride) process.env.LOCAL_LLM_MODEL = modelOverride;
+      if (apiKey)        process.env.LLM_API_KEY     = apiKey;
       break;
     case 'mock':
       process.env.MOCK_LLM = '1';

@@ -44,6 +44,12 @@ import { assembleTestFile } from './irScaffold';
 import type { IRCaseGen, IRImport, IRParts } from './irScaffold';
 
 const BASE_URL = (process.env.LOCAL_LLM_URL || 'http://localhost:1234/v1').replace(/\/$/, '');
+// Commercial providers (OpenAI, Gemini's OpenAI endpoint, OpenRouter) are just
+// this same client + a bearer key + an explicit model. Local servers need
+// neither. One client, N providers — no per-provider code.
+const API_KEY = process.env.LLM_API_KEY || '';
+const MODEL_OVERRIDE = process.env.LOCAL_LLM_MODEL || '';
+const authHeaders = (): Record<string, string> => (API_KEY ? { Authorization: `Bearer ${API_KEY}` } : {});
 const REQUEST_TIMEOUT_MS = Number(process.env.LOCAL_LLM_TIMEOUT_MS || 240_000);
 const MAX_RETRIES = Math.max(1, Number(process.env.LOCAL_LLM_RETRIES || 4));
 
@@ -81,7 +87,8 @@ async function resilientFetch(url: string, init: RequestInit): Promise<Response>
 }
 
 async function resolveModel(): Promise<string> {
-  const res = await resilientFetch(`${BASE_URL}/models`, {});
+  if (MODEL_OVERRIDE) return MODEL_OVERRIDE; // commercial providers: name the model explicitly
+  const res = await resilientFetch(`${BASE_URL}/models`, { headers: authHeaders() });
   if (!res.ok) throw new Error(`Local LLM /models ${res.status}`);
   const json = await res.json() as { data: { id: string }[] };
   const first = json.data?.[0]?.id;
@@ -122,7 +129,7 @@ export class LocalLlmClient implements LlmClient {
 
     const res = await resilientFetch(`${BASE_URL}/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(body),
     });
 
