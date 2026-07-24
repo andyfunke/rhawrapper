@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RHA Wrapper — Test-First Compilation for LLM Codegen</title>
+<title>RHAwrapper — Test-First Compilation for LLM Codegen</title>
 <meta name="description" content="Prompt → frozen IR → build → bounded repair. Deterministically verified artifacts from any LLM, including your local one.">
 <link rel="icon" type="image/svg+xml" href="/logo.svg">
 <style>
@@ -71,9 +71,9 @@
 <body>
 <div class="wrap">
   <nav>
-    <a class="brand" href="/landing.html" title="RHA — home">
-      <img src="/logo.svg" alt="RHA" width="34" height="34">
-      <span class="logo">RHA<span>Wrapper</span></span>
+    <a class="brand" href="/landing.html" title="RHAwrapper — home">
+      <img src="/logo.svg" alt="RHAwrapper" width="34" height="34">
+      <span class="logo">RHA<span>wrapper</span></span>
     </a>
     <span class="links">
       <a href="#doctrine">Doctrine</a>
@@ -87,7 +87,7 @@
   <header class="hero">
     <h1>Stop regenerating.<br>Start <em>converging</em>.</h1>
     <p>
-      RHA Wrapper compiles a prompt into a frozen test contract before any implementation exists,
+      RHAwrapper compiles a prompt into a frozen test contract before any implementation exists,
       builds each feature against it, and repairs failures inside bounded node boundaries.
       Iterate while progress is being made; escalate — never regenerate — when it stalls.
       Works with Claude, or the model already loaded in your LM&nbsp;Studio / Ollama.
@@ -136,7 +136,7 @@
     <li>Open <button class="chip" data-copy="chrome://extensions">chrome://extensions ⧉</button> (click to copy, paste into Chrome's address bar — Chrome blocks direct links to its own pages).</li>
     <li>Enable <b>Developer mode</b> (top-right switch at <button class="chip" data-copy="chrome://extensions">chrome://extensions ⧉</button>), click <b>Load unpacked</b>, pick the extracted folder.</li>
     <li>Create your vault (AES-256-GCM, PBKDF2 — the key never leaves the extension's memory).</li>
-    <li>Add a provider: an Anthropic API key, or your local server (e.g. <code>http://localhost:1234/v1</code>) — RHA auto-detects the loaded model. <b>Set Active</b> — the server hot-reloads, no restart.</li>
+    <li>Add a provider: an Anthropic API key, or your local server (e.g. <code>http://localhost:1234/v1</code>) — RHAwrapper auto-detects the loaded model. <b>Set Active</b> — the server hot-reloads, no restart.</li>
     <li><a href="/">Launch the app</a> and paste an <b>already-defined feature spec</b> — author the features with your LLM of choice (ChatGPT, Claude, …): one feature per line, observable behavior + edge cases. You don't describe an idea here; you paste a spec. Compile.</li>
   </ol>
 
@@ -147,7 +147,7 @@
     the very app it contains.
   </p>
   <div class="cta" style="margin-bottom:8px;">
-    <a class="btn" href="/api/app.zip" download>Download RHA — self-hosting bundle (.zip)</a>
+    <a class="btn" href="/api/app.zip" download>Download RHAwrapper — self-hosting bundle (.zip)</a>
   </div>
   <ol class="steps">
     <li>Install <a href="https://nodejs.org" target="_blank" rel="noreferrer">Node.js 20+</a> (the one prerequisite).</li>
@@ -156,7 +156,7 @@
   </ol>
 
   <footer>
-    <span>RHA Wrapper — a design pattern, not a package.</span>
+    <span>RHAwrapper — a design pattern, not a package.</span>
     <a href="/">Launch App</a>
     <a href="/api/extension.zip" download>Extension</a>
     <a href="/privacy.html">Privacy</a>

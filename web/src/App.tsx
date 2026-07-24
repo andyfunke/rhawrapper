@@ -364,9 +364,9 @@ export function App() {
   return (
     <div className="shell">
       <aside className="side">
-        <a className="brand" href="/landing.html" title="RHA — about">
-          <img className="brandmark" src="/logo.svg" alt="RHA" width="42" height="42" />
-          <h1>RHA<span>Wrapper</span></h1>
+        <a className="brand" href="/landing.html" title="RHAwrapper — about">
+          <img className="brandmark" src="/logo.svg" alt="RHAwrapper" width="42" height="42" />
+          <h1>RHA<span>wrapper</span></h1>
         </a>
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
         {meta?.mock && (
@@ -557,7 +557,7 @@ function ExtensionGuide() {
           <CopyChip text="chrome://extensions" />.
         </li>
         <li>Click <b>Load unpacked</b> and select the extracted folder.</li>
-        <li>Pin the RHA icon, open it, and create your vault (password ≥ 8 chars).</li>
+        <li>Pin the RHAwrapper icon, open it, and create your vault (password ≥ 8 chars).</li>
         <li>
           Add a provider: your Anthropic API key for Claude, or your LM&nbsp;Studio / Ollama URL
           (e.g. <code>http://localhost:1234/v1</code>) for a local model. Keys are AES-256-GCM
