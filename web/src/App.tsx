@@ -70,6 +70,47 @@ interface Job {
   llmUsage: LlmCall[];
 }
 
+const NOTIFY_KEY = 'rha-notify-jobs';
+const NOTIFY_PHASES = new Set([
+  'complete', 'failed', 'insufficient-input',
+  'awaiting-ir-approval', 'awaiting-build-approval',
+]);
+
+function readNotifyMap(): Record<string, true> {
+  try {
+    const raw = localStorage.getItem(NOTIFY_KEY);
+    return raw ? JSON.parse(raw) as Record<string, true> : {};
+  } catch { return {}; }
+}
+function isNotifyEnabled(id: string): boolean {
+  return !!readNotifyMap()[id];
+}
+function setNotifyEnabled(id: string, on: boolean): void {
+  const m = readNotifyMap();
+  if (on) m[id] = true; else delete m[id];
+  localStorage.setItem(NOTIFY_KEY, JSON.stringify(m));
+}
+function notifyBody(j: Job): string {
+  if (j.phase === 'complete' && j.report) {
+    return `complete — ${j.report.passed}/${j.report.totalTests} passing`;
+  }
+  if (j.phase === 'failed') return `failed${j.error ? ` — ${j.error.slice(0, 120)}` : ''}`;
+  if (j.phase === 'insufficient-input') {
+    const n = j.promptAssessment?.deficiencies.length ?? 0;
+    return `insufficient-input — ${n} deficienc${n === 1 ? 'y' : 'ies'}`;
+  }
+  if (j.phase === 'awaiting-ir-approval') return 'awaiting IR approval';
+  if (j.phase === 'awaiting-build-approval') return 'awaiting build approval';
+  return j.phase;
+}
+
+/** Display title used in the list (title if set, else first line / 40 chars of prompt). */
+function jobDisplayTitle(j: Job): string {
+  if (j.title.trim()) return j.title.trim();
+  const first = j.prompt.split(/\r?\n/).find(l => l.trim()) ?? j.prompt;
+  return first.trim().slice(0, 40);
+}
+
 // Opus 4.8 list pricing per token; only applied when the call's model matches.
 const OPUS48 = { in: 5 / 1e6, out: 25 / 1e6, cacheRead: 0.5 / 1e6, cacheWrite: 6.25 / 1e6 };
 
@@ -352,7 +393,10 @@ export function App() {
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
   const [autopilot, setAutopilot] = useState(false);
+  const [notifyNew, setNotifyNew] = useState(false);
+  const [notifyDenied, setNotifyDenied] = useState(false);
   const [meta, setMeta] = useState<Meta | null>(null);
+  const notifiedRef = useRef(new Set<string>()); // `${jobId}:${phase}`
 
   useEffect(() => { void api<Meta>('/api/meta').then(setMeta).catch(() => {}); }, []);
 
@@ -369,13 +413,51 @@ export function App() {
     return () => clearInterval(t);
   }, [refresh]);
 
+  // Browser notifications for opted-in jobs (terminal + gate phases), only when tab is hidden.
+  useEffect(() => {
+    if (!document.hidden) return;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    for (const j of jobs) {
+      if (!isNotifyEnabled(j.id)) continue;
+      if (!NOTIFY_PHASES.has(j.phase)) continue;
+      const key = `${j.id}:${j.phase}`;
+      if (notifiedRef.current.has(key)) continue;
+      notifiedRef.current.add(key);
+      try {
+        new Notification(`RHA Wrapper — ${jobDisplayTitle(j)}`, {
+          body: notifyBody(j),
+          tag: key,
+        });
+      } catch { /* ignore */ }
+    }
+  }, [jobs]);
+
   const active = jobs.find(j => j.id === activeId) ?? null;
+
+  const onNotifyNewChange = async (on: boolean) => {
+    setNotifyDenied(false);
+    if (!on) { setNotifyNew(false); return; }
+    if (typeof Notification === 'undefined') {
+      setNotifyDenied(true);
+      setNotifyNew(false);
+      return;
+    }
+    let perm = Notification.permission;
+    if (perm === 'default') perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      setNotifyDenied(true);
+      setNotifyNew(false);
+      return;
+    }
+    setNotifyNew(true);
+  };
 
   const createJob = async () => {
     if (!prompt.trim()) return;
     setBusy(true);
     try {
       const job = await api<Job>('/api/jobs', { method: 'POST', body: JSON.stringify({ prompt, autopilot }) });
+      if (notifyNew) setNotifyEnabled(job.id, true);
       setPrompt('');
       await refresh();
       setActiveId(job.id);
@@ -410,6 +492,17 @@ export function App() {
           <input type="checkbox" checked={autopilot} onChange={e => setAutopilot(e.target.checked)} />
           ⚡ Unsupervised E2E — no approval gates
         </label>
+        <label className="autochk" title="OS notification when this run hits a gate or finishes — only while this tab is in the background.">
+          <input
+            type="checkbox"
+            checked={notifyNew}
+            onChange={e => void onNotifyNewChange(e.target.checked)}
+          />
+          🔔 Browser notifications
+        </label>
+        {notifyDenied && (
+          <p className="notifydeny dim small">Notifications blocked in this browser — enable them in site settings to use this.</p>
+        )}
         <button className="primary" disabled={busy || !prompt.trim()} onClick={() => void createJob()}>
           {busy ? 'Encoding…' : 'Compile'}
         </button>
@@ -446,13 +539,6 @@ const SORT_OPTIONS: { value: SortMode; label: string }[] = [
   { value: 'outcome-desc', label: 'Outcome ↓' },
   { value: 'outcome-asc', label: 'Outcome ↑' },
 ];
-
-/** Display title used in the list (title if set, else first line / 40 chars of prompt). */
-function jobDisplayTitle(j: Job): string {
-  if (j.title.trim()) return j.title.trim();
-  const first = j.prompt.split(/\r?\n/).find(l => l.trim()) ?? j.prompt;
-  return first.trim().slice(0, 40);
-}
 
 /** Split a boolean search query into required (+) and negated (−) terms; supports "quoted phrases". */
 function parseSearchQuery(q: string): { need: string[]; not: string[] } {
