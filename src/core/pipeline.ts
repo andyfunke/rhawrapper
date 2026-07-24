@@ -585,6 +585,8 @@ export async function runEncodingAndIR(
   // non-increasing, so progress-stall means genuinely stuck, not oscillating.
   const testFileToEntry = new Map(generated.map(e => [normalizePath(e.f.testFile), e]));
   const fmtDiag = (d: TscDiagnostic) => `${normalizePath(d.file)}:${d.line} TS${d.code}: ${d.message}`;
+  const excerptAround = (content: string, line: number, radius = 6) =>
+    content.split('\n').slice(Math.max(0, line - 1 - radius), line + radius).join('\n');
   // Per-suite escalation loop: run the bounded gate; if it cannot clear,
   // escalate the WORST surviving suite and re-run on the rest with a fresh
   // budget. Removing one hopeless suite lets the independent others converge.
@@ -605,6 +607,7 @@ export async function runEncodingAndIR(
 
       // Snapshot each failing test file for the ratchet, then per-case repair.
       const snapshots = new Map<string, { parts: IRParts | undefined; content: string }>();
+      const stubSnapshots = new Map<string, string>(); // path -> pre-pass content (T4 ratchet)
       for (const [key, diags] of byFile) {
         const entry = testFileToEntry.get(key);
         if (!entry) continue; // a stub file — handled below
@@ -636,6 +639,31 @@ export async function runEncodingAndIR(
         }
         const brokenIdx = [...caseErrors.keys()];
         if (!brokenIdx.length && !importErrors.length) continue;
+
+        // Missing-member errors are REPORTED by the suite but OWNED by the
+        // contract (the cross-module lie the oracle's route column encodes).
+        // Pre-freeze, growth is safe: ADD the member the suite needs. TS2305
+        // names its definer module; TS2304 (bare name) belongs to THIS
+        // feature's own stubs — the suite calls something nobody exports.
+        const missing = diags.filter(d => d.code === 2305 || d.code === 2304);
+        for (const d of missing) {
+          const targetPath = d.code === 2305 ? routeTarget(d).file : null;
+          const stubs = targetPath
+            ? spec.features.flatMap(f => f.stubs).filter(s => normalizePath(s.path) === targetPath)
+            : entry.f.stubs;
+          for (const stub of stubs) {
+            stubSnapshots.set(normalizePath(stub.path), stub.content); // T4 ratchet
+            stub.content = await llm.fixStub(
+              stub.path,
+              stub.content,
+              `A dependent TEST suite needs a member this contract does not provide — ADD it (pre-freeze, additive-only):\n`
+              + fmtDiag(d)
+              + `\n\nUsage context (calling lines only, suite ${entry.f.testFile}):\n`
+              + excerptAround(entry.content, d.line),
+            );
+            writeFiles(job.workspaceDir, [stub]);
+          }
+        }
 
         // Arity mismatches (TS2554/2555) route to the CONTRACT, not the test:
         // the stub declared fewer parameters than the behavior needs, and a

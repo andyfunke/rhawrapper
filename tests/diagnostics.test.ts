@@ -15,6 +15,15 @@ describe('diagnostic oracle', () => {
     expect(t).toEqual({ file: 'src/page_manager.ts', rerouted: true });
   });
 
+  it('routes TS2305 missing-export to the named module (T3 IR-gate contract growth)', () => {
+    const t = routeTarget(d({
+      file: 'tests/f2.test.ts',
+      code: 2305,
+      message: `Module '"../src/revision_manager"' has no exported member 'RevisionManager'.`,
+    }));
+    expect(t).toEqual({ file: 'src/revision_manager.ts', rerouted: true });
+  });
+
   it('leaves ordinary errors at the reporting file', () => {
     const t = routeTarget(d({ code: 2345, file: 'src/x.ts', message: 'type mismatch' }));
     expect(t).toEqual({ file: 'src/x.ts', rerouted: false });
