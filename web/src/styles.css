@@ -69,6 +69,17 @@ button { font: inherit; cursor: pointer; }
 .clearall { background: none; border: 1px solid var(--line); color: var(--bad); border-radius: 5px; padding: 2px 9px; font: inherit; font-size: 11px; cursor: pointer; }
 .clearall:hover { border-color: var(--bad); }
 
+.listcontrols { display: flex; gap: 6px; }
+.jobsearch {
+  flex: 1; min-width: 0; background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 12px;
+}
+.jobsearch:focus { outline: none; border-color: var(--accent); }
+.jobsort {
+  flex: 0 0 auto; max-width: 110px; background: var(--panel); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 6px; font: inherit; font-size: 12px;
+}
+
 .joblist { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
 .jobitem { text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; color: var(--ink); display: flex; flex-direction: column; gap: 2px; cursor: pointer; }
 .jobitem:active { cursor: grabbing; }

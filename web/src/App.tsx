@@ -51,6 +51,7 @@ interface Job {
   prompt: string;
   phase: string;
   createdAt: string;
+  sortIndex?: number;
   autopilot?: boolean;
   workspaceDir: string;
   promptAssessment: PromptAssessment | null;
@@ -435,18 +436,129 @@ export function App() {
   );
 }
 
+type SortMode = 'manual' | 'recent-desc' | 'recent-asc' | 'outcome-desc' | 'outcome-asc';
+
+const LIST_PREFS_KEY = 'rha-joblist-prefs';
+const SORT_OPTIONS: { value: SortMode; label: string }[] = [
+  { value: 'manual', label: 'Manual' },
+  { value: 'recent-desc', label: 'Recent ↓' },
+  { value: 'recent-asc', label: 'Recent ↑' },
+  { value: 'outcome-desc', label: 'Outcome ↓' },
+  { value: 'outcome-asc', label: 'Outcome ↑' },
+];
+
+/** Display title used in the list (title if set, else first line / 40 chars of prompt). */
+function jobDisplayTitle(j: Job): string {
+  if (j.title.trim()) return j.title.trim();
+  const first = j.prompt.split(/\r?\n/).find(l => l.trim()) ?? j.prompt;
+  return first.trim().slice(0, 40);
+}
+
+/** Split a boolean search query into required (+) and negated (−) terms; supports "quoted phrases". */
+function parseSearchQuery(q: string): { need: string[]; not: string[] } {
+  const need: string[] = [];
+  const not: string[] = [];
+  const re = /"([^"]+)"|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(q)) !== null) {
+    const raw = (m[1] ?? m[2]).trim();
+    if (!raw) continue;
+    if (raw.startsWith('-') && raw.length > 1) not.push(raw.slice(1).toLowerCase());
+    else need.push(raw.toLowerCase());
+  }
+  return { need, not };
+}
+
+function jobMatchesQuery(j: Job, q: string): boolean {
+  if (!q.trim()) return true;
+  const hay = `${j.title} ${j.prompt} ${j.id}`.toLowerCase();
+  const { need, not } = parseSearchQuery(q);
+  return need.every(t => hay.includes(t)) && not.every(t => !hay.includes(t));
+}
+
+/** True when a search term hits the rendered title (not only the body). */
+function titleHit(j: Job, q: string): boolean {
+  if (!q.trim()) return true;
+  const title = jobDisplayTitle(j).toLowerCase();
+  const { need } = parseSearchQuery(q);
+  if (!need.length) return true;
+  return need.every(t => title.includes(t));
+}
+
+/** Higher = better outcome for Outcome ↓. */
+function outcomeRank(phase: string): number {
+  switch (phase) {
+    case 'complete': return 6;
+    case 'awaiting-ir-approval':
+    case 'awaiting-build-approval': return 5;
+    case 'healing':
+    case 'building': return 4;
+    case 'generating-ir':
+    case 'encoding':
+    case 'created': return 3;
+    case 'insufficient-input': return 2;
+    case 'failed': return 1;
+    default: return 0;
+  }
+}
+
+function loadListPrefs(): { query: string; sort: SortMode } {
+  try {
+    const raw = localStorage.getItem(LIST_PREFS_KEY);
+    if (!raw) return { query: '', sort: 'manual' };
+    const p = JSON.parse(raw) as { query?: string; sort?: string };
+    const sort = SORT_OPTIONS.some(o => o.value === p.sort) ? (p.sort as SortMode) : 'manual';
+    return { query: typeof p.query === 'string' ? p.query : '', sort };
+  } catch {
+    return { query: '', sort: 'manual' };
+  }
+}
+
 function JobList({ jobs, activeId, onSelect, onChanged }: {
   jobs: Job[];
   activeId: string | null;
   onSelect: (id: string | null) => void;
   onChanged: () => Promise<void>;
 }) {
+  const prefs0 = loadListPrefs();
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [query, setQuery] = useState(prefs0.query);
+  const [sort, setSort] = useState<SortMode>(prefs0.sort);
   const dragId = useRef<string | null>(null);
 
+  useEffect(() => {
+    localStorage.setItem(LIST_PREFS_KEY, JSON.stringify({ query, sort }));
+  }, [query, sort]);
+
+  const visible = useMemo(() => {
+    const matched = jobs.filter(j => jobMatchesQuery(j, query));
+    const byRecent = (a: Job, b: Job) => +new Date(b.createdAt) - +new Date(a.createdAt);
+    const byManual = (a: Job, b: Job) =>
+      (a.sortIndex ?? Number.MAX_SAFE_INTEGER) - (b.sortIndex ?? Number.MAX_SAFE_INTEGER)
+      || byRecent(a, b);
+    const byOutcomeDesc = (a: Job, b: Job) =>
+      outcomeRank(b.phase) - outcomeRank(a.phase) || byRecent(a, b);
+    const byOutcomeAsc = (a: Job, b: Job) =>
+      outcomeRank(a.phase) - outcomeRank(b.phase) || byRecent(a, b);
+
+    let cmp = byManual;
+    if (sort === 'recent-desc') cmp = byRecent;
+    else if (sort === 'recent-asc') cmp = (a, b) => -byRecent(a, b);
+    else if (sort === 'outcome-desc') cmp = byOutcomeDesc;
+    else if (sort === 'outcome-asc') cmp = byOutcomeAsc;
+
+    // Title hits rank above body-only hits; within a tier, fall through to sort.
+    return matched.slice().sort((a, b) => {
+      const ta = titleHit(a, query) ? 1 : 0;
+      const tb = titleHit(b, query) ? 1 : 0;
+      if (tb !== ta) return tb - ta;
+      return cmp(a, b);
+    });
+  }, [jobs, query, sort]);
+
   const del = async (j: Job) => {
-    if (!confirm(`Delete "${j.title || j.prompt.slice(0, 40)}" and its workspace?`)) return;
+    if (!confirm(`Delete "${jobDisplayTitle(j)}" and its workspace?`)) return;
     try {
       await api(`/api/jobs/${j.id}`, { method: 'DELETE' });
       if (activeId === j.id) onSelect(null);
@@ -472,10 +584,16 @@ function JobList({ jobs, activeId, onSelect, onChanged }: {
   };
 
   const dropOn = async (targetId: string) => {
+    if (sort !== 'manual') return;
     const src = dragId.current;
     dragId.current = null;
     if (!src || src === targetId) return;
-    const ids = jobs.map(j => j.id);
+    // Reorder against the full saved list (search never mutates sortIndex).
+    const ids = jobs
+      .slice()
+      .sort((a, b) => (a.sortIndex ?? Number.MAX_SAFE_INTEGER) - (b.sortIndex ?? Number.MAX_SAFE_INTEGER)
+        || +new Date(b.createdAt) - +new Date(a.createdAt))
+      .map(j => j.id);
     const from = ids.indexOf(src);
     const to = ids.indexOf(targetId);
     if (from < 0 || to < 0) return;
@@ -484,22 +602,44 @@ function JobList({ jobs, activeId, onSelect, onChanged }: {
     await onChanged();
   };
 
+  const manual = sort === 'manual';
+
   return (
     <>
+      <div className="listcontrols">
+        <input
+          className="jobsearch"
+          type="search"
+          value={query}
+          placeholder='Search runs — wiki -failed "multi word"'
+          onChange={e => setQuery(e.target.value)}
+        />
+        <select
+          className="jobsort"
+          value={sort}
+          title="Sort runs"
+          onChange={e => setSort(e.target.value as SortMode)}
+        >
+          {SORT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+      </div>
       {jobs.length > 0 && (
         <div className="listtools">
-          <span className="dim small">{jobs.length} run{jobs.length === 1 ? '' : 's'} · drag to reorder · double-click to rename</span>
+          <span className="dim small">
+            {visible.length}/{jobs.length} run{jobs.length === 1 ? '' : 's'}
+            {manual ? ' · drag to reorder' : ''} · double-click to rename
+          </span>
           <button className="clearall" onClick={() => void clearAll()}>clear all</button>
         </div>
       )}
       <div className="joblist">
-        {jobs.map(j => (
+        {visible.map(j => (
           <div
             key={j.id}
             className={'jobitem' + (j.id === activeId ? ' active' : '')}
-            draggable={renaming !== j.id}
-            onDragStart={() => { dragId.current = j.id; }}
-            onDragOver={e => e.preventDefault()}
+            draggable={manual && renaming !== j.id}
+            onDragStart={() => { if (manual) dragId.current = j.id; }}
+            onDragOver={e => { if (manual) e.preventDefault(); }}
             onDrop={() => void dropOn(j.id)}
             onClick={() => onSelect(j.id)}
           >
@@ -524,7 +664,7 @@ function JobList({ jobs, activeId, onSelect, onChanged }: {
                   setDraft(j.title || j.prompt.slice(0, 40));
                 }}
               >
-                {j.title || j.prompt.slice(0, 40)}
+                {jobDisplayTitle(j)}
               </strong>
             )}
             <div className="jobitem-foot">
