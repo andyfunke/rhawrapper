@@ -225,6 +225,10 @@ async function handle(msg, sender) {
       return { log: auditLog };
     }
 
+    case 'ext:meta': {
+      return { version: chrome.runtime.getManifest().version };
+    }
+
     default:
       return { error: `Unknown action: ${msg.action}` };
   }

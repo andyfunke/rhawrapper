@@ -386,6 +386,40 @@ const PHASE_STEP: Record<string, number> = {
 };
 
 interface Meta { mock: boolean; local?: boolean; model: string }
+interface ExtMeta { version: string; hash: string }
+
+declare global {
+  interface Window {
+    __RHA_EXT__?: { version?: string; hash?: string };
+  }
+}
+
+function cmpSemver(a: string, b: string): number {
+  const pa = a.split('.').map(n => parseInt(n, 10) || 0);
+  const pb = b.split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x < y) return -1;
+    if (x > y) return 1;
+  }
+  return 0;
+}
+
+function readInstalledExt(): { version: string; hash?: string } | null {
+  const w = window.__RHA_EXT__;
+  if (w?.version) return { version: w.version, hash: w.hash };
+  const raw = document.documentElement.dataset.rhaExt;
+  if (raw) {
+    try {
+      const j = JSON.parse(raw) as { version?: string; hash?: string };
+      if (j.version) return { version: j.version, hash: j.hash };
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+type ExtStatus = 'unknown' | 'absent' | 'match' | 'mismatch' | 'corrupted';
 
 export function App() {
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -396,9 +430,63 @@ export function App() {
   const [notifyNew, setNotifyNew] = useState(false);
   const [notifyDenied, setNotifyDenied] = useState(false);
   const [meta, setMeta] = useState<Meta | null>(null);
+  const [extStatus, setExtStatus] = useState<ExtStatus>('unknown');
+  const [extBannerDismissed, setExtBannerDismissed] = useState(false);
   const notifiedRef = useRef(new Set<string>()); // `${jobId}:${phase}`
 
   useEffect(() => { void api<Meta>('/api/meta').then(setMeta).catch(() => {}); }, []);
+
+  // Extension mismatch: compare shipped meta vs injected signal from content script.
+  useEffect(() => {
+    let cancelled = false;
+    let shipped: ExtMeta | null = null;
+    let sawInstalled = false;
+
+    const evaluate = (allowAbsent: boolean) => {
+      if (!shipped || cancelled) return;
+      const installed = readInstalledExt();
+      if (!installed) {
+        if (allowAbsent && !sawInstalled) setExtStatus('absent');
+        return;
+      }
+      sawInstalled = true;
+      if (installed.hash && shipped.hash && installed.hash !== shipped.hash) {
+        setExtStatus('corrupted');
+        return;
+      }
+      if (installed.version === shipped.version) {
+        setExtStatus('match');
+        return;
+      }
+      setExtStatus(cmpSemver(installed.version, shipped.version) < 0 ? 'mismatch' : 'match');
+    };
+
+    void api<ExtMeta>('/api/extension/meta')
+      .then(m => { shipped = m; evaluate(false); })
+      .catch(() => { if (!cancelled) setExtStatus('absent'); });
+
+    const onMsg = (ev: MessageEvent) => {
+      const d = ev.data as { type?: string; source?: string; version?: string; hash?: string } | null;
+      if (!d || d.type !== 'rha-ext-meta' || d.source !== 'rha-provider-vault' || !d.version) return;
+      window.__RHA_EXT__ = { version: d.version, hash: d.hash };
+      evaluate(false);
+    };
+    window.addEventListener('message', onMsg);
+
+    evaluate(false);
+    const t0 = Date.now();
+    const poll = setInterval(() => {
+      const timedOut = Date.now() - t0 > 2500;
+      evaluate(timedOut);
+      if (timedOut) clearInterval(poll);
+    }, 400);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('message', onMsg);
+      clearInterval(poll);
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
     setJobs(await api<Job[]>('/api/jobs'));
@@ -466,6 +554,8 @@ export function App() {
     }
   };
 
+  const showExtBanner = !extBannerDismissed && (extStatus === 'absent' || extStatus === 'mismatch' || extStatus === 'corrupted');
+
   return (
     <div className="shell">
       <aside className="side">
@@ -474,6 +564,20 @@ export function App() {
           <h1>RHA<span>Wrapper</span></h1>
         </a>
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
+        {showExtBanner && (
+          <div className="extbanner" role="status">
+            <span>
+              {extStatus === 'corrupted'
+                ? 'Provider Vault extension looks corrupted — '
+                : extStatus === 'mismatch'
+                  ? 'A newer Provider Vault extension is available — '
+                  : 'Provider Vault extension not detected — '}
+              <a href="/api/extension.zip" download>Download</a>
+              {' '}→ then reload it at chrome://extensions.
+            </span>
+            <button type="button" className="extbanner-x" aria-label="Dismiss" onClick={() => setExtBannerDismissed(true)}>×</button>
+          </div>
+        )}
         {meta?.mock && (
           <div className="mockbadge">
             MOCK LLM — your prompt is ignored; every job runs the built-in fixture

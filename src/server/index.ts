@@ -2,6 +2,7 @@
  * HTTP surface: REST + SSE. Serves the built web UI from web/dist.
  */
 import express from 'express';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -125,6 +126,59 @@ app.post('/api/provider', (req, res) => {
   }
 
   res.json({ ok: true, type });
+});
+
+/** Deterministic fingerprint of the bundled (or override) extension for mismatch UI. */
+function hashExtensionTree(dir: string): string {
+  const files: string[] = [];
+  const walk = (d: string) => {
+    for (const name of fs.readdirSync(d).sort()) {
+      if (name === '.DS_Store' || name === 'node_modules') continue;
+      const p = path.join(d, name);
+      const st = fs.statSync(p);
+      if (st.isDirectory()) walk(p);
+      else files.push(p);
+    }
+  };
+  walk(dir);
+  const h = createHash('sha256');
+  for (const f of files) {
+    const rel = path.relative(dir, f).split(path.sep).join('/');
+    h.update(rel);
+    h.update('\0');
+    h.update(fs.readFileSync(f));
+    h.update('\0');
+  }
+  return h.digest('hex');
+}
+
+function resolveExtensionMeta(): { version: string; hash: string } | null {
+  const override = path.join(DATA_DIR, 'extension-override.zip');
+  if (fs.existsSync(override)) {
+    try {
+      const raw = execFileSync('unzip', ['-p', override, 'manifest.json'], { timeout: 10_000 });
+      const version = String((JSON.parse(raw.toString('utf8')) as { version?: string }).version ?? '');
+      const hash = createHash('sha256').update(fs.readFileSync(override)).digest('hex');
+      return { version, hash };
+    } catch {
+      /* fall through to bundled */
+    }
+  }
+  const src = path.join(ROOT, 'extension');
+  const manifestPath = path.join(src, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) return null;
+  const version = String((JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { version?: string }).version ?? '');
+  return { version, hash: hashExtensionTree(src) };
+}
+
+const extensionMeta = resolveExtensionMeta();
+
+app.get('/api/extension/meta', (_req, res) => {
+  if (!extensionMeta) {
+    res.status(404).json({ error: 'extension not bundled with this build' });
+    return;
+  }
+  res.json(extensionMeta);
 });
 
 // Ship the Provider Vault Chrome extension with the app: the user downloads
