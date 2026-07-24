@@ -10,6 +10,7 @@
  * LM Studio (>= 0.3.5) also works — set LOCAL_LLM_URL=http://localhost:1234/v1.
  */
 import type {
+  DebugSink,
   DrawOpts,
   FeatureCandidate,
   FeatureNode,
@@ -43,9 +44,44 @@ import { assembleTestFile } from './irScaffold';
 import type { IRCaseGen, IRImport, IRParts } from './irScaffold';
 
 const BASE_URL = (process.env.LOCAL_LLM_URL || 'http://localhost:1234/v1').replace(/\/$/, '');
+const REQUEST_TIMEOUT_MS = Number(process.env.LOCAL_LLM_TIMEOUT_MS || 240_000);
+const MAX_RETRIES = Math.max(1, Number(process.env.LOCAL_LLM_RETRIES || 4));
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/**
+ * Resilient fetch: a local model server under load drops sockets, reloads
+ * models, or hangs — one bare `fetch failed` must not nuke a 20-minute run.
+ * Retries transient transport errors and 502/503/504 with exponential backoff,
+ * and bounds each attempt with a timeout so a hung server can't stall forever.
+ */
+async function resilientFetch(url: string, init: RequestInit): Promise<Response> {
+  let lastErr = '';
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { ...init, signal: ctrl.signal });
+      clearTimeout(timer);
+      if (res.status >= 502 && res.status <= 504 && attempt < MAX_RETRIES) {
+        lastErr = `HTTP ${res.status}`;
+      } else {
+        return res;
+      }
+    } catch (e) {
+      clearTimeout(timer);
+      lastErr = e instanceof Error ? (e.name === 'AbortError' ? `timeout after ${REQUEST_TIMEOUT_MS}ms` : e.message) : String(e);
+      if (attempt >= MAX_RETRIES) break;
+    }
+    const wait = Math.min(8000, 500 * 2 ** attempt);
+    console.warn(`[localLlm] ${url} attempt ${attempt}/${MAX_RETRIES} failed (${lastErr}); retrying in ${wait}ms`);
+    await sleep(wait);
+  }
+  throw new Error(`local LLM unreachable after ${MAX_RETRIES} attempts: ${lastErr}`);
+}
 
 async function resolveModel(): Promise<string> {
-  const res = await fetch(`${BASE_URL}/models`);
+  const res = await resilientFetch(`${BASE_URL}/models`, {});
   if (!res.ok) throw new Error(`Local LLM /models ${res.status}`);
   const json = await res.json() as { data: { id: string }[] };
   const first = json.data?.[0]?.id;
@@ -56,7 +92,7 @@ async function resolveModel(): Promise<string> {
 export class LocalLlmClient implements LlmClient {
   private modelPromise: Promise<string> = resolveModel();
 
-  constructor(private onUsage?: UsageSink) {}
+  constructor(private onUsage?: UsageSink, private onDebug?: DebugSink) {}
 
   private async call<T>(
     op: LlmCallRecord['op'],
@@ -84,7 +120,7 @@ export class LocalLlmClient implements LlmClient {
       ...(temperature != null ? { temperature } : {}),
     };
 
-    const res = await fetch(`${BASE_URL}/chat/completions`, {
+    const res = await resilientFetch(`${BASE_URL}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -114,6 +150,12 @@ export class LocalLlmClient implements LlmClient {
       outputTokens: json.usage?.completion_tokens ?? 0,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+    });
+    this.onDebug?.({
+      ts: new Date().toISOString(), op, featureId, model: json.model ?? model,
+      temperature: temperature ?? null, ms: Date.now() - started,
+      inputTokens: json.usage?.prompt_tokens ?? 0, outputTokens: json.usage?.completion_tokens ?? 0,
+      system, user, schemaName: op, responseRaw: content,
     });
 
     return JSON.parse(content) as T;

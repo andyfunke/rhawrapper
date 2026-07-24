@@ -186,16 +186,18 @@ async function applyFixStub(
   emit: Emit,
   stub: GeneratedFile,
   diagnostics: string,
-): Promise<void> {
-  const beforeLen = stub.content.length;
+): Promise<boolean> {
+  const before = stub.content;
+  const beforeLen = before.length;
   const next = await llm.fixStub(stub.path, stub.content, diagnostics);
   emit('fixStub', {
     path: stub.path,
     beforeLen,
     afterLen: next.length,
-    noop: next === stub.content,
+    noop: next === before,
   });
   stub.content = next;
+  return next !== before;
 }
 
 // ---------------------------------------------------------------------------
@@ -658,6 +660,10 @@ export async function runEncodingAndIR(
   // Per-suite escalation loop: run the bounded gate; if it cannot clear,
   // escalate the WORST surviving suite and re-run on the rest with a fresh
   // budget. Removing one hopeless suite lets the independent others converge.
+  // Stub-file dead basins (NO-OP patch or syntax-hard revert) are benched for
+  // the rest of this gate so a corrupted widening cannot thrash forever.
+  const SYNTAX_CODES = new Set([1002, 1003, 1005, 1109, 1128, 1131, 1155, 1183, 1434]);
+  const exhaustedStubs = new Set<string>(); // stub path -> fixStub was a NO-OP or got reverted; stop patching it this gate
   // eslint-disable-next-line no-constant-condition
   while (true) {
     const gateOutcome = await converge<TscDiagnostic>({
@@ -665,6 +671,7 @@ export async function runEncodingAndIR(
     signature: ds => ds.map(d => `${normalizePath(d.file)}:${d.line}:${d.code}`).sort().join('|'),
     metric: ds => ds.length,
     repair: async (ds, pass) => {
+      const touchedThisPass = new Set<string>();
       const byFile = new Map<string, TscDiagnostic[]>();
       for (const d of ds) {
         const key = normalizePath(d.file);
@@ -704,8 +711,10 @@ export async function runEncodingAndIR(
             ? spec.features.flatMap(f => f.stubs).filter(s => normalizePath(s.path) === targetPath)
             : entry.f.stubs;
           for (const stub of stubs) {
-            stubSnapshots.set(normalizePath(stub.path), stub.content); // T4 ratchet
-            await applyFixStub(
+            const p = normalizePath(stub.path);
+            if (exhaustedStubs.has(p) || touchedThisPass.has(p)) continue;
+            stubSnapshots.set(p, stub.content); // T4 ratchet
+            const changed = await applyFixStub(
               llm,
               emit,
               stub,
@@ -714,6 +723,8 @@ export async function runEncodingAndIR(
               + `\n\nUsage context (calling lines only, suite ${entry.f.testFile}):\n`
               + excerptAround(entry.content, d.line),
             );
+            touchedThisPass.add(p);
+            if (!changed) exhaustedStubs.add(p);
             writeFiles(job.workspaceDir, [stub]);
           }
         }
@@ -738,8 +749,10 @@ export async function runEncodingAndIR(
             : entry.f.stubs; // unresolved symbol: last-resort fan-out, logged
           if (!target) emit('stub-repair', { pass, files: ['<unresolved arity target>'], findings: arity.length, deterministic: 0 });
           for (const stub of stubs) {
-            stubSnapshots.set(normalizePath(stub.path), stub.content); // for P2c
-            await applyFixStub(
+            const p = normalizePath(stub.path);
+            if (exhaustedStubs.has(p) || touchedThisPass.has(p)) continue;
+            stubSnapshots.set(p, stub.content); // for P2c
+            const changed = await applyFixStub(
               llm,
               emit,
               stub,
@@ -748,6 +761,8 @@ export async function runEncodingAndIR(
               + (ctor ? `\nThe error is on \`new ${ctor}(...)\` and the stub declares no constructor — ADD one.` : '')
               + `\n\nCalling lines (suite ${entry.f.testFile}):\n` + excerptAround(entry.content, arity[0].line),
             );
+            touchedThisPass.add(p);
+            if (!changed) exhaustedStubs.add(p);
             writeFiles(job.workspaceDir, [stub]);
           }
           // do NOT continue past the file's other errors — fall through on testSide
@@ -833,7 +848,10 @@ export async function runEncodingAndIR(
           if (next && next !== stub.content) { stub.content = next; handled = true; }
         }
         if (handled) { writeFiles(job.workspaceDir, [stub]); continue; }
-        await applyFixStub(llm, emit, stub, diags.map(formatForRepair).join('\n'));
+        if (exhaustedStubs.has(key) || touchedThisPass.has(key)) continue;
+        const changed = await applyFixStub(llm, emit, stub, diags.map(formatForRepair).join('\n'));
+        touchedThisPass.add(key);
+        if (!changed) exhaustedStubs.add(key);
         writeFiles(job.workspaceDir, [stub]);
       }
 
@@ -852,16 +870,24 @@ export async function runEncodingAndIR(
         entry.content = snap.content;
         writeFiles(job.workspaceDir, [{ path: entry.f.testFile, content: snap.content }]);
       }
-      // Stub ratchet: a widening/growth that made the whole artifact worse is
-      // reverted — stub edits are contract edits, they need the same
-      // monotonicity guarantee the suites get.
-      if (after.length > ds.length) {
-        for (const [p, content] of stubSnapshots) {
-          const stub = findStubExact(spec.features.flatMap(f => f.stubs), p);
-          if (stub && stub.content !== content) {
-            stub.content = content;
-            writeFiles(job.workspaceDir, [stub]);
-          }
+      // Per-stub, syntax-hard ratchet: a repair may grow a contract additively but
+      // must NEVER make a stub unparseable or raise its own error count. Revert and
+      // bench any stub that did — this is what stops the 569→569 corruption thrash.
+      const afterByFile = new Map<string, number>();
+      const afterSyntax = new Set<string>();
+      for (const d of after) {
+        const k = normalizePath(d.file);
+        afterByFile.set(k, (afterByFile.get(k) ?? 0) + 1);
+        if (SYNTAX_CODES.has(d.code)) afterSyntax.add(k);
+      }
+      for (const [p, content] of stubSnapshots) {
+        const stub = findStubExact(spec.features.flatMap(f => f.stubs), p);
+        if (!stub || stub.content === content) continue;
+        const grew = (afterByFile.get(p) ?? 0) > (byFile.get(p)?.length ?? 0);
+        if (afterSyntax.has(p) || grew) {
+          stub.content = content;             // restore last-parseable contract
+          writeFiles(job.workspaceDir, [stub]);
+          exhaustedStubs.add(p);
         }
       }
       stubSnapshots.clear();
@@ -892,11 +918,54 @@ export async function runEncodingAndIR(
       }
     }
     if (!worst) {
-      // No surviving suite owns the residual errors — they are stub-level, a
-      // genuine inconsistency in the interface layer. Hard fail.
-      throw new Error(
-        `cross-suite gate: stub-level inconsistency the oracle could not resolve:\n- ${gateOutcome.errors.map(fmtDiag).join('\n- ')}`,
-      );
+      // Residual errors live in STUB files — no suite owns them. DROP the owning
+      // feature(s) like an IR escalation; do not sink the healthy features.
+      const owners = new Set<string>();
+      for (const d of gateOutcome.errors) {
+        const p = normalizePath(d.file);
+        const owner = spec.features.find(f => f.stubs.some(s => normalizePath(s.path) === p));
+        if (owner) owners.add(owner.id);
+      }
+      if (!owners.size) {
+        throw new Error(`cross-suite gate: residual errors in no known file:\n- ${gateOutcome.errors.map(fmtDiag).join('\n- ')}`);
+      }
+      let dropped = 0;
+      for (const fid of owners) {
+        const gi = generated.findIndex(g => g.f.id === fid);
+        if (gi < 0) continue;
+        const g = generated[gi];
+        const fdiags = gateOutcome.errors.filter(d =>
+          spec.features.find(f => f.stubs.some(s => normalizePath(s.path) === normalizePath(d.file)))?.id === fid);
+        irEscalations.push({ featureId: g.f.id, featureName: g.f.name, diagnostics: fdiags.map(fmtDiag) });
+        emit('ir-escalated', { featureId: g.f.id, findings: fdiags.length });
+        const escNode = substrate.recordNode({
+          type: 'decision',
+          featureId: g.f.id,
+          status: 'fail',
+          summary: `IR escalated: ${g.f.id} suite could not typecheck against the stubs (${fdiags.length} findings) — excluded from freeze, run continues`,
+        });
+        substrate.commit(escNode, `ir(${g.f.id}): escalated — suite not frozen`);
+        try { fs.rmSync(path.join(job.workspaceDir, g.f.testFile), { force: true }); } catch { /* ignore */ }
+        // Drop the residual stub files too — otherwise the next measure still
+        // sees stub-level errors, re-enters !worst, and finds no suite left to
+        // drop (infinite continue / hard throw). Dependents that imported them
+        // surface as suite-side missing-module errors and escalate normally.
+        for (const d of fdiags) {
+          const p = normalizePath(d.file);
+          if (!p.startsWith('src/')) continue;
+          try { fs.rmSync(path.join(job.workspaceDir, p), { force: true }); } catch { /* ignore */ }
+        }
+        testFileToEntry.delete(normalizePath(g.f.testFile));
+        generated.splice(gi, 1);
+        dropped++;
+      }
+      if (!dropped) {
+        throw new Error(
+          `cross-suite gate: residual stub errors for already-escalated features:\n- ${gateOutcome.errors.map(fmtDiag).join('\n- ')}`,
+        );
+      }
+      if (!generated.length) throw new Error('every feature escalated — no suite could be frozen against the stubs');
+      continue; // re-run the gate without the dropped feature(s)
     }
 
     // ENTROPY RESET at the IR gate (same anti-anchoring as RHA build-repair).

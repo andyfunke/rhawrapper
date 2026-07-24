@@ -255,6 +255,30 @@ export interface LlmCallRecord {
 
 export type UsageSink = (record: LlmCallRecord) => void;
 
+/**
+ * Full machine-readable I/O trace for ONE llm call — the dense debug log,
+ * separate from the human audit log. Because RHA hand-holds every LLM I/O, we
+ * capture the exact system+user prompt sent, the raw response before parsing,
+ * plus op/feature/model/temperature/tokens/latency. One JSON object per call;
+ * the sink appends these as JSONL.
+ */
+export interface LlmDebugEntry {
+  ts: string;
+  op: LlmCallRecord['op'];
+  featureId: string | null;
+  model: string;
+  temperature: number | null;
+  ms: number;
+  inputTokens: number;
+  outputTokens: number;
+  system: string;
+  user: string;
+  schemaName: string;
+  responseRaw: string;
+}
+
+export type DebugSink = (entry: LlmDebugEntry) => void;
+
 export interface JobEvent {
   seq: number;
   ts: string;

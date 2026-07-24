@@ -285,12 +285,34 @@ function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' |
   }
 }
 
+function ShareButton() {
+  const [copied, setCopied] = useState(false);
+  const share = 'RHA Wrapper reduces token consumption and increases the accuracy of autonomous looping agents using any frontier or local LLM. https://rha.software';
+  const copy = () => {
+    void navigator.clipboard.writeText(share).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    });
+  };
+  return (
+    <button className="sharebtn" onClick={copy} title="Copy a one-line pitch + link to share">
+      {copied ? '✓ copied to clipboard' : '↗ share RHA Wrapper'}
+    </button>
+  );
+}
+
 function EventLog({ events, startTs, defaultOpen }: { events: JobEvent[]; startTs: string; defaultOpen?: boolean }) {
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  // Audit log follows the tail: pin to the newest event as the run streams.
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [events.length]);
   if (!events.length) return null;
   return (
     <details className="eventlog" open={defaultOpen}>
       <summary>{events.length} pipeline events — full audit log</summary>
-      <div className="logbody">
+      <div className="logbody" ref={bodyRef}>
         {events.map(ev => {
           const { label, tone } = fmtEvent(ev);
           return (
@@ -364,9 +386,9 @@ export function App() {
   return (
     <div className="shell">
       <aside className="side">
-        <a className="brand" href="/landing.html" title="RHAwrapper — about">
-          <img className="brandmark" src="/logo.svg" alt="RHAwrapper" width="42" height="42" />
-          <h1>RHA<span>wrapper</span></h1>
+        <a className="brand" href="/landing.html" title="RHA Wrapper — about">
+          <img className="brandmark" src="/logo.svg" alt="RHA Wrapper" width="42" height="42" />
+          <h1>RHA<span>Wrapper</span></h1>
         </a>
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
         {meta?.mock && (
@@ -397,6 +419,7 @@ export function App() {
           onSelect={setActiveId}
           onChanged={refresh}
         />
+        <ShareButton />
         <div className="footlinks">
           <a href="/landing.html">about</a>
           <span>·</span>
@@ -557,7 +580,7 @@ function ExtensionGuide() {
           <CopyChip text="chrome://extensions" />.
         </li>
         <li>Click <b>Load unpacked</b> and select the extracted folder.</li>
-        <li>Pin the RHAwrapper icon, open it, and create your vault (password ≥ 8 chars).</li>
+        <li>Pin the RHA Wrapper icon, open it, and create your vault (password ≥ 8 chars).</li>
         <li>
           Add a provider: your Anthropic API key for Claude, or your LM&nbsp;Studio / Ollama URL
           (e.g. <code>http://localhost:1234/v1</code>) for a local model. Keys are AES-256-GCM
@@ -956,11 +979,23 @@ function ReportStage({ job }: { job: Job }) {
       )}
       <EscalationReport escalations={r.escalations ?? []} />
       <MetricsPanel calls={job.llmUsage ?? []} />
+      <div className="downloads">
+        <a className="dlcard" href={`/api/jobs/${job.id}/artifact.zip`}>
+          <span className="dlicon">⤓</span>
+          <span className="dltext"><b>Artifact</b><small>.zip · code, frozen tests, ledger, git history</small></span>
+        </a>
+        <a className="dlcard" href={`/api/jobs/${job.id}/ledger`} target="_blank" rel="noreferrer">
+          <span className="dlicon">⤓</span>
+          <span className="dltext"><b>Decision ledger</b><small>.csv · every supergit node</small></span>
+        </a>
+        <a className="dlcard" href={`/api/jobs/${job.id}/debug.jsonl`} target="_blank" rel="noreferrer">
+          <span className="dlicon">⤓</span>
+          <span className="dltext"><b>LLM I/O trace</b><small>.jsonl · exact prompts + raw responses</small></span>
+        </a>
+      </div>
       <p className="stagenote">
-        Artifact: <code>{job.workspaceDir}</code> — a git repo whose commits carry supergit node trailers.
-        {' '}<a href={`/api/jobs/${job.id}/artifact.zip`}>Download the artifact (.zip — code, frozen tests, ledger, git history)</a>
-        {' '}· <a href={`/api/jobs/${job.id}/ledger`} target="_blank" rel="noreferrer">decision ledger (CSV)</a>.
-        The artifact was never wholly regenerated: modifications were bounded to
+        Artifact lives at <code>{job.workspaceDir}</code>. Never wholly regenerated —
+        modifications were bounded to
         {' '}{r.filesTouchedByRha.length > 0 ? r.filesTouchedByRha.join(', ') : 'no files (built clean)'}.
       </p>
     </section>

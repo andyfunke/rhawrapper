@@ -14,6 +14,7 @@
  * failures -> RHA localization -> bounded repair -> green.
  */
 import type {
+  DebugSink,
   FeatureNode,
   FeatureSpec,
   GeneratedFile,
@@ -477,7 +478,8 @@ const MOCK_TOKENS: Record<LlmCallRecord['op'], [number, number]> = {
 };
 
 export class MockLlm implements LlmClient {
-  constructor(private onUsage?: UsageSink) {}
+  // onDebug accepted for makeLlm uniformity; the mock has no real LLM I/O to trace.
+  constructor(private onUsage?: UsageSink, _onDebug?: DebugSink) {}
 
   private meter(op: LlmCallRecord['op'], featureId: string | null) {
     const [inp, out] = MOCK_TOKENS[op];

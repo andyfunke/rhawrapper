@@ -5,6 +5,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type {
+  DebugSink,
   DrawOpts,
   FeatureCandidate,
   FeatureNode,
@@ -175,7 +176,7 @@ const FILES_SCHEMA = {
 export class ClaudeClient implements LlmClient {
   private client = new Anthropic();
 
-  constructor(private onUsage?: UsageSink) {}
+  constructor(private onUsage?: UsageSink, private onDebug?: DebugSink) {}
 
   private async call<T>(
     op: LlmCallRecord['op'],
@@ -213,6 +214,12 @@ export class ClaudeClient implements LlmClient {
     }
     const text = msg.content.find(b => b.type === 'text');
     if (!text || text.type !== 'text') throw new Error('no text block in model response');
+    this.onDebug?.({
+      ts: new Date().toISOString(), op, featureId, model: msg.model ?? MODEL,
+      temperature: temperature ?? null, ms: Date.now() - started,
+      inputTokens: msg.usage?.input_tokens ?? 0, outputTokens: msg.usage?.output_tokens ?? 0,
+      system, user, schemaName: op, responseRaw: text.text,
+    });
     return JSON.parse(text.text) as T;
   }
 

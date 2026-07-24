@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { JobEvent, JobState, LlmClient, UsageSink } from '../core/types';
+import type { DebugSink, JobEvent, JobState, LlmClient, UsageSink } from '../core/types';
 import { Substrate } from '../core/substrate';
 import { runBuild, runEncodingAndIR } from '../core/pipeline';
 import { applyRha } from '../core/rha';
@@ -22,14 +22,14 @@ interface JobRecord {
   seq: number;
 }
 
-async function makeLlm(onUsage: UsageSink): Promise<LlmClient> {
-  if (process.env.MOCK_LLM === '1') return new MockLlm(onUsage);
+async function makeLlm(onUsage: UsageSink, onDebug?: DebugSink): Promise<LlmClient> {
+  if (process.env.MOCK_LLM === '1') return new MockLlm(onUsage, onDebug);
   if (process.env.LOCAL_LLM === '1') {
     const { LocalLlmClient } = await import('../core/localLlm');
-    return new LocalLlmClient(onUsage);
+    return new LocalLlmClient(onUsage, onDebug);
   }
   const { ClaudeClient } = await import('../core/llm');
-  return new ClaudeClient(onUsage);
+  return new ClaudeClient(onUsage, onDebug);
 }
 
 /** Phases where an LLM call may be in flight — not survivable across restarts. */
@@ -216,10 +216,25 @@ export class JobManager {
     };
   }
 
+  /**
+   * Dense machine-readable LLM I/O trace → `<workspace>/.rha-debug.jsonl`
+   * (one JSON object per call: exact prompts + raw response + metadata).
+   * Best-effort — a debug-write failure must never break a run.
+   */
+  private debugSinkFor(rec: JobRecord): DebugSink {
+    const file = path.join(rec.state.workspaceDir, '.rha-debug.jsonl');
+    return entry => {
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.appendFileSync(file, JSON.stringify(entry) + '\n');
+      } catch { /* debug log is best-effort */ }
+    };
+  }
+
   private async runIrPhase(rec: JobRecord, opts: { skipGate?: boolean; overrideBy?: 'human' | 'autopilot' } = {}): Promise<void> {
     const emit = this.emitFor(rec);
     try {
-      const llm = await makeLlm(this.usageSinkFor(rec));
+      const llm = await makeLlm(this.usageSinkFor(rec), this.debugSinkFor(rec));
       const { substrate } = await runEncodingAndIR(rec.state, llm, emit, opts);
       rec.substrate = substrate;
       if (rec.state.autopilot) this.autopilotAdvance(rec);
@@ -319,7 +334,7 @@ export class JobManager {
   private async runBuildPhase(rec: JobRecord): Promise<void> {
     const emit = this.emitFor(rec);
     try {
-      const llm = await makeLlm(this.usageSinkFor(rec));
+      const llm = await makeLlm(this.usageSinkFor(rec), this.debugSinkFor(rec));
       await runBuild(rec.state, rec.substrate!, llm, emit);
       if (rec.state.autopilot && rec.state.phase === 'awaiting-build-approval') {
         emit('autopilot', { gate: 'build', action: 'approve' });
@@ -341,7 +356,7 @@ export class JobManager {
   private async runRhaPhase(rec: JobRecord): Promise<void> {
     const emit = this.emitFor(rec);
     try {
-      const llm = await makeLlm(this.usageSinkFor(rec));
+      const llm = await makeLlm(this.usageSinkFor(rec), this.debugSinkFor(rec));
       rec.state.phase = 'healing';
       emit('phase', { phase: 'healing' });
       const report = await applyRha(

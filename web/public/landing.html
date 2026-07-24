@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RHAwrapper — Test-First Compilation for LLM Codegen</title>
+<title>RHA Wrapper — Test-First Compilation for LLM Codegen</title>
 <meta name="description" content="Prompt → frozen IR → build → bounded repair. Deterministically verified artifacts from any LLM, including your local one.">
 <link rel="icon" type="image/svg+xml" href="/logo.svg">
 <style>
@@ -66,14 +66,33 @@
   footer { border-top: 1px solid var(--line); margin-top: 56px; padding: 22px 0 40px; color: var(--dim); font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; }
   .chip { background: var(--panel); color: var(--frost); border: 1px solid var(--line); border-radius: 5px; padding: 1px 8px; font: inherit; font-size: 12.5px; cursor: pointer; }
   .chip:hover { border-color: var(--frost); }
+  .oslist { list-style: none; margin: 6px 0 0; padding-left: 0; display: flex; flex-direction: column; gap: 3px; }
+  .oslist li { padding-left: 0; color: var(--dim); }
+  .oslist li::before { content: none; }
+  .bubble { margin: 7px 0 0; font-size: 12.5px; color: var(--dim); }
+  .bubble > summary { color: var(--frost); cursor: pointer; list-style: none; }
+  .bubble > summary::-webkit-details-marker { display: none; }
+  .bubble > summary::before { content: "⌄ "; }
+  .bubble[open] > summary::before { content: "⌃ "; }
+  .bubble ul { margin: 6px 0 0; padding-left: 16px; list-style: disc; display: block; }
+  .bubble li { color: var(--dim); }
+  .whathappened { max-width: 72ch; margin-top: 14px; padding: 12px 16px; border-left: 3px solid var(--frost); background: rgba(95,215,238,0.05); color: var(--dim); font-size: 13px; }
+  .epigraph { max-width: 68ch; margin: 16px 0 8px; padding: 10px 0 10px 18px; border-left: 3px solid var(--violet); font-style: italic; color: var(--ink); }
+  .epigraph cite { display: block; margin-top: 8px; font-size: 12.5px; font-style: normal; color: var(--dim); }
+  .finalbloc { max-width: 72ch; margin-top: 30px; padding: 20px 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .finalbloc p { color: var(--dim); font-size: 13px; margin-bottom: 10px; }
+  .finalbloc .dev { margin-bottom: 0; margin-top: 14px; color: var(--ink); }
+  .li { display: inline-flex; align-items: center; gap: 5px; color: var(--frost); text-decoration: none; }
+  .li:hover { text-decoration: underline; }
+  .li svg { border-radius: 3px; vertical-align: middle; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <nav>
-    <a class="brand" href="/landing.html" title="RHAwrapper — home">
-      <img src="/logo.svg" alt="RHAwrapper" width="34" height="34">
-      <span class="logo">RHA<span>wrapper</span></span>
+    <a class="brand" href="/landing.html" title="RHA Wrapper — home">
+      <img src="/logo.svg" alt="RHA Wrapper" width="34" height="34">
+      <span class="logo">RHA<span>Wrapper</span></span>
     </a>
     <span class="links">
       <a href="#doctrine">Doctrine</a>
@@ -87,7 +106,7 @@
   <header class="hero">
     <h1>Stop regenerating.<br>Start <em>converging</em>.</h1>
     <p>
-      RHAwrapper compiles a prompt into a frozen test contract before any implementation exists,
+      RHA Wrapper compiles a prompt into a frozen test contract before any implementation exists,
       builds each feature against it, and repairs failures inside bounded node boundaries.
       Iterate while progress is being made; escalate — never regenerate — when it stalls.
       Works with Claude, or the model already loaded in your LM&nbsp;Studio / Ollama.
@@ -136,31 +155,85 @@
     <li>Open <button class="chip" data-copy="chrome://extensions">chrome://extensions ⧉</button> (click to copy, paste into Chrome's address bar — Chrome blocks direct links to its own pages).</li>
     <li>Enable <b>Developer mode</b> (top-right switch at <button class="chip" data-copy="chrome://extensions">chrome://extensions ⧉</button>), click <b>Load unpacked</b>, pick the extracted folder.</li>
     <li>Create your vault (AES-256-GCM, PBKDF2 — the key never leaves the extension's memory).</li>
-    <li>Add a provider: an Anthropic API key, or your local server (e.g. <code>http://localhost:1234/v1</code>) — RHAwrapper auto-detects the loaded model. <b>Set Active</b> — the server hot-reloads, no restart.</li>
+    <li>Add a provider: an Anthropic API key, or your local server (e.g. <code>http://localhost:1234/v1</code>) — RHA Wrapper auto-detects the loaded model. <b>Set Active</b> — the server hot-reloads, no restart.</li>
     <li><a href="/">Launch the app</a> and paste an <b>already-defined feature spec</b> — author the features with your LLM of choice (ChatGPT, Claude, …): one feature per line, observable behavior + edge cases. You don't describe an idea here; you paste a spec. Compile.</li>
   </ol>
 
-  <h2 class="sec" id="selfhost">Run it locally — the app serves itself</h2>
+  <h2 class="sec" id="selfhost">Run it locally — no jargon</h2>
   <p style="color:var(--dim); max-width:70ch; margin-bottom:12px;">
-    No cloud deploy, no hacking: this running instance packages <em>its own source</em> into a
-    bundle you can download and double-click. Recursion is the jam — the button below is served by
-    the very app it contains.
+    Everything runs on your own computer. Nothing is uploaded, nothing phones home, and the files
+    stay on your drive for as long as you want them. Here is the whole thing, step by step.
   </p>
   <div class="cta" style="margin-bottom:8px;">
-    <a class="btn" href="/api/app.zip" download>Download RHAwrapper — self-hosting bundle (.zip)</a>
+    <a class="btn" href="/api/app.zip" download>Download RHA Wrapper — the app bundle (.zip)</a>
   </div>
   <ol class="steps">
-    <li>Install <a href="https://nodejs.org" target="_blank" rel="noreferrer">Node.js 20+</a> (the one prerequisite).</li>
-    <li>Extract the zip, then double-click <code>run.command</code> (macOS) or <code>run.bat</code> (Windows), or run <code>./run.sh</code> (Linux).</li>
-    <li>It installs its own dependencies on first launch, starts the server, and opens <code>http://localhost:4100</code> — your own instance, serving its own landing page, with its own download button.</li>
+    <li><b>Unzip it.</b> You get a <b>folder</b>. Put it wherever you like — Desktop is fine. It just sits there; that folder <em>is</em> the app.</li>
+    <li><b>Install Node.js</b> once, from <a href="https://nodejs.org" target="_blank" rel="noreferrer">nodejs.org</a> (free, official — click the big green button, run it, click Next). It's the engine that runs the app.
+      <details class="bubble"><summary>what is Node.js?</summary>The standard, open-source runtime for JavaScript apps — the same thing that runs a huge share of the web. Installing it does not change your system; it just lets your computer run programs like this one.</details>
+    </li>
+    <li><b>Open the app — double-click the one file named for your system:</b>
+      <ul class="oslist">
+        <li><b>Mac:</b> double-click <code>run.command</code></li>
+        <li><b>Windows:</b> double-click <code>run.bat</code></li>
+        <li><b>Linux:</b> run <code>./run.sh</code></li>
+      </ul>
+      You do <em>not</em> hunt for a <code>.js</code> file — it's the one named <code>run</code>. The first launch spends a minute getting the pieces it needs; after that it's instant.
+      <details class="bubble"><summary>“getting the pieces it needs” — what pieces? (nothing scary)</summary>
+        A handful of well-known open-source building blocks, downloaded once into the folder:
+        <ul>
+          <li><b>Express</b> — the tiny local web server that serves the app to your browser.</li>
+          <li><b>React</b> — the interface you click around in.</li>
+          <li><b>Vite</b> — builds that interface.</li>
+          <li><b>TypeScript / tsx</b> — runs the code.</li>
+          <li><b>Vitest</b> — runs the frozen tests that verify generated code (the whole point of RHA).</li>
+          <li><b>Anthropic SDK</b> — only used if you pick Claude as your model.</li>
+        </ul>
+        That's the entire list. None of it talks to us; all of it lives in your folder.
+      </details>
+    </li>
+    <li><b>Your browser opens to the app</b> at <code>http://localhost:4100</code>. <b>Bookmark that page</b> — it's your permanent door in. Any time you want RHA later, double-click the same <code>run</code> file again and your bookmark loads it.</li>
+    <li><b>Rather not double-click anything?</b> Open your computer's <b>Terminal</b> (Mac/Linux) or <b>Command Prompt</b> (Windows), drag the unzipped folder onto the window and press Enter, type <code>npm run dev</code> and press Enter — then open <code>http://localhost:4100</code> in any browser yourself. Exact same result, fully by hand.</li>
   </ol>
+  <p class="whathappened"><b>What did it just do?</b> The launcher started RHA as a small web server on <em>your</em> machine and pointed your browser at it — that's all. No account, no upload, no background installer. Close the window to stop it; double-click <code>run</code> to start it again. The folder can live on your hard drive forever.</p>
+
+  <h2 class="sec" id="ethos">Why Creative Commons — knowledge is freedom</h2>
+  <p style="color:var(--dim); max-width:72ch;">
+    RHA Wrapper is <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>:
+    anyone may clone it, host it, sell it, or fork it — the only condition is keeping the attribution.
+    That reads as altruism, and it is. But the harder reason: a verification layer for AI codegen is
+    <em>infrastructure</em>, and infrastructure one company can gate is a leash. Knowledge is power is
+    freedom is democracy — a tool built to check the machines should belong to everyone who has to
+    trust them.
+  </p>
+  <blockquote class="epigraph">
+    “Beware he who would deny you access to information, for in his heart he dreams himself your master.”
+    <cite>— Commissioner Pravin Lal, <i>U.N. Declaration of Rights</i></cite>
+  </blockquote>
+
+  <div class="finalbloc">
+    <p>RHA Wrapper software can be cloned, hosted, copied, modified, and distributed freely by anyone.
+      The original instance is located at <a href="https://rha.software">https://rha.software</a>.</p>
+    <p>We do not guarantee the safety or authenticity of a copy hosted at any other address. If you see
+      it in the wild, it is probably a scam and you should not proceed.</p>
+    <p>RHA Wrapper captures <b>no personally identifiable information</b>. If you are ever prompted to
+      register by email, or to disclose API secrets inside a web page, <b>it is a scam</b>.</p>
+    <p class="dev">Developed by Andy Funke
+      <a class="li" href="https://www.linkedin.com/in/andyfunke" target="_blank" rel="noreferrer" title="Developer's LinkedIn">
+        <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect width="24" height="24" rx="4" fill="#0a66c2"/><path fill="#fff" d="M6.94 8.5H4.5V19h2.44V8.5zM5.72 7.4a1.42 1.42 0 100-2.84 1.42 1.42 0 000 2.84zM19.5 19h-2.44v-5.1c0-1.22-.02-2.78-1.7-2.78-1.7 0-1.96 1.33-1.96 2.7V19H10.9V8.5h2.34v1.43h.03c.33-.62 1.13-1.28 2.32-1.28 2.48 0 2.94 1.63 2.94 3.76V19z"/></svg>
+        LinkedIn</a>
+    </p>
+  </div>
 
   <footer>
-    <span>RHAwrapper — a design pattern, not a package.</span>
+    <span>RHA Wrapper — a design pattern, not a package.</span>
     <a href="/">Launch App</a>
     <a href="/api/extension.zip" download>Extension</a>
     <a href="/privacy.html">Privacy</a>
     <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+    <a class="li" href="https://www.linkedin.com/in/andyfunke" target="_blank" rel="noreferrer" title="Developer's LinkedIn">
+      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect width="24" height="24" rx="4" fill="#0a66c2"/><path fill="#fff" d="M6.94 8.5H4.5V19h2.44V8.5zM5.72 7.4a1.42 1.42 0 100-2.84 1.42 1.42 0 000 2.84zM19.5 19h-2.44v-5.1c0-1.22-.02-2.78-1.7-2.78-1.7 0-1.96 1.33-1.96 2.7V19H10.9V8.5h2.34v1.43h.03c.33-.62 1.13-1.28 2.32-1.28 2.48 0 2.94 1.63 2.94 3.76V19z"/></svg>
+      Developer's LinkedIn</a>
     <span>© 2026 Andy Funke — free to use, even commercially, with attribution.</span>
   </footer>
 </div>

@@ -278,6 +278,18 @@ app.get('/api/jobs/:id/ledger', (req, res) => {
   res.type('text/csv').send(csv);
 });
 
+// Dense machine-readable LLM I/O trace (JSONL): exact prompts + raw responses
+// for every call in the run. Separate from the human audit log.
+app.get('/api/jobs/:id/debug.jsonl', (req, res) => {
+  const state = manager.get(req.params.id);
+  const file = state && path.join(state.workspaceDir, '.rha-debug.jsonl');
+  if (!file || !fs.existsSync(file)) {
+    res.status(404).json({ error: 'no debug trace for this job yet' });
+    return;
+  }
+  res.type('application/x-ndjson').download(file, `rha-debug-${state!.id}.jsonl`);
+});
+
 // Export the artifact: the full workspace including tests, .supergit and the
 // git history (the supergit substrate travels with the code). node_modules
 // (vitest cache) is excluded.
