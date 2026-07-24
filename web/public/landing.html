@@ -64,20 +64,22 @@
   .steps code { color: var(--ink); font-size: 12px; }
 
   footer { border-top: 1px solid var(--line); margin-top: 56px; padding: 22px 0 40px; color: var(--dim); font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; }
+  .chip { background: var(--panel); color: var(--frost); border: 1px solid var(--line); border-radius: 5px; padding: 1px 8px; font: inherit; font-size: 12.5px; cursor: pointer; }
+  .chip:hover { border-color: var(--frost); }
 </style>
 </head>
 <body>
 <div class="wrap">
   <nav>
-    <a class="brand" href="/" title="RHA — home">
+    <a class="brand" href="/landing.html" title="RHA — home">
       <img src="/logo.svg" alt="RHA" width="34" height="34">
       <span class="logo">RHA<span>Wrapper</span></span>
     </a>
     <span class="links">
       <a href="#doctrine">Doctrine</a>
       <a href="#extension">Extension</a>
+      <a href="#selfhost">Run it locally</a>
       <a href="/privacy.html">Privacy</a>
-      <a href="/api/extension.zip" download>Download extension</a>
     </span>
     <a class="btn" href="/">Launch App</a>
   </nav>
@@ -128,14 +130,29 @@
     </div>
   </div>
 
-  <h2 class="sec" id="extension">Bring your own model — keys stay on your machine</h2>
+  <h2 class="sec" id="extension">Setup — the extension comes first, keys stay on your machine</h2>
   <ol class="steps">
-    <li><a href="/">Launch the app</a> and describe your artifact. V1 builds logic, not design.</li>
     <li><a href="/api/extension.zip" download>Download the Provider Vault extension</a> and extract it somewhere permanent.</li>
-    <li>Paste <code>chrome://extensions</code> into Chrome, enable <b>Developer mode</b>, click <b>Load unpacked</b>, pick the folder.</li>
+    <li>Open <button class="chip" data-copy="chrome://extensions">chrome://extensions ⧉</button> (click to copy, paste into Chrome's address bar — Chrome blocks direct links to its own pages).</li>
+    <li>Enable <b>Developer mode</b> (top-right switch at <button class="chip" data-copy="chrome://extensions">chrome://extensions ⧉</button>), click <b>Load unpacked</b>, pick the extracted folder.</li>
     <li>Create your vault (AES-256-GCM, PBKDF2 — the key never leaves the extension's memory).</li>
-    <li>Add a provider: an Anthropic API key, or your local server (e.g. <code>http://localhost:1234/v1</code>) — RHA auto-detects the loaded model.</li>
-    <li><b>Set Active</b> — the server hot-reloads onto that provider, no restart. Compile.</li>
+    <li>Add a provider: an Anthropic API key, or your local server (e.g. <code>http://localhost:1234/v1</code>) — RHA auto-detects the loaded model. <b>Set Active</b> — the server hot-reloads, no restart.</li>
+    <li><a href="/">Launch the app</a> and paste an <b>already-defined feature spec</b> — author the features with your LLM of choice (ChatGPT, Claude, …): one feature per line, observable behavior + edge cases. You don't describe an idea here; you paste a spec. Compile.</li>
+  </ol>
+
+  <h2 class="sec" id="selfhost">Run it locally — the app serves itself</h2>
+  <p style="color:var(--dim); max-width:70ch; margin-bottom:12px;">
+    No cloud deploy, no hacking: this running instance packages <em>its own source</em> into a
+    bundle you can download and double-click. Recursion is the jam — the button below is served by
+    the very app it contains.
+  </p>
+  <div class="cta" style="margin-bottom:8px;">
+    <a class="btn" href="/api/app.zip" download>Download RHA — self-hosting bundle (.zip)</a>
+  </div>
+  <ol class="steps">
+    <li>Install <a href="https://nodejs.org" target="_blank" rel="noreferrer">Node.js 20+</a> (the one prerequisite).</li>
+    <li>Extract the zip, then double-click <code>run.command</code> (macOS) or <code>run.bat</code> (Windows), or run <code>./run.sh</code> (Linux).</li>
+    <li>It installs its own dependencies on first launch, starts the server, and opens <code>http://localhost:4100</code> — your own instance, serving its own landing page, with its own download button.</li>
   </ol>
 
   <footer>
@@ -147,5 +164,18 @@
     <span>© 2026 Andy Funke — free to use, even commercially, with attribution.</span>
   </footer>
 </div>
+<script>
+  // Click-to-copy chips: Chrome forbids links to chrome:// pages, so every
+  // mention is a copy button instead.
+  document.querySelectorAll('.chip[data-copy]').forEach(function (btn) {
+    var original = btn.textContent;
+    btn.addEventListener('click', function () {
+      navigator.clipboard.writeText(btn.getAttribute('data-copy')).then(function () {
+        btn.textContent = '✓ copied';
+        setTimeout(function () { btn.textContent = original; }, 1500);
+      });
+    });
+  });
+</script>
 </body>
 </html>

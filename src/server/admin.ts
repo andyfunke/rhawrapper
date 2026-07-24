@@ -160,7 +160,7 @@ const ADMIN_HTML = `<!doctype html>
   a { color:var(--accent); }
 </style></head><body>
 <div class="wrap">
-  <a class="brand" href="/" title="RHA — home"><img src="/logo.svg" alt="RHA" width="34" height="34"><h1>RHA<span>·</span>admin</h1></a>
+  <a class="brand" href="/landing.html" title="RHA — home"><img src="/logo.svg" alt="RHA" width="34" height="34"><h1>RHA<span>·</span>admin</h1></a>
   <div class="sub">telemetry &amp; distribution — <a href="/privacy.html" target="_blank">privacy policy</a></div>
 
   <div id="login" class="card">

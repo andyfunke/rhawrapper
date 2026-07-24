@@ -360,7 +360,7 @@ export function App() {
   return (
     <div className="shell">
       <aside className="side">
-        <a className="brand" href="/" title="RHA — home">
+        <a className="brand" href="/landing.html" title="RHA — about">
           <img className="brandmark" src="/logo.svg" alt="RHA" width="42" height="42" />
           <h1>RHA<span>Wrapper</span></h1>
         </a>
@@ -376,7 +376,7 @@ export function App() {
         {meta?.local && <div className="localbadge">local · {meta.model}</div>}
         <textarea
           value={prompt}
-          placeholder="Describe the artifact. V1 builds logic, not design — e.g. 'A URL shortener library with TTL and hit stats.'"
+          placeholder="Paste your feature spec (author it in your LLM of choice — ChatGPT, Claude, …). One feature per line: observable behavior + edge cases. V1 builds logic, not design."
           onChange={e => setPrompt(e.target.value)}
         />
         <label className="autochk" title="No hard stops: input gate, IR approval and build approval become recorded ledger decisions; escalations ride to the final report for post-hoc authentication.">
@@ -516,20 +516,28 @@ function JobList({ jobs, activeId, onSelect, onChanged }: {
   );
 }
 
-function ExtensionGuide() {
+function CopyChip({ text, label }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
-  const copyAddr = () => {
-    void navigator.clipboard.writeText('chrome://extensions').then(() => {
+  const copy = () => {
+    void navigator.clipboard.writeText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     });
   };
   return (
+    <button className="copychip" onClick={copy} title={`Click to copy ${text} — paste it into Chrome's address bar (Chrome blocks direct links to its own pages)`}>
+      {label ?? text} {copied ? '✓ copied' : '⧉'}
+    </button>
+  );
+}
+
+function ExtensionGuide() {
+  return (
     <details className="extguide">
-      <summary>🔐 Provider Vault — Chrome extension</summary>
+      <summary>🔐 Setup — install the extension FIRST</summary>
       <p className="extnote">
-        Store API keys in an encrypted vault and switch this server between Claude, a local LM, or
-        mock — without restarts.
+        The Provider Vault extension holds your keys (encrypted) and points this app at your model.
+        Install it before compiling anything.
       </p>
       <ol className="extsteps">
         <li>
@@ -537,13 +545,13 @@ function ExtensionGuide() {
           somewhere permanent (Chrome loads it from that folder).
         </li>
         <li>
-          Open{' '}
-          <button className="copychip" onClick={copyAddr} title="Chrome blocks links to chrome:// pages — copy and paste it into the address bar">
-            chrome://extensions {copied ? '✓ copied' : '⧉'}
-          </button>{' '}
-          in a new tab (paste it — Chrome blocks direct links to its own pages).
+          Open <CopyChip text="chrome://extensions" /> in a new tab (click to copy, then paste —
+          Chrome blocks direct links to its own pages).
         </li>
-        <li>Toggle <b>Developer mode</b> (top-right switch).</li>
+        <li>
+          Enable <b>Developer mode</b> — the top-right switch at{' '}
+          <CopyChip text="chrome://extensions" />.
+        </li>
         <li>Click <b>Load unpacked</b> and select the extracted folder.</li>
         <li>Pin the RHA icon, open it, and create your vault (password ≥ 8 chars).</li>
         <li>
@@ -551,7 +559,12 @@ function ExtensionGuide() {
           (e.g. <code>http://localhost:1234/v1</code>) for a local model. Keys are AES-256-GCM
           encrypted on your machine and never leave it except to the provider you configured.
         </li>
-        <li>Hit <b>Set Active</b> — this server hot-reloads onto that provider. Prosper.</li>
+        <li>Hit <b>Set Active</b> — this server hot-reloads onto that provider.</li>
+        <li>
+          Now compile: paste an <b>already-defined feature spec</b> into the box above — author it
+          with your LLM of choice (ChatGPT, Claude, …), one feature per line with observable
+          behavior and edge cases. You don&apos;t describe an idea here; you paste a spec.
+        </li>
       </ol>
     </details>
   );

@@ -151,6 +151,29 @@ app.get('/api/extension.zip', (_req, res) => {
   });
 });
 
+// The app serves ITSELF: a self-hosting bundle of this instance's own source
+// plus one-click launchers (run.command / run.sh / run.bat) and the prebuilt
+// web UI. Download → extract → double-click → your own instance, with its own
+// copy of this endpoint. Node 20+ is the single prerequisite.
+app.get('/api/app.zip', (_req, res) => {
+  telemetry.recordDownload();
+  const out = path.join(os.tmpdir(), `rha-app-${Date.now()}.zip`);
+  try {
+    execFileSync('zip', [
+      '-qr', out, '.',
+      '-x', 'node_modules/*', '-x', '*/node_modules/*',
+      '-x', '.git/*', '-x', 'workspaces/*', '-x', 'data/*',
+      '-x', '.env', '-x', '*.log', '-x', '.DS_Store', '-x', '*/.DS_Store',
+    ], { cwd: ROOT, timeout: 120_000 });
+  } catch (e) {
+    res.status(500).json({ error: `zip failed: ${e instanceof Error ? e.message : String(e)}` });
+    return;
+  }
+  res.download(out, 'rha-wrapper-selfhost.zip', () => {
+    try { fs.unlinkSync(out); } catch { /* ignore */ }
+  });
+});
+
 app.post('/api/jobs', (req, res) => {
   const prompt = String(req.body?.prompt ?? '').trim();
   if (!prompt) {
