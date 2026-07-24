@@ -4,8 +4,8 @@
  * fixtures at generation time; the runtime uses this table with ZERO LLM calls
  * for classification, routing, or mechanical repair.
  *
- * Verified: 2026-07-23T21:32:06.216Z
- * Coverage: 45 codes (6 mechanical, 39 semantic).
+ * Verified: 2026-07-24T00:43:24.140Z
+ * Coverage: 47 codes (6 mechanical, 41 semantic).
  */
 export interface OracleEntry { name: string; category: 'mechanical' | 'semantic'; route: 'reporter' | 'definer'; hint: string; }
 
@@ -51,6 +51,12 @@ export const ORACLE_BY_CODE: Record<number, OracleEntry> = {
     "category": "semantic",
     "route": "reporter",
     "hint": "syntax error — fix the punctuation/structure so the file parses"
+  },
+  "1161": {
+    "name": "unterminated-regex",
+    "category": "semantic",
+    "route": "reporter",
+    "hint": "unterminated regular expression literal — REWRITE using plain string scanning (indexOf/slice/split) instead of a regex literal; malformed regexes are a known failure class for generated code"
   },
   "1183": {
     "name": "syntax",
@@ -188,7 +194,13 @@ export const ORACLE_BY_CODE: Record<number, OracleEntry> = {
     "name": "wrong-arg-count",
     "category": "semantic",
     "route": "reporter",
-    "hint": "wrong number of arguments — match the declared arity exactly"
+    "hint": "argument-count mismatch — pre-freeze this routes to the CONTRACT (widen the declared parameter list to what callers pass); post-freeze conform the call to the declared arity"
+  },
+  "2555": {
+    "name": "wrong-arg-count",
+    "category": "semantic",
+    "route": "reporter",
+    "hint": "argument-count mismatch — pre-freeze this routes to the CONTRACT (widen the declared parameter list to what callers pass); post-freeze conform the call to the declared arity"
   },
   "2571": {
     "name": "value-is-unknown",
@@ -283,8 +295,8 @@ export const ORACLE_BY_CODE: Record<number, OracleEntry> = {
 };
 
 export const ORACLE_COVERAGE = {
-  codes: [1002,1003,1005,1109,1128,1131,1155,1183,2300,2304,2305,2307,2322,2339,2345,2348,2349,2351,2416,2420,2448,2451,2454,2459,2531,2532,2533,2551,2552,2554,2571,2614,2724,2739,2740,2741,2749,2769,2820,6133,6196,7006,18046,18047,18048],
+  codes: [1002,1003,1005,1109,1128,1131,1155,1161,1183,2300,2304,2305,2307,2322,2339,2345,2348,2349,2351,2416,2420,2448,2451,2454,2459,2531,2532,2533,2551,2552,2554,2555,2571,2614,2724,2739,2740,2741,2749,2769,2820,6133,6196,7006,18046,18047,18048],
   mechanical: [2459,2551,2552,2820,6133,6196],
-  semantic: [2305,2614,2724,2307,2304,2339,2345,2322,2554,7006,1005,1109,1128,1002,1003,1131,1155,1183,2739,2740,2741,2769,2531,2532,2533,18047,18048,18046,2571,2454,2448,2451,2300,2749,2416,2420,2348,2349,2351],
-  verifiedAt: "2026-07-23T21:32:06.217Z",
+  semantic: [2305,2614,2724,2307,2304,2339,2345,2322,2554,2555,7006,1005,1109,1128,1002,1003,1131,1155,1183,2739,2740,2741,2769,2531,2532,2533,18047,18048,18046,2571,2454,2448,2451,2300,2749,2416,2420,2348,2349,2351,1161],
+  verifiedAt: "2026-07-24T00:43:24.140Z",
 } as const;

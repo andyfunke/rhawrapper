@@ -70,8 +70,8 @@ const SPEC: Spec[] = [
   { name: 'type-not-assignable', codes: [2322], category: 'semantic', route: 'reporter',
     hint: 'the value type does not match the declared type — conform to the stub, never weaken it',
     fixtures: [{ message: `Type 'string' is not assignable to type 'number'.` }] },
-  { name: 'wrong-arg-count', codes: [2554], category: 'semantic', route: 'reporter',
-    hint: 'wrong number of arguments — match the declared arity exactly',
+  { name: 'wrong-arg-count', codes: [2554, 2555], category: 'semantic', route: 'reporter',
+    hint: 'argument-count mismatch — pre-freeze this routes to the CONTRACT (widen the declared parameter list to what callers pass); post-freeze conform the call to the declared arity',
     fixtures: [{ message: `Expected 2 arguments, but got 1.` }] },
   { name: 'implicit-any-param', codes: [7006], category: 'semantic', route: 'reporter',
     hint: 'the parameter needs an explicit type annotation from the declared signature',
@@ -120,6 +120,9 @@ const SPEC: Spec[] = [
   { name: 'not-callable-or-constructable', codes: [2348, 2349, 2351], category: 'semantic', route: 'reporter',
     hint: 'this value is not callable/constructable as used — call it the way the stub declares',
     fixtures: [{ message: `This expression is not callable.` }] },
+  { name: 'unterminated-regex', codes: [1161], category: 'semantic', route: 'reporter',
+    hint: 'unterminated regular expression literal — REWRITE using plain string scanning (indexOf/slice/split) instead of a regex literal; malformed regexes are a known failure class for generated code',
+    fixtures: [{ message: `Unterminated regular expression literal.` }] },
 ];
 
 // ---- VERIFY -----------------------------------------------------------------

@@ -595,6 +595,27 @@ export async function runEncodingAndIR(
         const brokenIdx = [...caseErrors.keys()];
         if (!brokenIdx.length && !importErrors.length) continue;
 
+        // Arity mismatches (TS2554/2555) route to the CONTRACT, not the test:
+        // the stub declared fewer parameters than the behavior needs, and a
+        // test cannot conform to a 0-arg revert() without gutting its
+        // assertion. Pre-freeze widening is safe — no implementation exists,
+        // the tests are the only callers. Widen the feature's own stubs with
+        // the suite as calling-context, then re-measure next pass.
+        const arity = diags.filter(d => d.code === 2554 || d.code === 2555);
+        if (arity.length) {
+          for (const stub of entry.f.stubs) {
+            stub.content = await llm.fixStub(
+              stub.path,
+              stub.content,
+              `Dependent TESTS call this contract with arguments the stub does not declare — WIDEN the parameter lists (pre-freeze):\n`
+              + arity.map(fmtDiag).join('\n')
+              + `\n\nThe calling suite (${entry.f.testFile}) — infer parameter names/types from these calls:\n${entry.content}`,
+            );
+            writeFiles(job.workspaceDir, [stub]);
+          }
+          continue; // stub widened — converge re-measures before touching cases
+        }
+
         const brokenCases = brokenIdx.map(i => ({
           name: entry.parts!.cases[i].name,
           kind: entry.parts!.cases[i].kind,

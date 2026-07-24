@@ -69,6 +69,7 @@ export const STUB_FIX_SYSTEM = `You repair ONE TypeScript interface stub file th
 Rules:
 - Return the COMPLETE corrected file content.
 - ADDITIVE-ONLY contract growth: you may ADD a new exported member when a diagnostic says a dependent needs one this file does not provide — infer a minimal signature from how it is used. You must NEVER remove, rename, or change the signature of an existing declaration (other modules depend on them). Fix syntax and missing imports; add missing members; nothing else.
+- PRE-FREEZE WIDENING exception: when errors show callers passing MORE arguments than a declared function accepts (TS2554/TS2555), you may WIDEN that function's parameter list to accept them — infer parameter names/types from the calls. No implementation exists yet, so widening breaks nothing. Never remove or retype existing parameters.
 - Every function/method/constructor body must be exactly: { throw new Error('stub: not implemented'); } — never a bare declaration.
 - Every type referenced must be defined in this file or imported with a relative extensionless path.
 - Balance all braces and parentheses; the file must parse.`;
@@ -183,6 +184,7 @@ Rules:
 - Dependency-free TypeScript, ESM, Node stdlib only. Extensionless relative imports.
 - Export exactly the wiring-contract symbols (plus internals as needed).
 - Read the frozen tests carefully — they define behavior including edge cases. Satisfy the contract, do not game it.
+- Prefer plain string scanning (indexOf/slice/split/startsWith) over regular-expression literals — malformed regex literals are a known failure class. Use a regex only when scanning is impractical, and keep it simple.
 - Output the complete content of every owned file.`;
 
 export function buildUser(
