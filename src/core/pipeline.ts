@@ -117,6 +117,20 @@ function normalizePath(p: string): string {
 }
 
 /**
+ * Collapse duplicate stub paths into one entry (concatenated content).
+ * Invariant: ONE stub entry per path — see T2 / validateSpec duplicate check.
+ */
+export function mergeStubsByPath(stubs: GeneratedFile[]): GeneratedFile[] {
+  const byPath = new Map<string, GeneratedFile>();
+  for (const s of stubs) {
+    const p = normalizePath(s.path);
+    const prev = byPath.get(p);
+    byPath.set(p, prev ? { path: s.path, content: `${prev.content.trimEnd()}\n\n${s.content}` } : s);
+  }
+  return [...byPath.values()];
+}
+
+/**
  * Deterministic write-boundary enforcement: a generation/repair step for a
  * feature may only produce files that feature owns, and never anything under
  * tests/ (the IR is frozen). Returns the list of violations.
@@ -180,6 +194,14 @@ export function validateSpec(spec: FeatureSpec): string[] {
       if (!f.files.map(normalizePath).includes(normalizePath(s.path))) {
         problems.push(`${f.id}: stub ${s.path} is not an owned file`);
       }
+    }
+    const seenStubPaths = new Set<string>();
+    for (const s of f.stubs) {
+      const p = normalizePath(s.path);
+      if (seenStubPaths.has(p)) {
+        problems.push(`${f.id}: duplicate stub for ${p} — ONE file must have ONE stub entry; merge all of the file's types/classes into a single stub content, each type imported or defined in-file`);
+      }
+      seenStubPaths.add(p);
     }
   }
   // ownership must be disjoint
@@ -431,6 +453,14 @@ export async function runEncodingAndIR(
   // pass makes progress, escalate on stall. The spec is never re-encoded —
   // whole-artifact regeneration is the failure mode this architecture exists
   // to prevent, at every gate, not just after build.
+  // Invariant: ONE stub entry per path. The spec gate flags duplicates (T2.1),
+  // but repair is stochastic — merge deterministically so a duplicate draw can
+  // never put two writers on one file. Merged content may re-trip the stub gate
+  // (duplicate imports); that gate then has a SINGLE stub object per path to
+  // repair, which is the case it handles correctly.
+  for (const f of spec.features) {
+    f.stubs = mergeStubsByPath(f.stubs);
+  }
   for (const f of spec.features) writeFiles(job.workspaceDir, f.stubs);
   const findStub = (p: string) => spec.features.flatMap(f => f.stubs).find(s => normalizePath(s.path) === normalizePath(p));
   // The diagnostic oracle drives repair (see core/diagnostics.ts): each error
@@ -489,6 +519,10 @@ export async function runEncodingAndIR(
   });
   substrate.commit(stubNode, 'spec: interface stubs (header files)');
   emit('stubs-ready', { files: spec.features.flatMap(f => f.stubs.map(s => s.path)) });
+  fs.writeFileSync(
+    path.join(job.workspaceDir, '.supergit', 'spec.json'),
+    JSON.stringify(spec, null, 2),
+  );
 
   // ---- Phase B: IR generation --------------------------------------------
   job.phase = 'generating-ir';
@@ -801,6 +835,10 @@ export async function runEncodingAndIR(
   });
   substrate.commit(gateNode, 'ir: cross-suite consistency gate passed');
   emit('consistency-gate', { pass: true });
+  fs.writeFileSync(
+    path.join(job.workspaceDir, '.supergit', 'spec.json'),
+    JSON.stringify(spec, null, 2),
+  );
 
   for (const { f, content } of generated) {
     const fCases = extractCases(f.id, content);

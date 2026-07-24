@@ -6,6 +6,7 @@ import {
   dependentsOf,
   extractCases,
   mapLimit,
+  mergeStubsByPath,
   topoOrder,
   validateSpec,
   validateTestFile,
@@ -105,6 +106,35 @@ describe('spec validation', () => {
     const problems = validateSpec(spec);
     expect(problems.some(p => p.includes('owned by both'))).toBe(true);
     expect(problems.some(p => p.includes('unknown ZZ'))).toBe(true);
+  });
+
+  it('flags duplicate stub paths on one feature (T2)', () => {
+    const f = feature({
+      id: 'F2',
+      files: ['src/revision_manager.ts'],
+      stubs: [
+        { path: 'src/revision_manager.ts', content: 'export interface Revision {}' },
+        { path: 'src/revision_manager.ts', content: 'export class RevisionManager {}' },
+      ],
+    });
+    const problems = validateSpec({ title: 't', prompt: 'p', features: [f] });
+    expect(problems.some(p => p.includes('duplicate stub for src/revision_manager.ts'))).toBe(true);
+  });
+
+  it('mergeStubsByPath collapses duplicates and keeps both declarations (T2)', () => {
+    const f = feature({
+      id: 'F2',
+      files: ['src/revision_manager.ts'],
+      stubs: [
+        { path: 'src/revision_manager.ts', content: 'export interface Revision {}\n' },
+        { path: 'src/revision_manager.ts', content: 'export class RevisionManager {}' },
+      ],
+    });
+    f.stubs = mergeStubsByPath(f.stubs);
+    expect(f.stubs).toHaveLength(1);
+    expect(f.stubs[0].content).toContain('export interface Revision {}');
+    expect(f.stubs[0].content).toContain('export class RevisionManager {}');
+    expect(validateSpec({ title: 't', prompt: 'p', features: [f] }).some(p => p.includes('duplicate stub'))).toBe(false);
   });
 });
 
