@@ -67,7 +67,15 @@ export {
   nameTokenOverlap,
   freeformPatternKey,
   shouldProposeCladePromotion,
+  draftCladePromotion,
+  formatCladeCandidateMessage,
 } from './superbuffer';
 export type { SuperbufferAssembly, CladePromotionProposal } from './superbuffer';
-export { parserGuidedImplRepair, polishParseCrashContent } from './substrate';
+export { parserGuidedImplRepair, polishParseCrashContent, mergeLessons } from './substrate';
 export { attributeEvalCrash, probeModuleEval, probeWholeArtifactEval } from './testExec';
+export {
+  caseFamily,
+  extractDroppedCaseNames,
+  scanRecurringFailures,
+} from './clades';
+export type { RunFailureSnapshot } from './clades';

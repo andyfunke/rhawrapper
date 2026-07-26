@@ -4,6 +4,8 @@
  */
 import type { IRCaseGen, IRClade } from '../core/irScaffold';
 import type { TestgenTemplate } from './testgenOracle.generated';
+import { draftCladePromotion, nameTokenOverlap } from './superbuffer';
+import type { CladePromotionProposal } from './superbuffer';
 
 const FAMILY_BRANCH: Record<string, IRClade['branch']> = {
   roundtrip: 'algebraic',
@@ -106,4 +108,139 @@ export function cladeRatio(cases: IRCaseGen[]): { schemad: number; freeform: num
     else schemad++;
   }
   return { schemad, freeform };
+}
+
+// ---------------------------------------------------------------------------
+// SET 31d — cross-run recurrence scan. The corpus does not compound when the
+// SAME planned case dies run after run and nothing ever escalates it: SET 17
+// clade-promotion only ever watched a single run. This scans stored run
+// records for planned cases that failed/dropped ≥N runs in a row within the
+// same lineage (same projectId, or a near-identical prompt) and proposes the
+// same CladePromotionProposal shape SET 17 already persists — never
+// auto-admitted, just made visible. 0 tokens: pure string/array arithmetic
+// over records the host already has in storage.
+// ---------------------------------------------------------------------------
+
+/** Minimal shape the scan needs from a persisted tier1Run:* record. */
+export interface RunFailureSnapshot {
+  id: string;
+  ts: string;
+  prompt?: string | null;
+  projectId?: string | null;
+  /** Tier1Result.problems for that run (case-level dropped/unfilled lines live here). */
+  problems?: readonly string[] | null;
+}
+
+/** The single largest recurring coverage loss (SET 31d postmortem): model-schema
+ *  bodies (ArticleModel, UserModel, SessionModel, ...) all collapse into one
+ *  anchor family instead of competing as unrelated one-off freeform cases. */
+const MODEL_SCHEMA_FAMILY = 'model-schema:*Model';
+const MODEL_NAME_RE = /^[A-Z][A-Za-z0-9_]*Model$/;
+
+// Matches both drop-site wordings runner.ts emits:
+//   case "NAME" dropped — unparseable (coverage reduced)
+//   planned case "NAME" unfilled after retries — dropped (coverage reduced)
+const DROPPED_CASE_RE = /case "([^"]+)"\s+(?:dropped|unfilled)/;
+
+/** Extract planned-case names that died (dropped/unfilled) from a run's problems[]. */
+export function extractDroppedCaseNames(problems: readonly string[] | null | undefined): string[] {
+  if (!problems?.length) return [];
+  const out: string[] = [];
+  for (const p of problems) {
+    const m = DROPPED_CASE_RE.exec(p);
+    if (m) out.push(m[1]!);
+  }
+  return out;
+}
+
+/** Group a dropped/unfilled case name into a recurring family key. */
+export function caseFamily(name: string): string {
+  if (MODEL_NAME_RE.test(name)) return MODEL_SCHEMA_FAMILY;
+  const norm = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return norm || 'freeform';
+}
+
+function samePromptLineage(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return nameTokenOverlap(a, b) >= 0.5;
+}
+
+/** Cluster run snapshots into lineages: same projectId, else near-identical prompt. */
+function groupLineages(records: readonly RunFailureSnapshot[]): RunFailureSnapshot[][] {
+  const byProject = new Map<string, RunFailureSnapshot[]>();
+  const loose: RunFailureSnapshot[] = [];
+  for (const r of records) {
+    if (r.projectId) {
+      const arr = byProject.get(r.projectId) ?? [];
+      arr.push(r);
+      byProject.set(r.projectId, arr);
+    } else {
+      loose.push(r);
+    }
+  }
+  const clusters: RunFailureSnapshot[][] = [];
+  for (const r of loose) {
+    const home = clusters.find(c => samePromptLineage(c[0]!.prompt, r.prompt));
+    if (home) home.push(r);
+    else clusters.push([r]);
+  }
+  const groups = [...byProject.values(), ...clusters];
+  for (const g of groups) g.sort((a, b) => (a.ts || '').localeCompare(b.ts || ''));
+  return groups;
+}
+
+/**
+ * Scan stored run records for a case family that failed/dropped in the last
+ * ≥minConsecutive runs of the same lineage, in a row (the streak must reach
+ * the most recent run — a family that used to fail but has since healed does
+ * not re-propose). Returns CladePromotionProposal[], honesty-formatted via
+ * formatCladeCandidateMessage; callers persist via the existing SET 17
+ * clade-candidates storage (never auto-admitted).
+ */
+export function scanRecurringFailures(
+  records: readonly RunFailureSnapshot[],
+  opts: { minConsecutive?: number } = {},
+): CladePromotionProposal[] {
+  const minConsecutive = opts.minConsecutive ?? 3;
+  const proposals: CladePromotionProposal[] = [];
+  for (const group of groupLineages(records)) {
+    if (group.length < minConsecutive) continue;
+    const perRun = group.map(r => {
+      const names = extractDroppedCaseNames(r.problems);
+      const byFamily = new Map<string, string>();
+      for (const n of names) if (!byFamily.has(caseFamily(n))) byFamily.set(caseFamily(n), n);
+      return byFamily;
+    });
+    const allFamilies = new Set<string>();
+    for (const byFamily of perRun) for (const f of byFamily.keys()) allFamilies.add(f);
+    for (const family of allFamilies) {
+      let streak = 0;
+      let exampleName = family;
+      const runIds: string[] = [];
+      for (let i = perRun.length - 1; i >= 0; i--) {
+        const hit = perRun[i]!.get(family);
+        if (!hit) break;
+        if (streak === 0) exampleName = hit; // most-recent occurrence — current shape
+        streak++;
+        runIds.unshift(group[i]!.id);
+      }
+      if (streak < minConsecutive) continue;
+      const isModelSchema = family === MODEL_SCHEMA_FAMILY;
+      proposals.push(draftCladePromotion({
+        patternKey: `family:${family}`,
+        featureId: group[group.length - 1]!.id,
+        wins: streak,
+        source: 'cross-run-failure',
+        runIds,
+        stubSketch: isModelSchema
+          ? `export class ${exampleName} { constructor(_fields: Record<string, unknown>) { throw new Error('stub'); } }`
+          : undefined,
+        caseBody: isModelSchema
+          ? `expect(() => new ${exampleName}({} as never)).not.toThrow();`
+          : undefined,
+      }));
+    }
+  }
+  return proposals;
 }

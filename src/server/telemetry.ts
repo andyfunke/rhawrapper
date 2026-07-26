@@ -110,4 +110,16 @@ export class Telemetry {
     for (const day of Object.keys(this.daily).sort()) daily[day] = { ...this.daily[day] };
     return { totals: { ...this.totals }, daily, keys: KEYS };
   }
+
+  /**
+   * SET 30a — zero every counter (totals + daily trend) and flush to disk
+   * immediately. Owner-only, password-gated at the route layer
+   * (src/server/globalStatsAdmin.ts) — this method itself trusts its caller.
+   */
+  reset(): void {
+    this.totals = empty();
+    this.daily = {};
+    this.dirty = true;
+    this.flush();
+  }
 }

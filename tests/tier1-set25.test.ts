@@ -316,5 +316,14 @@ describe('SET 25d quarantine heals then un-parks', () => {
     // Problems must not all end as crash|unattributed after successful heal.
     const unattributed = res.problems.filter(p => /crash\|unattributed/.test(p));
     expect(unattributed.length).toBeLessThan(N);
+    // R3 — heal-then-unpark, actual behavior (not just event-text): the
+    // delimiter-oracle heal calls `unparkBySignature` (src/tier1/runner.ts),
+    // so BOTH features should fully re-converge with zero residual problems
+    // and zero remaining bugs, not merely "some progress".
+    expect(res.problems.length).toBe(0);
+    expect(res.metrics.bugsRemaining).toBe(0);
+    for (let i = 1; i <= N; i++) {
+      expect(res.metrics.passesPerFeature[`F${i}`] ?? -1).toBeGreaterThanOrEqual(0);
+    }
   });
 });

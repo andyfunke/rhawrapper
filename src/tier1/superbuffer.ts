@@ -47,11 +47,20 @@ export interface SuperbufferAssembly {
 export interface CladePromotionProposal {
   family: string;
   patternKey: string;
+  /** In-run: superbuffer wins for this pattern. Cross-run: consecutive failed runs. */
   wins: number;
   /** Auto-drafted fixture pair (body under test + case body). */
   draft: { stubSketch: string; caseBody: string };
   featureId: string;
   ts: string;
+  /**
+   * SET 31d — provenance of the signal: an in-run superbuffer win-streak
+   * (SET 17 original) vs a cross-run recurrence scan over stored run
+   * records (SET 31d). Optional/omitted for pre-31d callers.
+   */
+  source?: 'in-run-win' | 'cross-run-failure';
+  /** SET 31d — run ids contributing to a cross-run failure streak. */
+  runIds?: string[];
 }
 
 /** Deterministic name-token overlap (Jaccard on alphanumeric tokens). */
@@ -126,12 +135,30 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
     body: c.body.slice(0, 240),
   }));
 
+  // SET 28c — stub scaffolding always exists by this point (assembled at
+  // encode time, well before any IR fill draw); the earlier "(0 stubs, …)"
+  // symptom was a signature-EXTRACTION gap, not an ordering bug: only
+  // `export function` declarations were recognized, so schema/Model
+  // features (interface / class / type / const exports — no functions at
+  // all) always reported 0 even though ctx.stubs was fully populated.
   const stubSignatures: string[] = [];
   for (const stub of ctx.stubs) {
     for (const m of stub.content.matchAll(
       /export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*:\s*([^{;]+)/g,
     )) {
       stubSignatures.push(`${m[1]}(${m[2]}): ${m[3]!.trim()}`);
+    }
+    for (const m of stub.content.matchAll(/export\s+class\s+([A-Za-z_$][\w$]*)/g)) {
+      stubSignatures.push(`class ${m[1]}`);
+    }
+    for (const m of stub.content.matchAll(/export\s+interface\s+([A-Za-z_$][\w$]*)/g)) {
+      stubSignatures.push(`interface ${m[1]}`);
+    }
+    for (const m of stub.content.matchAll(/export\s+type\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]+);/g)) {
+      stubSignatures.push(`type ${m[1]} = ${m[2]!.trim()}`);
+    }
+    for (const m of stub.content.matchAll(/export\s+const\s+([A-Za-z_$][\w$]*)\s*:\s*([^=]+)=/g)) {
+      stubSignatures.push(`${m[1]}: ${m[2]!.trim()}`);
     }
   }
 
@@ -271,9 +298,11 @@ export function draftCladePromotion(opts: {
   wins: number;
   caseBody?: string;
   stubSketch?: string;
+  source?: CladePromotionProposal['source'];
+  runIds?: string[];
 }): CladePromotionProposal {
   const family = opts.patternKey.replace(/^(family|class|case):/, '').slice(0, 48) || 'freeform-promoted';
-  return {
+  const proposal: CladePromotionProposal = {
     family,
     patternKey: opts.patternKey,
     wins: opts.wins,
@@ -284,6 +313,16 @@ export function draftCladePromotion(opts: {
     featureId: opts.featureId,
     ts: new Date().toISOString(),
   };
+  if (opts.source) proposal.source = opts.source;
+  if (opts.runIds) proposal.runIds = opts.runIds;
+  return proposal;
+}
+
+/** SET 31d — the honesty line for a promotion candidate (in-run win-streak or cross-run loss-streak). */
+export function formatCladeCandidateMessage(proposal: CladePromotionProposal): string {
+  return proposal.source === 'in-run-win'
+    ? `clade-candidate: "${proposal.family}" (won ${proposal.wins} times this run)`
+    : `clade-candidate: "${proposal.family}" (failed ${proposal.wins} consecutive runs)`;
 }
 
 /** Pick an IRCaseGen-shaped sibling/frozen body as a freeform fill hint (0 tok). */

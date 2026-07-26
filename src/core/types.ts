@@ -269,6 +269,23 @@ export interface LlmCallRecord {
   retries?: number;
   /** SET 22a — desync reissues of the identical call. */
   reissues?: number;
+  /**
+   * SET 28a — every call states its own purpose; this is what makes the
+   * pipeline log line human-legible ("fill \"CategoryModel\"", a file path
+   * list for a build draw, a classKey for a repair draw, …).
+   */
+  purpose?: string;
+  /** K-of-N position within a permutation-select batch. */
+  candidate?: { n: number; k: number };
+  /** Attempt/pass counter for redraw ladders. */
+  attempt?: number;
+  attemptLabel?: 'attempt' | 'pass';
+  /**
+   * Fully formatted `llm call — …` line, built once at the source of truth
+   * (the client that knows the real token counts) so tokens land on THIS
+   * line and never drift onto an adjacent event by heuristic annotation.
+   */
+  logLine?: string;
 }
 
 export type UsageSink = (record: LlmCallRecord) => void;
@@ -410,6 +427,14 @@ export interface FeatureProbe {
 export interface DrawOpts {
   temperature?: number;
   avoid?: string;
+  /** SET 28a — overrides the call's default purpose label when the caller knows better (e.g. a repair draw's focus classKey). */
+  purpose?: string;
+  /** SET 28a — K-of-N position within a permutation-select batch. */
+  candidate?: { n: number; k: number };
+  /** SET 28a — attempt/pass counter for redraw ladders. */
+  attempt?: number;
+  /** Label for the attempt bracket segment (default 'attempt'). */
+  attemptLabel?: 'attempt' | 'pass';
 }
 
 export interface LlmClient {

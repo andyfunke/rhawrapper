@@ -196,30 +196,22 @@ function fmtTok(n) {
   return (Number(n) || 0).toLocaleString('en-US');
 }
 
-/** SET 14c — record usage + annotate pipeline log with per-call tokens. */
+/**
+ * SET 28a — every call carries its OWN fully-formatted log line (stage,
+ * purpose, candidate position, temp, attempt, tokens) built at the source of
+ * truth (the client, which knows the real token counts). Push it as its own
+ * event — never search for "the most recent event" to annotate. That
+ * heuristic was the token-drift bug: a call's tokens could land on an
+ * unrelated adjacent line (e.g. a 0-token superbuffer/substrate line).
+ */
 function onLlmUsage(usage, u) {
   usage.push(u);
-  const msg = `llm call (${fmtTok(u.inputTokens)}→ / ${fmtTok(u.outputTokens)}← tok)`;
-  // Prefer annotating the most recent matching event; else push a dedicated line.
-  let annotated = false;
-  for (let i = tier1.events.length - 1; i >= 0; i--) {
-    const e = tier1.events[i];
-    const featOk = (u.featureId == null && e.featureId == null)
-      || (u.featureId != null && e.featureId === u.featureId);
-    if (!featOk) continue;
-    if (/\d[\d,]*\s*→\s*\/\s*\d[\d,]*\s*←\s*tok/.test(e.message)) break;
-    e.message = `${e.message} (${fmtTok(u.inputTokens)}→ / ${fmtTok(u.outputTokens)}← tok)`;
-    annotated = true;
-    break;
-  }
-  if (!annotated) {
-    tier1.events.push({
-      ts: u.ts || new Date().toISOString(),
-      phase: phaseForOp(u.op),
-      featureId: u.featureId ?? null,
-      message: msg,
-    });
-  }
+  tier1.events.push({
+    ts: u.ts || new Date().toISOString(),
+    phase: phaseForOp(u.op),
+    featureId: u.featureId ?? null,
+    message: u.logLine || `llm call — ${u.op}: (${fmtTok(u.inputTokens)}→ / ${fmtTok(u.outputTokens)}← tok)`,
+  });
 }
 
 function pushProviderEvent(message) {
@@ -230,6 +222,26 @@ function pushProviderEvent(message) {
     featureId: last?.featureId ?? null,
     message,
   });
+}
+
+/**
+ * SET 29a — toolbar badge lifecycle. Best-effort: a badge failure (or the SW
+ * being asleep and slow to wake) must never affect the run.
+ */
+function setTier1Badge(running) {
+  void chrome.runtime.sendMessage({ action: 'tier1:badge', running }).catch(() => {});
+}
+
+/**
+ * SET 29c — the SW notification path used to fail with an empty catch. Its
+ * `tier1:notify` response now always reports what happened; surface that
+ * into the pipeline event log so a blocked/misconfigured OS notification
+ * shows up in the run instead of vanishing.
+ */
+function notifyViaServiceWorker(title, message) {
+  void chrome.runtime.sendMessage({ action: 'tier1:notify', title, message })
+    .then(r => { if (r?.log) pushProviderEvent(r.log); })
+    .catch(e => pushProviderEvent(`notify(sw): FAILED ${e instanceof Error ? e.message : String(e)}`));
 }
 
 function awaitTier1Resume() {
@@ -267,6 +279,9 @@ async function tier1Run(payload) {
   tier1.paused = false;
   tier1.pauseWaiters = [];
   startHeartbeat();
+  // SET 29a — toolbar badge for the duration of the job (cleared in `finally`
+  // below on every exit path: finish, cancel, or fail).
+  setTier1Badge(true);
   // Continuation: re-encode with the delivered baseline as context so the
   // new spec KEEPS every shipped feature and adds the new requirements.
   // RAW user prompt stays in tier1.prompt (silence); contract is appended
@@ -300,6 +315,9 @@ async function tier1Run(payload) {
     let lastPhase = '';
     const notifyPhase = (e) => {
       tier1.events.push(e);
+      // SET 29a — advance the (optional) animated toolbar icon on every
+      // pipeline event tick; never a wall-clock SW timer.
+      void chrome.runtime.sendMessage({ action: 'tier1:badge-tick' }).catch(() => {});
       if (e.phase !== lastPhase) {
         lastPhase = e.phase;
         const labels = {
@@ -311,11 +329,7 @@ async function tier1Run(payload) {
           rha: 'RHA — bounded repair',
           done: 'Pipeline complete',
         };
-        void chrome.runtime.sendMessage({
-          action: 'tier1:notify',
-          title: labels[e.phase] || e.phase,
-          message: e.message.slice(0, 120),
-        }).catch(() => {});
+        notifyViaServiceWorker(labels[e.phase] || e.phase, e.message.slice(0, 120));
       }
     };
 
@@ -419,15 +433,16 @@ async function tier1Run(payload) {
     stopHeartbeat();
     // The user is now "prompted": export/continue on success, act on failure.
     const n = tier1.result?.problems?.length ?? 0;
-    void chrome.runtime.sendMessage({
-      action: 'tier1:notify',
-      title: tier1.error ? 'Run failed — action needed'
+    notifyViaServiceWorker(
+      tier1.error ? 'Run failed — action needed'
         : n ? `Run complete — ${n} unresolved problem${n === 1 ? '' : 's'}`
         : 'Run complete — artifact ready',
-      message: tier1.error
+      tier1.error
         ? tier1.error.slice(0, 120)
         : `${tier1.result?.spec?.title ?? ''} — download or continue the project in the app.`,
-    }).catch(() => {});
+    );
+    // SET 29a — clear the badge on finish/cancel/fail (all paths land here).
+    setTier1Badge(false);
     try { await saveRun(); } catch { /* persistence is best-effort */ }
   }
 }

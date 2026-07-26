@@ -1403,6 +1403,31 @@ export function bindFixTestCases<T extends { name: string; kind: string; body: s
 // 3. Lessons — classKey-matched idioms in, distilled lessons out
 // ---------------------------------------------------------------------------
 
+/**
+ * SET 31d — merge corpus-published lessons with locally distilled ones into
+ * a single ordered, deduplicated list. Corpus lessons come first (broader
+ * verified base); local lessons follow and are the ones this install just
+ * earned. Without this, callers were free to just concatenate — duplicates
+ * (same classKey+idiom re-published in both) silently ate the superbuffer's
+ * lesson slots and starved retrieval.
+ */
+export function mergeLessons(
+  corpus: readonly Tier1Lesson[],
+  local: readonly Tier1Lesson[],
+  cap = 200,
+): Tier1Lesson[] {
+  const seen = new Set<string>();
+  const out: Tier1Lesson[] = [];
+  for (const l of [...corpus, ...local]) {
+    if (!l?.classKey || !l?.idiom) continue;
+    const id = `${l.classKey}|${l.idiom}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(l);
+  }
+  return out.slice(0, cap);
+}
+
 /** Lessons whose classKey matches (exact, or same class prefix). */
 export function matchLessons(lessons: Tier1Lesson[], classKeys: string[]): Tier1Lesson[] {
   const keys = new Set(classKeys);

@@ -172,6 +172,30 @@ function __resolve(from, spec) {
 }
 `;
 
+/** Convert a source file to its transformed CJS body, or a throwing stub if sucrase rejects it. */
+function transformModuleJs(path: string, source: string): string {
+  try {
+    return transform(source, { transforms: ['typescript', 'imports'] }).code;
+  } catch (e) {
+    // A module that cannot transpile is a suite-level crash with a clear tag.
+    return `throw new Error(${JSON.stringify(`transpile ${path}: ${e instanceof Error ? e.message : String(e)}`)});`;
+  }
+}
+
+/**
+ * SET 31a — statement-isolated module registration. Each module is wrapped in
+ * a leading-`;` IIFE and terminated with `;` so trailing expressions in one
+ * module (or in the top-level program) cannot re-lex the next module's `/` as
+ * division (JS lex is context-dependent; per-module parse validity does NOT
+ * compose across seams). The same wrapper is used by `buildTestProgram` and
+ * `probeModuleEval` so probe context ≡ program context.
+ *
+ * Exposed so any future ancillary probe honors the same seam contract.
+ */
+export function registerModuleSource(key: string, js: string): string {
+  return `;(function(){ __register(${JSON.stringify(key)}, function (require, module, exports) {\n${js}\n}); })();`;
+}
+
 /**
  * Build the self-contained program. When evaluated (any host), it defines
  * globalThis.__RHA_RUN__: () => Promise<SuiteRunResult-shaped object>.
@@ -180,14 +204,7 @@ export function buildTestProgram(files: GeneratedFile[], test: GeneratedFile): s
   const modules: string[] = [];
   const register = (path: string, source: string) => {
     const key = path.replace(/\.(ts|js)$/, '');
-    let js: string;
-    try {
-      js = transform(source, { transforms: ['typescript', 'imports'] }).code;
-    } catch (e) {
-      // A module that cannot transpile is a suite-level crash with a clear tag.
-      js = `throw new Error(${JSON.stringify(`transpile ${path}: ${e instanceof Error ? e.message : String(e)}`)});`;
-    }
-    modules.push(`__register(${JSON.stringify(key)}, function (require, module, exports) {\n${js}\n});`);
+    modules.push(registerModuleSource(key, transformModuleJs(path, source)));
   };
   for (const f of files) register(f.path, f.content);
   register(test.path, test.content);
@@ -213,7 +230,7 @@ function __require(from, spec) {
   return module.exports;
 }
 `,
-    ...modules,
+    modules.join('\n'),
     String.raw`
 globalThis.__RHA_RUN__ = async function () {
   const failures = [];
@@ -300,13 +317,7 @@ export function probeModuleEval(files: GeneratedFile[], targetPath: string): str
   const modules: string[] = [];
   const register = (path: string, source: string) => {
     const k = path.replace(/\.(ts|js)$/, '');
-    let js: string;
-    try {
-      js = transform(source, { transforms: ['typescript', 'imports'] }).code;
-    } catch (e) {
-      js = `throw new Error(${JSON.stringify(`transpile ${path}: ${e instanceof Error ? e.message : String(e)}`)});`;
-    }
-    modules.push(`__register(${JSON.stringify(k)}, function (require, module, exports) {\n${js}\n});`);
+    modules.push(registerModuleSource(k, transformModuleJs(path, source)));
   };
   for (const f of files) register(f.path, f.content);
   const program = [
@@ -329,7 +340,7 @@ function __require(from, spec) {
   return module.exports;
 }
 `,
-    ...modules,
+    modules.join('\n'),
     `globalThis.__RHA_PROBE__ = function () {
   try { __require('.', ${JSON.stringify('./' + key)}); return null; }
   catch (e) { return e instanceof Error ? e.message : String(e); }
@@ -484,4 +495,208 @@ export function attributeEvalCrash(
   crashMessage: string,
 ): string | null {
   return attributeEvalCrashDetailed(files, test, crashMessage).file;
+}
+
+// ---------------------------------------------------------------------------
+// SET 31b — Recursive seam-fault attribution
+//
+// When the program crashes and every single-module probe is clean, the fault
+// must live in the JOIN between modules (JS `/` lex is context-dependent —
+// per-module parse validity does NOT compose across seams). SET 31a's
+// statement-isolated wrapper prevents these seams in production; 31b is the
+// safety net that ATTRIBUTES the pair O(log n) and offers 0-token spot-heals
+// via the delimiter oracle so any regression is diagnosed, not swallowed as
+// `attribution-miss`.
+// ---------------------------------------------------------------------------
+
+/**
+ * SET 31b — Binary-search a linear list of module sources for the minimal
+ * adjacent pair whose RAW concatenation (no statement isolation) trips
+ * `evaluate`, given that `evaluate([])` is clean and `evaluate(all)` crashes.
+ *
+ * `evaluate` returns null when the given prefix loads clean, a truthy crash
+ * message otherwise. It receives the module sources in the SAME ORDER as
+ * `sources`; the returned pair indices refer to those positions.
+ *
+ * Invariant: exactly one adjacent boundary `(i, i+1)` with `evaluate(prefix[0..i])`
+ * clean and `evaluate(prefix[0..i+1])` crashed. If the crash is intrinsic to
+ * a single module (module 0 alone crashes) or the concat is monotonically
+ * broken, this returns `null` — caller falls back to single-module attribution.
+ *
+ * Complexity: O(log n) evaluator calls; 0 LLM tokens.
+ */
+export function findBoundaryPair<T>(
+  sources: T[],
+  evaluate: (prefix: T[]) => string | null,
+): { left: number; right: number; leftCleanPrefix: T[]; crashMessage: string } | null {
+  if (sources.length < 2) return null;
+  const firstAlone = evaluate([sources[0]!]);
+  if (firstAlone != null) return null; // module 0 crashes solo — not a seam.
+  const whole = evaluate(sources);
+  if (whole == null) return null; // no crash to attribute.
+  // Binary-search the largest prefix that stays clean.
+  let lo = 1;
+  let hi = sources.length;
+  // Invariant: evaluate(prefix[0..lo]) is clean; evaluate(prefix[0..hi]) crashes.
+  // We stop when hi === lo + 1 → boundary between (lo-1, lo).
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >>> 1;
+    const err = evaluate(sources.slice(0, mid));
+    if (err == null) lo = mid;
+    else hi = mid;
+  }
+  return {
+    left: lo - 1,
+    right: lo,
+    leftCleanPrefix: sources.slice(0, lo),
+    crashMessage: whole,
+  };
+}
+
+/**
+ * SET 31b — attribute a program-level crash to a specific adjacent module
+ * pair by evaluating raw (non-isolated) concatenation prefixes. When a pair
+ * is found, apply the delimiter oracle to the tail of A and/or the head of B
+ * to produce byte-minimal spot-edits; if the re-probed WHOLE program heals,
+ * return the fixes.
+ *
+ * Returns `null` when the fault is not a genuine seam (e.g. single-module
+ * intrinsic crash, or every prefix already clean — the isolation wrapper is
+ * already suppressing whatever was concatenating badly).
+ *
+ * The order-of-modules argument matches `buildTestProgram`: impl files first,
+ * suite last.
+ */
+/** Delimiter-oracle result shape (mirrors delimiterOracle.applyDelimiterOracle). */
+export interface BoundaryOracleResult {
+  content: string;
+  classKey: string;
+  edits: number;
+}
+
+export type BoundaryOracle = (content: string, errorHint?: string) => BoundaryOracleResult | null;
+
+/**
+ * Return the RAW-concatenation program used to LOCATE seams. Deliberately
+ * bypasses `registerModuleSource` isolation so the binary-search evaluator
+ * can reproduce whatever the pre-31a build style would have crashed on.
+ */
+function buildRawProbeProgram(prefix: { key: string; js: string }[]): string {
+  const body = prefix
+    .map(m => `__register(${JSON.stringify(m.key)}, function (require, module, exports) {\n${m.js}\n});`)
+    .join('\n');
+  return [
+    '"use strict";',
+    HARNESS,
+    RESOLVER,
+    String.raw`
+const __registry = new Map();
+const __instances = new Map();
+function __register(key, factory) { __registry.set(key, factory); }
+`,
+    body,
+  ].join('\n');
+}
+
+/**
+ * SET 31b — Attribute a program-level crash to a specific adjacent module
+ * pair by evaluating raw (non-isolated) concatenation prefixes. When a pair
+ * is found, invoke the caller-supplied delimiter `oracle` on the tail of A
+ * and/or the head of B to produce byte-minimal spot-edits; if the re-probed
+ * WHOLE program (under 31a isolation) heals, return the fixes.
+ *
+ * The oracle is injected to avoid a static import cycle with `delimiterOracle`
+ * (which already depends on `testExec` for parse checks). Callers that don't
+ * have the oracle can pass `null` to get seam ATTRIBUTION only (no fixes).
+ *
+ * Returns `null` when the fault is not a genuine seam (single-module intrinsic
+ * crash, or every raw prefix already clean — nothing to heal).
+ *
+ * The order-of-modules argument matches `buildTestProgram`: impl files first,
+ * suite last.
+ */
+export function attributeBoundaryFault(
+  files: GeneratedFile[],
+  test: GeneratedFile,
+  crashMessage: string,
+  oracle?: BoundaryOracle | null,
+): {
+  pair: [string, string] | null;
+  fixes?: { path: string; content: string; note: string }[];
+  event: string;
+} | null {
+  const all = [...files, test];
+  if (all.length < 2) return null;
+
+  const transformed = all.map(f => ({
+    path: f.path,
+    key: f.path.replace(/\.(ts|js)$/, ''),
+    js: transformModuleJs(f.path, f.content),
+  }));
+
+  const evalRawConcat = (prefix: typeof transformed): string | null => {
+    try {
+      // eslint-disable-next-line no-new-func
+      new Function(buildRawProbeProgram(prefix));
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  };
+
+  const boundary = findBoundaryPair(transformed, evalRawConcat);
+  if (!boundary) return null;
+  const A = all[boundary.left]!;
+  const B = all[boundary.right]!;
+  const seamMsg = boundary.crashMessage;
+  const event = `boundary-fault: ${A.path} ⨝ ${B.path}`;
+
+  if (!oracle) return { pair: [A.path, B.path], event };
+
+  // Whole-program probe (31a-isolated) — a genuine heal here proves the
+  // fix survives the same wrapping the runner uses.
+  const trial = (candidates: { path: string; content: string; note: string }[]): boolean => {
+    const patched = all.map(f => {
+      const hit = candidates.find(c => c.path === f.path);
+      return hit ? { path: f.path, content: hit.content } : f;
+    });
+    const err = probeModuleEval(patched, test.path);
+    if (err && sameCrashClass(err, seamMsg)) return false;
+    // Also confirm the raw concat is healed (catches seams the isolated
+    // wrapper alone was masking).
+    const patchedT = patched.map(f => ({
+      path: f.path,
+      key: f.path.replace(/\.(ts|js)$/, ''),
+      js: transformModuleJs(f.path, f.content),
+    }));
+    const rawErr = evalRawConcat(patchedT);
+    if (rawErr && sameCrashClass(rawErr, seamMsg)) return false;
+    return true;
+  };
+
+  const oracleA = oracle(A.content, seamMsg);
+  const oracleB = oracle(B.content, seamMsg);
+  const mkFix = (
+    file: GeneratedFile,
+    r: BoundaryOracleResult,
+    side: 'tail' | 'head',
+  ) => ({
+    path: file.path,
+    content: r.content,
+    note: `delimiter oracle seam-heal (${r.classKey}, ${r.edits} edit${r.edits === 1 ? '' : 's'}) on ${file.path} ${side}`,
+  });
+
+  if (oracleA) {
+    const cand = mkFix(A, oracleA, 'tail');
+    if (trial([cand])) return { pair: [A.path, B.path], fixes: [cand], event };
+  }
+  if (oracleB) {
+    const cand = mkFix(B, oracleB, 'head');
+    if (trial([cand])) return { pair: [A.path, B.path], fixes: [cand], event };
+  }
+  if (oracleA && oracleB) {
+    const combo = [mkFix(A, oracleA, 'tail'), mkFix(B, oracleB, 'head')];
+    if (trial(combo)) return { pair: [A.path, B.path], fixes: combo, event };
+  }
+  return { pair: [A.path, B.path], event };
 }

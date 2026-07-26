@@ -43,3 +43,36 @@ export function cyclesFromMetrics(m: {
   }
   return Number(m.passesTotal) || 0;
 }
+
+// ── SET 29b — tab-stub indicator: prefix the tab title while a run is live ──
+
+export const BASE_TAB_TITLE = 'RHA Wrapper';
+
+/** "⟳ 12m — RHA Wrapper" — minute ticks; the title prefix is load-bearing. */
+export function formatRunningTabTitle(minutes: number, baseTitle: string = BASE_TAB_TITLE): string {
+  const m = Math.max(0, Math.floor(Number(minutes) || 0));
+  return `⟳ ${m}m — ${baseTitle}`;
+}
+
+/** Elapsed whole minutes since an ISO start timestamp, floored at 0. */
+export function elapsedMinutesSince(startIso: string, nowMs: number = Date.now()): number {
+  const startMs = Date.parse(startIso);
+  if (!Number.isFinite(startMs)) return 0;
+  return Math.max(0, Math.floor((nowMs - startMs) / 60000));
+}
+
+// ── SET 29b — favicon spinner frames (enhancement; title prefix is the one
+// that's load-bearing). Inline SVG data URIs — no extra asset files, no
+// network fetch, cheap to swap on an interval while a run is live.
+
+function spinnerFaviconFrame(startDeg: number): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">`
+    + `<circle cx="12" cy="12" r="9" fill="none" stroke="#2b2440" stroke-width="3"/>`
+    + `<path d="M12 3a9 9 0 0 1 9 9" fill="none" stroke="#b14dff" stroke-width="3" `
+    + `stroke-linecap="round" transform="rotate(${startDeg} 12 12)"/>`
+    + `</svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+/** 4 rotated-arc frames — swapped on an interval while `t1?.running` is true. */
+export const SPIN_FAVICON_FRAMES: readonly string[] = [0, 90, 180, 270].map(spinnerFaviconFrame);

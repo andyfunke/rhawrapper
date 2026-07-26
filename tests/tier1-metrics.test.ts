@@ -11,7 +11,10 @@ import {
 import {
   cyclesFromMetrics,
   displayPipelineMessage,
+  elapsedMinutesSince,
   formatHms as formatHmsWeb,
+  formatRunningTabTitle,
+  SPIN_FAVICON_FRAMES,
 } from '../web/src/tier1Metrics';
 
 describe('SET 14 metrics helpers', () => {
@@ -102,5 +105,38 @@ describe('SET 14 metrics helpers', () => {
     expect(displayPipelineMessage('substrate: fixed — 0 tokens')).toBe('substrate: fixed — (0 tok)');
     expect(displayPipelineMessage('case rebound via clade (0 tok)')).toBe('case rebound via clade (0 tok)');
     expect(displayPipelineMessage('llm call (2,341→ / 1,876← tok)')).toBe('llm call (2,341→ / 1,876← tok)');
+  });
+});
+
+describe('SET 29b tab-stub indicator helpers', () => {
+  it('formatRunningTabTitle prefixes the spinner + minute count', () => {
+    expect(formatRunningTabTitle(0)).toBe('⟳ 0m — RHA Wrapper');
+    expect(formatRunningTabTitle(12)).toBe('⟳ 12m — RHA Wrapper');
+    expect(formatRunningTabTitle(12, 'Custom Title')).toBe('⟳ 12m — Custom Title');
+  });
+
+  it('formatRunningTabTitle floors fractional/negative minutes at 0', () => {
+    expect(formatRunningTabTitle(2.9)).toBe('⟳ 2m — RHA Wrapper');
+    expect(formatRunningTabTitle(-5)).toBe('⟳ 0m — RHA Wrapper');
+    expect(formatRunningTabTitle(Number.NaN)).toBe('⟳ 0m — RHA Wrapper');
+  });
+
+  it('elapsedMinutesSince computes whole minutes, floored at 0', () => {
+    const start = new Date('2026-07-26T10:00:00.000Z').toISOString();
+    expect(elapsedMinutesSince(start, Date.parse('2026-07-26T10:00:30.000Z'))).toBe(0);
+    expect(elapsedMinutesSince(start, Date.parse('2026-07-26T10:01:00.000Z'))).toBe(1);
+    expect(elapsedMinutesSince(start, Date.parse('2026-07-26T10:12:59.000Z'))).toBe(12);
+    // Clock skew / bad input never goes negative.
+    expect(elapsedMinutesSince(start, Date.parse('2026-07-26T09:59:00.000Z'))).toBe(0);
+    expect(elapsedMinutesSince('not-a-date', Date.now())).toBe(0);
+  });
+
+  it('SPIN_FAVICON_FRAMES is a small, distinct set of inline SVG data URIs', () => {
+    expect(SPIN_FAVICON_FRAMES.length).toBeGreaterThanOrEqual(2);
+    expect(SPIN_FAVICON_FRAMES.length).toBeLessThanOrEqual(8);
+    for (const frame of SPIN_FAVICON_FRAMES) {
+      expect(frame.startsWith('data:image/svg+xml,')).toBe(true);
+    }
+    expect(new Set(SPIN_FAVICON_FRAMES).size).toBe(SPIN_FAVICON_FRAMES.length);
   });
 });

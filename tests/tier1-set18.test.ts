@@ -13,6 +13,7 @@ import {
 import { cladeRatio } from '../src/tier1/clades';
 import { makeEvalSuiteRunner, suiteSyntaxError } from '../src/tier1/testExec';
 import type { IRCaseGen } from '../src/core/irScaffold';
+import { formatFillDropMessage } from '../src/tier1/fillHonesty';
 
 describe('SET 18a parserGuidedImplRepair', () => {
   it('heals a missing closer in an implementation file', () => {
@@ -250,12 +251,13 @@ describe('SET 18c token crash classification', () => {
 });
 
 describe('SET 18g planned-case message', () => {
-  it('uses coverage-reduced wording', async () => {
-    // Smoke: message constant present in runner source via a tiny fill that drops.
-    // Direct string pin — behavior covered by IR drop path.
-    const { readFileSync } = await import('node:fs');
-    const src = readFileSync(new URL('../src/tier1/runner.ts', import.meta.url), 'utf8');
-    expect(src).toContain('unfilled after retries — dropped (coverage reduced)');
-    expect(src).not.toContain('planned case missing — mechanical reject');
+  it('uses coverage-reduced wording with an honest attempt count (SET 28b)', () => {
+    // SET 28b replaced the generic "unfilled after retries" claim (which could
+    // fire even when zero retries actually happened) with formatFillDropMessage,
+    // which states the TRUE attempt/batch-draw counts — see tests/tier1-set28.test.ts.
+    expect(formatFillDropMessage('X', 3, 1)).toBe(
+      'planned case "X" unfilled after 3 attempts (1 batch draw) — dropped (coverage reduced)',
+    );
+    expect(formatFillDropMessage('X', 0, 0)).not.toContain('unfilled after retries');
   });
 });

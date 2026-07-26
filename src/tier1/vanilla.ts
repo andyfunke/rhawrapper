@@ -70,6 +70,9 @@ function emptyMetrics(partial?: Partial<Tier1Metrics>): Tier1Metrics {
     bugsObserved: 0,
     bugsPatched: 0,
     bugsRemaining: 0,
+    artifactFaults: 0,
+    artifactFaultsRemaining: 0,
+    artifactFaultsAffectedFeatures: 0,
     ...partial,
   };
 }

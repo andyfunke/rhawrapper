@@ -75,6 +75,7 @@ describe('SET 3c TRACEABILITY.md', () => {
         superbufferDraws: 0, superbufferWins: 0,
         templatedCases: 0, permutationDraws: 0, permutationWins: 0,
         bugsObserved: 0, bugsPatched: 0, bugsRemaining: 0,
+        artifactFaults: 0, artifactFaultsRemaining: 0, artifactFaultsAffectedFeatures: 0,
       },
       log: [],
       provenance: [{

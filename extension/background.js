@@ -74,6 +74,107 @@ async function ensureInstallHash() {
 
 void ensureInstallHash();
 
+// ── SET 29a — toolbar badge/icon while a Tier 1 job runs ─────────────────────
+// Badge text/color is the load-bearing signal (cheap, always works). The
+// animated icon is a best-effort enhancement layered on top — frame advance
+// is driven by pipeline EVENT ticks from offscreen, NEVER a wall-clock SW
+// timer (a service worker can't hold one across its own idle restarts).
+
+const BADGE_RUNNING_KEY = 'tier1BadgeRunning';
+const BADGE_COLOR = '#b14dff';
+const BADGE_ICON_SIZES = [16, 32, 48, 128];
+const BADGE_SPIN_FRAMES = 4;
+
+let badgeSpinFrameCache = null;
+/** Render N rotated-arc frames per icon size with OffscreenCanvas (SW-safe, no files). */
+function getBadgeSpinFrames() {
+  if (badgeSpinFrameCache) return badgeSpinFrameCache;
+  if (typeof OffscreenCanvas === 'undefined') return null;
+  try {
+    badgeSpinFrameCache = Array.from({ length: BADGE_SPIN_FRAMES }, (_, frame) => {
+      const imageData = {};
+      for (const size of BADGE_ICON_SIZES) {
+        const canvas = new OffscreenCanvas(size, size);
+        const ctx = canvas.getContext('2d');
+        const cx = size / 2, cy = size / 2, r = size * 0.34;
+        ctx.clearRect(0, 0, size, size);
+        ctx.lineWidth = Math.max(1, size * 0.16);
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#2b2440';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.stroke();
+        const start = (frame / BADGE_SPIN_FRAMES) * Math.PI * 2;
+        ctx.strokeStyle = BADGE_COLOR;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, start, start + Math.PI * 1.1);
+        ctx.stroke();
+        imageData[size] = ctx.getImageData(0, 0, size, size);
+      }
+      return imageData;
+    });
+  } catch {
+    badgeSpinFrameCache = null;
+  }
+  return badgeSpinFrameCache;
+}
+
+let badgeFrameIdx = 0;
+/** Advance the toolbar icon one spinner frame — called on pipeline event ticks only. */
+async function advanceBadgeIconFrame() {
+  const frames = getBadgeSpinFrames();
+  if (!frames) return; // OffscreenCanvas unsupported in this Chromium build — badge text still shows
+  try {
+    badgeFrameIdx = (badgeFrameIdx + 1) % frames.length;
+    await chrome.action.setIcon({ imageData: frames[badgeFrameIdx] });
+  } catch { /* icon animation is enhancement-only — never affect the run */ }
+}
+
+async function resetBadgeIcon() {
+  badgeFrameIdx = 0;
+  try {
+    await chrome.action.setIcon({
+      path: { 16: 'icons/icon16.png', 48: 'icons/icon48.png', 128: 'icons/icon128.png' },
+    });
+  } catch { /* ignore */ }
+}
+
+/** Set/clear the running badge. Persists the flag so SW restarts can reconcile it. */
+async function setJobBadge(running) {
+  try {
+    if (running) {
+      await chrome.action.setBadgeText({ text: '⟳' });
+      await chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR });
+    } else {
+      await chrome.action.setBadgeText({ text: '' });
+      await resetBadgeIcon();
+    }
+  } catch { /* action API best-effort — must never affect the run */ }
+}
+
+/**
+ * SW boot (module top-level re-execution after idle restart, or after an
+ * extension reload which DOES reset the action's badge/icon): re-apply the
+ * badge from the persisted flag. Cross-checks against the offscreen document's
+ * live status so a crash can never leave an orphan badge after the job it
+ * described has actually finished.
+ */
+async function reconcileBadgeOnBoot() {
+  try {
+    const { [BADGE_RUNNING_KEY]: flagged } = await chrome.storage.local.get(BADGE_RUNNING_KEY);
+    if (!flagged) { await setJobBadge(false); return; }
+    let stillRunning = true;
+    try {
+      const st = await forwardTier1({ action: 'tier1:status' });
+      stillRunning = !!st?.running;
+    } catch { /* no offscreen doc yet (fresh boot) — trust the flag until the next tick */ }
+    await setJobBadge(stillRunning);
+    if (!stillRunning) await chrome.storage.local.set({ [BADGE_RUNNING_KEY]: false });
+  } catch { /* best-effort — badge is cosmetic */ }
+}
+
+void reconcileBadgeOnBoot();
+
 // ── SET 9 — OpenRouter pricing feed (public, cached) ─────────────────────────
 
 const PRICING_URL = 'https://openrouter.ai/api/v1/models';
@@ -418,6 +519,177 @@ function subtractRunFromTotals(totals, rec) {
     t.costCount = Math.max(0, t.costCount - 1);
   }
   return t;
+}
+
+// ── SET 31d — cross-run recurrence scan (clade-candidate proposals) ─────────
+// Mirrors src/tier1/clades.ts::scanRecurringFailures / superbuffer.ts::
+// draftCladePromotion — kept as a hand-written JS port, NOT an import, per the
+// standing rule that the service worker imports nothing heavy (a bad
+// tier1.bundle.js must never take the vault down with it). Keep these two in
+// sync; tests/tier1-set31d.test.ts pins the TS source of truth's behavior.
+
+const CLADE_MODEL_SCHEMA_FAMILY = 'model-schema:*Model';
+const CLADE_MODEL_NAME_RE = /^[A-Z][A-Za-z0-9_]*Model$/;
+const CLADE_DROPPED_CASE_RE = /case "([^"]+)"\s+(?:dropped|unfilled)/;
+
+function cladeExtractDroppedCaseNames(problems) {
+  if (!Array.isArray(problems) || !problems.length) return [];
+  const out = [];
+  for (const p of problems) {
+    const m = CLADE_DROPPED_CASE_RE.exec(String(p ?? ''));
+    if (m) out.push(m[1]);
+  }
+  return out;
+}
+
+function cladeCaseFamily(name) {
+  if (CLADE_MODEL_NAME_RE.test(name)) return CLADE_MODEL_SCHEMA_FAMILY;
+  const norm = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return norm || 'freeform';
+}
+
+function cladeNameTokenOverlap(a, b) {
+  const tok = s => new Set(String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean));
+  const A = tok(a); const B = tok(b);
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  for (const t of A) if (B.has(t)) inter++;
+  return inter / (A.size + B.size - inter);
+}
+
+function cladeSamePromptLineage(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return cladeNameTokenOverlap(a, b) >= 0.5;
+}
+
+function cladeGroupLineages(records) {
+  const byProject = new Map();
+  const loose = [];
+  for (const r of records) {
+    if (r.projectId) {
+      const arr = byProject.get(r.projectId) || [];
+      arr.push(r);
+      byProject.set(r.projectId, arr);
+    } else {
+      loose.push(r);
+    }
+  }
+  const clusters = [];
+  for (const r of loose) {
+    const home = clusters.find(c => cladeSamePromptLineage(c[0].prompt, r.prompt));
+    if (home) home.push(r);
+    else clusters.push([r]);
+  }
+  const groups = [...byProject.values(), ...clusters];
+  for (const g of groups) g.sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
+  return groups;
+}
+
+function cladeDraftPromotion(opts) {
+  const family = String(opts.patternKey).replace(/^(family|class|case):/, '').slice(0, 48) || 'freeform-promoted';
+  const proposal = {
+    family,
+    patternKey: opts.patternKey,
+    wins: opts.wins,
+    draft: {
+      stubSketch: (opts.stubSketch || 'export function SYM(...args: unknown[]): unknown { throw new Error("stub"); }').slice(0, 400),
+      caseBody: (opts.caseBody || 'expect(SYM()).toBeDefined();').slice(0, 400),
+    },
+    featureId: opts.featureId,
+    ts: new Date().toISOString(),
+  };
+  if (opts.source) proposal.source = opts.source;
+  if (opts.runIds) proposal.runIds = opts.runIds;
+  return proposal;
+}
+
+/** Scan stored tier1Run:* snapshots for a case family that died ≥minConsecutive
+ *  runs in a row within the same lineage (same projectId, or near-identical
+ *  prompt). Returns CladePromotionProposal[] — 0 tokens, pure local arithmetic. */
+function scanRecurringFailures(records, opts = {}) {
+  const minConsecutive = opts.minConsecutive || 3;
+  const proposals = [];
+  for (const group of cladeGroupLineages(records)) {
+    if (group.length < minConsecutive) continue;
+    const perRun = group.map(r => {
+      const names = cladeExtractDroppedCaseNames(r.problems);
+      const byFamily = new Map();
+      for (const n of names) {
+        const f = cladeCaseFamily(n);
+        if (!byFamily.has(f)) byFamily.set(f, n);
+      }
+      return byFamily;
+    });
+    const allFamilies = new Set();
+    for (const byFamily of perRun) for (const f of byFamily.keys()) allFamilies.add(f);
+    for (const family of allFamilies) {
+      let streak = 0;
+      let exampleName = family;
+      const runIds = [];
+      for (let i = perRun.length - 1; i >= 0; i--) {
+        const hit = perRun[i].get(family);
+        if (!hit) break;
+        if (streak === 0) exampleName = hit; // most-recent occurrence — current shape
+        streak++;
+        runIds.unshift(group[i].id);
+      }
+      if (streak < minConsecutive) continue;
+      const isModelSchema = family === CLADE_MODEL_SCHEMA_FAMILY;
+      proposals.push(cladeDraftPromotion({
+        patternKey: `family:${family}`,
+        featureId: group[group.length - 1].id,
+        wins: streak,
+        source: 'cross-run-failure',
+        runIds,
+        stubSketch: isModelSchema
+          ? `export class ${exampleName} { constructor(_fields: Record<string, unknown>) { throw new Error('stub'); } }`
+          : undefined,
+        caseBody: isModelSchema
+          ? `expect(() => new ${exampleName}({} as never)).not.toThrow();`
+          : undefined,
+      }));
+    }
+  }
+  return proposals;
+}
+
+/** SET 17 storage: dedup by (patternKey, featureId), cap 100, never auto-admitted. */
+async function persistCladeCandidate(p) {
+  if (!p?.patternKey || !p?.family) return { error: 'malformed clade candidate' };
+  const { cladeCandidates = [] } = await chrome.storage.local.get('cladeCandidates');
+  const dup = cladeCandidates.some(x => x.patternKey === p.patternKey && x.featureId === p.featureId);
+  if (!dup) {
+    cladeCandidates.unshift({ ...p, ts: p.ts || new Date().toISOString() });
+    await chrome.storage.local.set({ cladeCandidates: cladeCandidates.slice(0, 100) });
+  }
+  const { cladeCandidates: latest = cladeCandidates } = await chrome.storage.local.get('cladeCandidates');
+  return { ok: true, count: latest.length };
+}
+
+/** SET 31d — run at the end of every tier1 run (0 tokens): the corpus does not
+ *  compound when the same planned case dies every run and nothing escalates
+ *  it. Scans the bounded run ring (≤20 records) for a case family that failed
+ *  ≥3 runs in a row and proposes clade promotion via the existing SET 17
+ *  storage — never auto-admitted. */
+async function scanAndProposeClades() {
+  try {
+    const all = await chrome.storage.local.get(null);
+    const runKeys = Object.keys(all).filter(k => k.startsWith('tier1Run:'));
+    const snapshots = runKeys.map(k => {
+      const rec = all[k];
+      return {
+        id: rec?.id || k.slice('tier1Run:'.length),
+        ts: rec?.ts || '',
+        prompt: rec?.prompt || null,
+        projectId: rec?.projectId || null,
+        problems: rec?.result?.problems ?? [],
+      };
+    });
+    for (const proposal of scanRecurringFailures(snapshots)) {
+      await persistCladeCandidate(proposal);
+    }
+  } catch { /* recurrence scan is best-effort; never blocks run persistence */ }
 }
 
 function facetCell(latest, avg, min, max, lifetime) {
@@ -1007,16 +1279,37 @@ async function handle(msg, sender) {
 
     // System notifications for pipeline stage switches and user-input moments —
     // fired from the SW (offscreen documents have no chrome.notifications).
+    // SET 29c — the catch used to be empty, so a blocked/misconfigured OS
+    // notification failed with zero trace. Now the outcome is always returned
+    // (and a formatted line included) so the caller can log it into the
+    // pipeline event log instead of it silently vanishing.
     case 'tier1:notify': {
       try {
-        await chrome.notifications.create('', {
+        const id = await chrome.notifications.create('', {
           type: 'basic',
           iconUrl: 'icons/icon128.png',
           title: `RHA — ${msg.title || 'pipeline'}`,
           message: msg.message || '',
           silent: false,
         });
-      } catch { /* notification failures must never affect the run */ }
+        return { ok: true, id, log: `notify(sw): created id=${id}` };
+      } catch (e) {
+        const errMsg = e instanceof Error ? e.message : String(e);
+        return { ok: false, error: errMsg, log: `notify(sw): FAILED ${errMsg}` };
+      }
+    }
+
+    // SET 29a — badge lifecycle, driven by offscreen's job start/finish/cancel/fail.
+    case 'tier1:badge': {
+      const running = !!msg.running;
+      await chrome.storage.local.set({ [BADGE_RUNNING_KEY]: running });
+      await setJobBadge(running);
+      return { ok: true };
+    }
+
+    // SET 29a — advance the (optional) animated icon on a pipeline event tick.
+    case 'tier1:badge-tick': {
+      await advanceBadgeIconFrame();
       return { ok: true };
     }
 
@@ -1045,6 +1338,8 @@ async function handle(msg, sender) {
       for (const r of tier1Runs) {
         if (!next.some(n => n.id === r.id)) await chrome.storage.local.remove(`tier1Run:${r.id}`);
       }
+      // SET 31d — cross-run recurrence scan, after this run's own record lands.
+      await scanAndProposeClades();
       return { ok: true };
     }
 
@@ -1061,13 +1356,19 @@ async function handle(msg, sender) {
       const hash = await ensureInstallHash();
       // SET 18g / 19b — backfill from ALL stored tier1Run:* records. Prefer
       // lifetime totals when they exceed the ring (evicted runs).
+      // SET 30b — a `statsBaseline` timestamp (stamped by "reset your-install
+      // stats") excludes records older than it from BOTH the lifetime totals
+      // AND the record backfill, so a reset install reads zero even though
+      // run HISTORY (tier1Runs / tier1Run:*) is left untouched.
       const all = await chrome.storage.local.get(null);
+      const baseline = typeof all.statsBaseline === 'string' ? all.statsBaseline : null;
       const runKeys = Object.keys(all).filter(k => k.startsWith('tier1Run:'));
       const records = [];
       let fromRecords = emptyStatsTotals();
       for (const k of runKeys) {
         const rec = all[k];
         if (rec && typeof rec === 'object') {
+          if (baseline && (!rec.ts || rec.ts < baseline)) continue;
           records.push(rec);
           fromRecords = contributeRunToTotals(fromRecords, rec);
         }
@@ -1081,22 +1382,32 @@ async function handle(msg, sender) {
       return {
         installHash: hash,
         ringSize: Math.max(records.length, runKeys.length),
+        statsBaseline: baseline,
         ...summary,
       };
     }
 
+    // SET 30b — reset YOUR-INSTALL aggregate stats (unprotected, local-only).
+    // Zeroes the running `tier1StatsTotals` accumulator and stamps
+    // `statsBaseline` so future aggregation (stats:local, above) ignores any
+    // tier1Run:* record older than the stamp. Run HISTORY (tier1Runs list +
+    // tier1Run:* records themselves) is left completely untouched — this only
+    // affects the aggregate counters shown in the Admin "Your install" card.
+    case 'stats:resetLocal': {
+      const ts = new Date().toISOString();
+      await chrome.storage.local.set({
+        tier1StatsTotals: emptyStatsTotals(),
+        statsBaseline: ts,
+      });
+      await appendAudit({ op: 'stats:resetLocal' });
+      return { ok: true, ts };
+    }
+
     // SET 17 — persist clade-promotion proposals (admission is manual / oracle-gated).
     case 'clade-candidates:add': {
-      const p = msg.proposal;
-      if (!p?.patternKey || !p?.family) return { error: 'malformed clade candidate' };
-      const { cladeCandidates = [] } = await chrome.storage.local.get('cladeCandidates');
-      const dup = cladeCandidates.some(x => x.patternKey === p.patternKey && x.featureId === p.featureId);
-      if (!dup) {
-        cladeCandidates.unshift({ ...p, ts: p.ts || new Date().toISOString() });
-        await chrome.storage.local.set({ cladeCandidates: cladeCandidates.slice(0, 100) });
-      }
-      const { cladeCandidates: latest = cladeCandidates } = await chrome.storage.local.get('cladeCandidates');
-      return { ok: true, count: latest.length };
+      const ok = await persistCladeCandidate(msg.proposal);
+      if (ok.error) return ok;
+      return { ok: true, count: ok.count };
     }
 
     case 'tier1:cancel': {

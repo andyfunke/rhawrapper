@@ -587,6 +587,21 @@ const ADMIN_HTML = `<!doctype html>
     <div class="sec">success / failure</div>
     <div class="grid" style="grid-template-columns:repeat(3,1fr)" id="ratiorow"></div>
 
+    <div class="sec">reset global stats</div>
+    <div class="card">
+      <div class="note" style="margin-top:0">
+        Zeroes the six site-wide counters above and the daily trend (<code>data/telemetry.json</code>) —
+        the site-stats feed reads zero on its next build. Does not touch job history. This is a
+        SEPARATE, hardcoded password from the panel login above — never shipped to the web or
+        extension bundle.
+      </div>
+      <div class="row" style="margin-top:10px">
+        <input id="resetpw" type="password" placeholder="reset password" style="flex:1">
+        <button id="resetgo" class="danger">Reset global stats</button>
+      </div>
+      <div id="resetmsg" class="err"></div>
+    </div>
+
     <div class="sec">SEV1 — algorithm breakdown</div>
     <div class="card" id="sev1card">
       <div class="row" style="justify-content:space-between">
@@ -841,6 +856,26 @@ async function openBugReport(id) {
     $('brdetail').textContent = e.message||e;
   }
 }
+
+$('resetgo').onclick = async () => {
+  $('resetmsg').textContent = '';
+  const pw = $('resetpw').value;
+  if (!pw) { $('resetmsg').textContent = 'password required'; return; }
+  if (!confirm('Reset ALL global site-wide stats to zero? This cannot be undone.')) return;
+  try {
+    const r = await fetch('/api/admin/reset-global-stats', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: pw }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    $('resetmsg').style.color = 'var(--ok)';
+    $('resetmsg').textContent = 'global stats reset at ' + j.ts;
+    $('resetpw').value = '';
+    await load();
+  } catch (e) { $('resetmsg').style.color = 'var(--bad)'; $('resetmsg').textContent = e.message; }
+};
 
 async function loadSev1() {
   try {

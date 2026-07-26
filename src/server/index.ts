@@ -51,6 +51,8 @@ import {
 import { isPrivateHost } from '../core/netHost';
 import { resolveActiveModel } from '../core/lmsModels';
 import { loadLessons } from '../core/lessons';
+import { resolveBootstrapChoice } from './bootstrapPrecedence';
+import { createGlobalStatsAdminRouter } from './globalStatsAdmin';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DATA_DIR = path.join(ROOT, 'data');
@@ -113,6 +115,11 @@ app.use((req, res, next) => {
 app.use('/admin', createUserAdminRouter(telemetry));
 // The owner admin panel: mounted at its secret slug, before the SPA catch-all.
 app.use(`/${adminCfg.slug}`, createAdminRouter(adminCfg, telemetry, { root: ROOT, dataDir: DATA_DIR }));
+// SET 30a — global stats reset, gated by its OWN hardcoded server-side
+// password (never the admin-panel password, never shipped to a client
+// bundle). Deliberately NOT under the secret slug: the slug is discovery
+// obscurity, not the auth boundary for this destructive action.
+app.use('/api/admin', createGlobalStatsAdminRouter(telemetry));
 
 app.get('/api/meta', async (_req, res) => {
   const conn = getConnection();
@@ -824,10 +831,22 @@ if (fs.existsSync(webDist)) {
 }
 
 async function bootstrapConnectionFromEnv(): Promise<void> {
-  // SET 23e — MOCK_LLM=1 takes absolute precedence over persisted providers.json.
-  // Mock mode exists to keep tests/dev off real compute; a connected vault must
-  // not silently win over an explicit mock env flag.
-  if (process.env.MOCK_LLM === '1') {
+  // SET 23e / R1 — MOCK_LLM=1 takes absolute precedence over persisted
+  // providers.json. Mock mode exists to keep tests/dev off real compute; a
+  // connected vault must not silently win over an explicit mock env flag.
+  // The precedence order itself lives in resolveBootstrapChoice (pure,
+  // unit-tested) so this is an actual-behavior guarantee, not just a
+  // source-position convention.
+  const existing = primaryOperator();
+  const choice = resolveBootstrapChoice({
+    mockLlm: process.env.MOCK_LLM === '1',
+    hasPersistedOperator: !!(existing?.connected && existing.label),
+    localLlmEnv: process.env.LOCAL_LLM === '1',
+    claudeKeyPresent: !!process.env.ANTHROPIC_API_KEY,
+    claudeModelPresent: !!process.env.RHA_MODEL?.trim(),
+  });
+
+  if (choice === 'mock') {
     const now = new Date().toISOString();
     const p: RoleProvider = {
       type: 'mock', connected: true, kind: 'mock',
@@ -839,21 +858,21 @@ async function bootstrapConnectionFromEnv(): Promise<void> {
     return;
   }
 
-  // Prefer already-persisted verified operator.
-  const existing = primaryOperator();
-  if (existing?.connected && existing.label) {
-    applyProviderEnv(existing);
+  if (choice === 'persisted') {
+    // resolveBootstrapChoice only returns 'persisted' when hasPersistedOperator
+    // was true, so `existing` is guaranteed non-null here.
+    applyProviderEnv(existing!);
     setConnection({
-      type: existing.type,
-      kind: existing.kind,
-      model: existing.label,
-      verifiedAt: existing.verifiedAt ?? new Date().toISOString(),
+      type: existing!.type,
+      kind: existing!.kind,
+      model: existing!.label!,
+      verifiedAt: existing!.verifiedAt ?? new Date().toISOString(),
       role: 'operator',
     });
     return;
   }
 
-  if (process.env.LOCAL_LLM === '1') {
+  if (choice === 'local-env') {
     const url = process.env.LOCAL_LLM_URL || 'http://localhost:1234/v1';
     const v = await verifyOpenAiCompat(url, process.env.LLM_API_KEY);
     if (v.ok) {
@@ -878,10 +897,10 @@ async function bootstrapConnectionFromEnv(): Promise<void> {
     return;
   }
 
-  // Claude: only connect when both key AND an explicit model are present — never invent a default.
-  const key = process.env.ANTHROPIC_API_KEY;
-  const model = process.env.RHA_MODEL?.trim();
-  if (key && model) {
+  if (choice === 'claude-env') {
+    // Claude: only connect when both key AND an explicit model are present — never invent a default.
+    const key = process.env.ANTHROPIC_API_KEY!;
+    const model = process.env.RHA_MODEL!.trim();
     const v = await verifyClaude(key);
     if (v.ok) {
       const now = new Date().toISOString();

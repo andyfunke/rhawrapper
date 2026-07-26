@@ -123,6 +123,51 @@ describe('aggregateInstallStats', () => {
     expect(summary.facets.tokensTotal.latest).toBe(15);
     expect(summary.ringSize).toBe(1);
   });
+
+  // SET 30b — "reset your-install stats" stamps a statsBaseline ISO ts; records
+  // (and any residual lifetimeTotals) older than it must not contribute.
+  describe('statsBaseline (SET 30b reset)', () => {
+    const oldRuns: RunRecordLike[] = [
+      rec({ id: 'old-1', ts: '2026-01-01T00:00:00.000Z', metrics: { tokensIn: 500, tokensOut: 500, llmCalls: 9, passesTotal: 9 } }),
+      rec({ id: 'old-2', ts: '2026-02-01T00:00:00.000Z', metrics: { tokensIn: 500, tokensOut: 500, llmCalls: 9, passesTotal: 9 } }),
+    ];
+    const baseline = '2026-07-26T00:00:00.000Z';
+
+    it('aggregates to zero right after reset — old records are excluded, no lifetime carry-over', () => {
+      const summary = aggregateInstallStats(oldRuns, emptyStatsTotals(), { statsBaseline: baseline });
+      expect(summary.totalsRuns).toBe(0);
+      expect(summary.facets.tokensTotal.lifetime).toBe(0);
+      expect(summary.latestId).toBeNull();
+      expect(summary.ringSize).toBe(0);
+    });
+
+    it('the next run after reset counts itself', () => {
+      const newRun = rec({ id: 'new-1', ts: '2026-07-26T01:00:00.000Z', metrics: { tokensIn: 10, tokensOut: 20, llmCalls: 1, passesTotal: 1 } });
+      const summary = aggregateInstallStats([...oldRuns, newRun], emptyStatsTotals(), { statsBaseline: baseline });
+      expect(summary.totalsRuns).toBe(1);
+      expect(summary.latestId).toBe('new-1');
+      expect(summary.facets.tokensTotal.lifetime).toBe(30);
+      expect(summary.ringSize).toBe(1);
+    });
+
+    it('old runs are merely excluded from aggregation, not deleted from the input — they stay openable', () => {
+      // aggregateInstallStats never mutates or drops entries from the caller's
+      // record array — "run history untouched" is a property of the CALLER
+      // (background.js never removes tier1Run:* keys on reset), which this
+      // asserts indirectly: the same old records are still fully intact and
+      // individually inspectable after being passed through.
+      const before = JSON.stringify(oldRuns);
+      aggregateInstallStats(oldRuns, emptyStatsTotals(), { statsBaseline: baseline });
+      expect(JSON.stringify(oldRuns)).toBe(before);
+      expect(oldRuns.map(r => r.id)).toEqual(['old-1', 'old-2']);
+    });
+
+    it('without a baseline, old records aggregate normally (no regression)', () => {
+      const summary = aggregateInstallStats(oldRuns, emptyStatsTotals());
+      expect(summary.totalsRuns).toBe(2);
+      expect(summary.facets.tokensTotal.lifetime).toBe(2000);
+    });
+  });
 });
 
 describe('buildMetricsGrid + serializers', () => {

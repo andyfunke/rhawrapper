@@ -341,17 +341,24 @@ function pickLatest(records: RunRecordLike[]): RunRecordLike | null {
 export function aggregateInstallStats(
   records: RunRecordLike[],
   lifetimeTotals?: StatsTotals | null,
-  opts?: { pricingAvailable?: boolean },
+  opts?: { pricingAvailable?: boolean; statsBaseline?: string | null },
 ): InstallStatsSummary {
+  // SET 30b — "reset your-install stats" stamps a `statsBaseline` ISO ts;
+  // records older than it are excluded from aggregation (run HISTORY itself
+  // is untouched — this only affects what gets summed into the counters).
+  const baseline = opts?.statsBaseline ?? null;
+  const eligible = baseline
+    ? records.filter(rec => !!rec?.ts && rec.ts >= baseline)
+    : records;
   let fromRecords = emptyStatsTotals();
-  for (const rec of records) {
+  for (const rec of eligible) {
     if (rec && typeof rec === 'object') fromRecords = contributeRunToTotals(fromRecords, rec);
   }
   const life = lifetimeTotals && (lifetimeTotals.runs?.total || 0) > (fromRecords.runs.total || 0)
     ? lifetimeTotals
     : fromRecords;
 
-  const latestRec = pickLatest(records);
+  const latestRec = pickLatest(eligible);
   const snap = latestRec ? runSnapshot(latestRec) : null;
   const nTok = life.tokens.runsWithTokens || 0;
   const nPc = life.perCall.runsWith || 0;
@@ -493,7 +500,7 @@ export function aggregateInstallStats(
     pricingAvailable: opts?.pricingAvailable !== false && nCost > 0,
     latestTs: latestRec?.ts ?? null,
     latestId: latestRec?.id ?? null,
-    ringSize: records.length,
+    ringSize: eligible.length,
     totalsRuns: life.runs.total,
   };
 }

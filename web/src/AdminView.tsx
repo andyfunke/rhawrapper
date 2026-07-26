@@ -114,10 +114,16 @@ function InstallGrid({
   stats,
   loading,
   error,
+  onResetLocal,
+  resetBusy,
+  resetMsg,
 }: {
   stats: LocalStatsPayload | null;
   loading: boolean;
   error: string | null;
+  onResetLocal: () => void;
+  resetBusy: boolean;
+  resetMsg: string | null;
 }) {
   const grid = useMemo(() => (stats?.facets ? buildMetricsGrid(stats) : []), [stats]);
 
@@ -175,6 +181,19 @@ function InstallGrid({
           <button type="button" className="btn" style={{ marginTop: 12 }} onClick={onExport}>
             Export metrics
           </button>
+          <button
+            type="button"
+            className="btn ghost"
+            style={{ marginTop: 12, marginLeft: 8 }}
+            disabled={resetBusy}
+            onClick={onResetLocal}
+          >
+            Reset your install stats
+          </button>
+          <p className="dim small" style={{ marginTop: 6 }}>
+            Zeroes these aggregate counters only — your run history stays untouched and openable.
+          </p>
+          {resetMsg && <p className="dim small">{resetMsg}</p>}
         </>
       )}
     </div>
@@ -197,6 +216,8 @@ export function AdminView({
   const [local, setLocal] = useState<LocalStatsPayload | null>(null);
   const [localLoading, setLocalLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetMsg, setResetMsg] = useState<string | null>(null);
 
   useEffect(() => {
     let stop = false;
@@ -245,6 +266,27 @@ export function AdminView({
     return () => { stop = true; clearInterval(t); };
   }, [extPresent, extSendMessage]);
 
+  // SET 30b — reset YOUR-INSTALL aggregate stats: unprotected, confirmation-gated,
+  // clears tier1StatsTotals + stamps statsBaseline (background.js `stats:resetLocal`).
+  // Run history is untouched; only the aggregate counters above zero out.
+  const onResetLocal = () => {
+    if (resetBusy) return;
+    if (!window.confirm('Reset your install\u2019s aggregate stats to zero?\n\nYour run history will NOT be deleted — only these lifetime/avg/max counters reset.')) {
+      return;
+    }
+    setResetBusy(true);
+    setResetMsg(null);
+    void extSendMessage<{ ok: boolean; ts: string }>({ action: 'stats:resetLocal' })
+      .then(async r => {
+        if (!r?.ok) throw new Error('reset failed');
+        setResetMsg(`Reset at ${fmtGenerated(r.ts)}`);
+        const fresh = await extSendMessage<LocalStatsPayload>({ action: 'stats:local' });
+        setLocal(fresh);
+      })
+      .catch(e => setResetMsg(e instanceof Error ? e.message : String(e)))
+      .finally(() => setResetBusy(false));
+  };
+
   return (
     <div className="admin-view">
       <div className="cardhead" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
@@ -252,7 +294,14 @@ export function AdminView({
         <button type="button" className="btn ghost" onClick={onClose}>Close</button>
       </div>
       <SiteWideSection stats={site} loading={siteLoading} />
-      <InstallGrid stats={local} loading={localLoading && !local} error={localError} />
+      <InstallGrid
+        stats={local}
+        loading={localLoading && !local}
+        error={localError}
+        onResetLocal={onResetLocal}
+        resetBusy={resetBusy}
+        resetMsg={resetMsg}
+      />
       {engineAdminHref && (
         <p className="dim small" style={{ marginTop: 12 }}>
           <a href={engineAdminHref} target="_blank" rel="noreferrer">local engine admin</a>

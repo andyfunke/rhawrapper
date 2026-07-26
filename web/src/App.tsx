@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getDeployFolderStatus, syncJobToDeployFolder } from './deployFolderSync';
 import { downloadRunLogZip } from './exportRunLog';
+import { downloadPromptMd } from './downloadPrompt';
 import { AdminView } from './AdminView';
 import { MetricsGridTable } from './MetricsGridTable';
 import {
@@ -9,10 +10,15 @@ import {
   TokenBurnTimeline,
 } from './RunCharts';
 import {
+  BASE_TAB_TITLE,
   cyclesFromMetrics,
   displayPipelineMessage,
+  elapsedMinutesSince,
   formatHms,
+  formatRunningTabTitle,
+  SPIN_FAVICON_FRAMES,
 } from './tier1Metrics';
+import { formatPageNotifyLog, formatSwNotifyLog, type PageNotifyResult } from './notifyLog';
 import { buildRunMetricsGrid, classifyRunOutcome, runSnapshot, type RunOutcome } from '../../src/tier1/statsAggregate';
 import { VERSION as APP_VERSION } from '../../src/version';
 
@@ -125,6 +131,42 @@ function notifyBody(j: Job): string {
   if (j.phase === 'awaiting-ir-approval') return 'awaiting IR approval';
   if (j.phase === 'awaiting-build-approval') return 'awaiting build approval';
   return j.phase;
+}
+
+/**
+ * SET 29c — the single page-path Notification attempt, always logged. The
+ * hidden-tab gate (title says "only while this tab is in the background")
+ * means a visible tab skipping is by design — logged as `skipped(tab
+ * visible)`, not silence. `bypassHiddenGate` is used by gate/terminal
+ * phases (which notify even while focused) and by the Test button.
+ */
+function attemptPageNotify(
+  title: string,
+  options: NotificationOptions,
+  opts: { bypassHiddenGate?: boolean } = {},
+): { log: string; result: PageNotifyResult } {
+  const hidden = document.hidden;
+  if (typeof Notification === 'undefined') {
+    const result: PageNotifyResult = { kind: 'skipped', reason: 'unsupported' };
+    return { log: formatPageNotifyLog('unsupported', hidden, result), result };
+  }
+  const perm = Notification.permission;
+  if (perm !== 'granted') {
+    const result: PageNotifyResult = { kind: 'skipped', reason: `permission ${perm}` };
+    return { log: formatPageNotifyLog(perm, hidden, result), result };
+  }
+  if (!opts.bypassHiddenGate && !hidden) {
+    const result: PageNotifyResult = { kind: 'skipped', reason: 'tab visible' };
+    return { log: formatPageNotifyLog(perm, hidden, result), result };
+  }
+  try {
+    new Notification(title, options);
+    const result: PageNotifyResult = { kind: 'fired' };
+    return { log: formatPageNotifyLog(perm, hidden, result), result };
+  } catch (e) {
+    const result: PageNotifyResult = { kind: 'error', message: e instanceof Error ? e.message : String(e) };
+    return { log: formatPageNotifyLog(perm, hidden, result), result };
+  }
 }
 
 /** Display title used in the list (title if set, else first line / 40 chars of prompt). */
@@ -651,7 +693,7 @@ type BugReportPayload = {
 function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onCancel, onResume, onClose }: {
   t1: Tier1Status | null;
   /** Prompt epochs for this project, oldest first: each submission to the queue. */
-  epochs: { ts: string; model?: string | null; prompt: string }[];
+  epochs: { id?: string | null; ts: string; model?: string | null; prompt: string }[];
   /** Pipeline-log epochs (same queue), oldest first — prior runs lazy-load via tier1:record. */
   pipelineEpochs: Tier1PipelineEpoch[];
   busy: boolean;
@@ -662,8 +704,9 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   onClose: () => void;
 }) {
   const [nextPrompt, setNextPrompt] = useState('');
-  const [, forceTick] = useState(0);
+  const [tick, forceTick] = useState(0);
   const logRef = useRef<HTMLDivElement | null>(null);
+  const faviconFrameRef = useRef(0);
   const [priorEvents, setPriorEvents] = useState<Record<string, Tier1LogEvent[]>>({});
   const [logOpen, setLogOpen] = useState(!!t1?.running || !t1?.summary);
   const [reportOpen, setReportOpen] = useState(false);
@@ -775,6 +818,29 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by pipelineEpochKey
   }, [logOpen, pipelineEpochKey]);
   const startTs = t1?.startedAt || t1?.metrics?.startedAt || events[0]?.ts || new Date().toISOString();
+  // SET 29b — tab-stub indicator: prefix document.title while the run is
+  // live (load-bearing — visible from any other tab). Restored the moment
+  // the run stops, and as an unmount safety net below.
+  useEffect(() => {
+    if (!t1?.running) { document.title = BASE_TAB_TITLE; return; }
+    document.title = formatRunningTabTitle(elapsedMinutesSince(startTs));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `tick` drives the per-minute re-render
+  }, [t1?.running, startTs, tick]);
+  // Favicon spin (enhancement only — title prefix above is the load-bearing part).
+  useEffect(() => {
+    const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (!link || !t1?.running) return;
+    const original = link.href;
+    faviconFrameRef.current = 0;
+    link.href = SPIN_FAVICON_FRAMES[0];
+    const t = setInterval(() => {
+      faviconFrameRef.current = (faviconFrameRef.current + 1) % SPIN_FAVICON_FRAMES.length;
+      link.href = SPIN_FAVICON_FRAMES[faviconFrameRef.current];
+    }, 500);
+    return () => { clearInterval(t); link.href = original; };
+  }, [t1?.running]);
+  // Unmount safety net: never leave the tab stuck showing a stale "⟳ Nm" title.
+  useEffect(() => () => { document.title = BASE_TAB_TITLE; }, []);
   const priorEventCount = pipelineEpochs
     .filter(ep => !ep.isCurrent)
     .reduce((n, ep) => n + (priorEvents[ep.id]?.length ?? 0), 0);
@@ -985,7 +1051,16 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
         return (
         <div className="card" style={{ marginBottom: 14 }}>
           <div className="cardhead">
-            <b>Run metrics</b>{m.live ? <span className="spin" style={{ marginLeft: 6 }}>· live</span> : null}
+            <b>Run metrics</b>
+            {ongoing && (
+              <span
+                className="dim small"
+                title="Resets to zero at the start of every compile — this project's prior epochs are not summed in here"
+              >
+                this epoch
+              </span>
+            )}
+            {m.live ? <span className="spin" style={{ marginLeft: 6 }}>· live</span> : null}
             {m.model ? <span className="deps">{m.model}</span> : null}
           </div>
           <MetricsGridTable
@@ -1169,6 +1244,15 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                     <span className="loglabel" style={{ color: 'var(--ink)', whiteSpace: 'pre-wrap' }}>{line || '\u00a0'}</span>
                   </div>
                 ))}
+                <div style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="ghostbtn"
+                    onClick={() => downloadPromptMd(ep.id ?? t1?.id ?? null, ep.prompt)}
+                  >
+                    Download prompt
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1344,6 +1428,11 @@ export function App() {
   const [autopilot, setAutopilot] = useState(false);
   const [notifyNew, setNotifyNew] = useState(false);
   const [notifyDenied, setNotifyDenied] = useState(false);
+  // SET 29c — notification authentication + invocation logging: every
+  // attempt on either path (page / SW) is logged so a blocked or gated
+  // notification reads as a reason instead of silence.
+  const [notifyLog, setNotifyLog] = useState<string[]>([]);
+  const [notifyTestBusy, setNotifyTestBusy] = useState(false);
   const [meta, setMeta] = useState<Meta | null>(null);
   const [extStatus, setExtStatus] = useState<ExtStatus>('unknown');
   const [extBannerDismissed, setExtBannerDismissed] = useState(false);
@@ -1494,22 +1583,23 @@ export function App() {
 
   // Browser notifications: every pipeline stage switch notifies; gates and
   // terminal phases (the user is being prompted) notify even with the tab
-  // focused. Routine switches only fire while the tab is hidden.
+  // focused. Routine switches only fire while the tab is hidden. SET 29c —
+  // every attempt is logged (fired / skipped(reason) / error) so a blocked
+  // OS notification or the hidden-tab gate reads as a reason, not silence.
   useEffect(() => {
-    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     for (const j of jobs) {
       const key = `${j.id}:${j.phase}`;
       if (notifiedRef.current.has(key)) continue;
-      const prompting = NOTIFY_PHASES.has(j.phase) || j.phase.startsWith('awaiting-');
-      if (!prompting && !document.hidden) { notifiedRef.current.add(key); continue; }
       notifiedRef.current.add(key);
-      try {
-        new Notification(`RHA Wrapper — ${jobDisplayTitle(j)}`, {
-          body: prompting ? `⚠ input needed: ${notifyBody(j)}` : notifyBody(j),
-          tag: key,
-        });
-      } catch { /* ignore */ }
+      const prompting = NOTIFY_PHASES.has(j.phase) || j.phase.startsWith('awaiting-');
+      const { log } = attemptPageNotify(
+        `RHA Wrapper — ${jobDisplayTitle(j)}`,
+        { body: prompting ? `⚠ input needed: ${notifyBody(j)}` : notifyBody(j), tag: key },
+        { bypassHiddenGate: prompting },
+      );
+      pushNotifyLog(log);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- pushNotifyLog is a stable setState wrapper
   }, [jobs]);
 
   // Ask for notification permission on the FIRST user gesture (a bare
@@ -1545,6 +1635,38 @@ export function App() {
       return;
     }
     setNotifyNew(true);
+  };
+
+  const pushNotifyLog = (line: string) => setNotifyLog(prev => [line, ...prev].slice(0, 30));
+
+  // SET 29c — Test notification button: fires BOTH paths immediately,
+  // bypassing the hidden-tab gate, so OS-level blocking (or the gate itself)
+  // shows up as a logged reason instead of nothing happening.
+  const runNotifyTest = async () => {
+    setNotifyTestBusy(true);
+    const lines: string[] = [];
+    const page = attemptPageNotify(
+      'RHA Wrapper — test notification',
+      { body: 'Page path (Web Notifications API) — this fired from the open tab.' },
+      { bypassHiddenGate: true },
+    );
+    lines.push(page.log);
+    if (extStatus === 'present' || extStatus === 'outdated') {
+      try {
+        const r = await extSendMessage<{ id?: string; error?: string }>({
+          action: 'tier1:notify',
+          title: 'Test notification',
+          message: 'SW path — this fired from the extension service worker.',
+        });
+        lines.push(formatSwNotifyLog(r));
+      } catch (e) {
+        lines.push(formatSwNotifyLog({ error: e instanceof Error ? e.message : String(e) }));
+      }
+    } else {
+      lines.push('notify(sw): skipped(extension not installed)');
+    }
+    setNotifyLog(prev => [...lines, ...prev].slice(0, 30));
+    setNotifyTestBusy(false);
   };
 
   const createJob = async () => {
@@ -1721,8 +1843,21 @@ export function App() {
           />
           🔔 Browser notifications
         </label>
+        <button type="button" className="ghostbtn" disabled={notifyTestBusy} onClick={() => void runNotifyTest()}>
+          {notifyTestBusy ? 'Testing…' : 'Test notification'}
+        </button>
         {notifyDenied && (
           <p className="notifydeny dim small">Notifications blocked in this browser — enable them in site settings to use this.</p>
+        )}
+        {notifyLog.length > 0 && (
+          <details className="dim small" style={{ width: '100%', margin: '2px 0 0' }}>
+            <summary>Notification log — {notifyLog.length} attempt{notifyLog.length === 1 ? '' : 's'}</summary>
+            <p className="dim small" style={{ margin: '4px 0' }}>
+              macOS: Chrome must also be allowed in System Settings → Notifications, or every attempt above
+              still logs but nothing appears on screen.
+            </p>
+            <pre className="small" style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{notifyLog.join('\n')}</pre>
+          </details>
         )}
         <button
           className="primary"
@@ -1856,9 +1991,9 @@ export function App() {
               const chain = webRuns
                 .filter(r => (r.projectId || r.id) === pid && r.prompt)
                 .slice().reverse(); // index is newest-first
-              const eps = chain.map(r => ({ ts: r.ts, model: r.model, prompt: r.prompt! }));
+              const eps = chain.map(r => ({ id: r.id as string | null | undefined, ts: r.ts, model: r.model, prompt: r.prompt! }));
               if (t1?.prompt && !chain.some(r => r.id === t1.id)) {
-                eps.push({ ts: t1.events?.[0]?.ts ?? new Date().toISOString(), model: t1.model, prompt: t1.prompt });
+                eps.push({ id: t1.id ?? null, ts: t1.events?.[0]?.ts ?? new Date().toISOString(), model: t1.model, prompt: t1.prompt });
               }
               return eps;
             })()}

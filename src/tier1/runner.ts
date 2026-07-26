@@ -22,6 +22,7 @@ import { converge } from '../core/bounded';
 import { assembleTestFile } from '../core/irScaffold';
 import type { IRCaseGen, IRParts } from '../core/irScaffold';
 import {
+  attributeBoundaryFault,
   attributeEvalCrash,
   attributeEvalCrashDetailed,
   caseSyntaxErrors,
@@ -55,6 +56,7 @@ import { formatRepairOracleHint } from './repairOracle.generated';
 import {
   assembleSuperbuffer,
   draftCladePromotion,
+  formatCladeCandidateMessage,
   formatSuperbufferForPrompt,
   freeformPatternKey,
   isNoHandlerClass,
@@ -68,6 +70,7 @@ import {
 } from './planSuite';
 import type { PlannedCase } from './planSuite';
 import { applyTemplates } from './testgen';
+import { formatFillBatchTargets, formatFillDropMessage } from './fillHonesty';
 import { classifyCaseClade, cladeRatio, rebindCladeBody } from './clades';
 import {
   PERMUTATION_TEMPS,
@@ -132,6 +135,17 @@ export interface Tier1Metrics {
   bugsObserved: number;
   bugsPatched: number;
   bugsRemaining: number;
+  /**
+   * SET 31c — distinct artifact faults (crash-class findings collapsed by
+   * normalized crash signature). One artifact fault may affect many features;
+   * `bugsObserved`/`bugsRemaining` dedupe crash entries by signature so
+   * "N failing features with the same regex crash" reports as 1 fault, not N
+   * bugs. Assertion failures remain per-case.
+   */
+  artifactFaults: number;
+  artifactFaultsRemaining: number;
+  /** SET 31c — total feature count affected across all artifact faults. */
+  artifactFaultsAffectedFeatures: number;
 }
 
 /** SET 3c — intent provenance chain per planned case. */
@@ -236,6 +250,7 @@ export async function runTier1Job(opts: {
     permBatches: 0, permCandidates: 0, permImproved: 0,
     superbufferDraws: 0, superbufferWins: 0,
     bugsObserved: 0, bugsPatched: 0, bugsRemaining: 0,
+    artifactFaults: 0, artifactFaultsRemaining: 0, artifactFaultsAffectedFeatures: 0,
   };
   const provenance: CaseProvenance[] = [];
   const log: Tier1Event[] = [];
@@ -246,8 +261,13 @@ export async function runTier1Job(opts: {
   // SET 17 — freeform pattern success counts for clade-promotion proposals.
   const freeformWinCounts = new Map<string, number>();
   // SET 6b — distinct (featureId, caseName) failures across the whole run.
+  // SET 31c — crashes dedupe by normalized crash signature (one artifact
+  // fault may affect many features; count it once). Assertions stay per case.
   const observedBugKeys = new Set<string>();
   const remainingBugKeys = new Set<string>();
+  // SET 31c — normalized crash signature → feature ids that ever tripped it.
+  const artifactFaultAffects = new Map<string, Set<string>>();
+  const artifactFaultRemainingSigs = new Set<string>();
   const bail = () => {
     if (opts.isCancelled?.()) throw new Error('cancelled by user');
   };
@@ -312,6 +332,12 @@ export async function runTier1Job(opts: {
     bail();
     let content: string | null = null;
     let parts: IRParts | undefined;
+    // SET 28b — honest fill-attempt accounting per planned case: every batch
+    // that TARGETS a case counts as one "batch draw"; every model call that
+    // actually attempted it (one per permutation temp) counts as one "attempt".
+    // Drop messages read from these maps — never claim retries that didn't happen.
+    const fillAttempts = new Map<string, number>();
+    const fillBatchDraws = new Map<string, number>();
 
     // SET 2a — binding plan (0 tokens). Model never authors the case list or imports.
     // SET 4c / 15 — drop fully deferred licenses; keep mixed items (partial clause).
@@ -377,6 +403,11 @@ export async function runTier1Job(opts: {
     for (let i = 0; i < fill.holes.length; i += 3) {
       bail();
       const batch = fill.holes.slice(i, i + 3);
+      // SET 28b — name every case this batch targets BEFORE drawing, so a
+      // dropped case always has ≥1 attempt event naming it even if every
+      // draw in the batch subsequently throws.
+      for (const h of batch) fillBatchDraws.set(h.name, (fillBatchDraws.get(h.name) ?? 0) + 1);
+      emit('ir', feature.id, formatFillBatchTargets(batch.map(h => h.name)));
       // SET 17 — freeform planned cases get a superbuffer instead of naked draws.
       let irSuperbuffer = '';
       {
@@ -418,13 +449,16 @@ export async function runTier1Job(opts: {
       try {
         const cands: PermutationCandidate<IRCaseGen[]>[] = [];
         metrics.permBatches++;
-        for (const temp of PERMUTATION_TEMPS) {
+        for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
+          const temp = PERMUTATION_TEMPS[ci]!;
           bail();
           metrics.permutationDraws++;
           metrics.permCandidates++;
           metrics.irGenAttempts++;
+          for (const h of batch) fillAttempts.set(h.name, (fillAttempts.get(h.name) ?? 0) + 1);
           const fixed = await opts.llm.fixTestCases(
-            spec, feature, holeReq, [], trialParts.imports, { temperature: temp },
+            spec, feature, holeReq, [], trialParts.imports,
+            { temperature: temp, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
           );
           // SET 5a — bind by INDEX; returned name is advisory only.
           const bound = bindFixTestCases(
@@ -476,11 +510,14 @@ export async function runTier1Job(opts: {
             const n = (freeformWinCounts.get(pk) ?? 0) + 1;
             freeformWinCounts.set(pk, n);
             if (shouldProposeCladePromotion(n)) {
-              opts.onCladeCandidate?.(draftCladePromotion({
+              const proposal = draftCladePromotion({
                 patternKey: pk, featureId: feature.id, wins: n,
                 stubSketch: feature.stubs[0]?.content,
                 caseBody: pick.picked.value[0]?.body,
-              }));
+                source: 'in-run-win',
+              });
+              emit('ir', feature.id, formatCladeCandidateMessage(proposal));
+              opts.onCladeCandidate?.(proposal);
             }
           }
           emit('ir', feature.id, permutationEvent(pick));
@@ -515,7 +552,8 @@ export async function runTier1Job(opts: {
         }
       } catch (e) {
         emit('ir', feature.id,
-          `per-case fill failed: ${e instanceof Error ? e.message : String(e)}`);
+          `per-case fill failed for [${batch.map(h => `"${h.name}"`).join(', ')}]: `
+          + `${e instanceof Error ? e.message : String(e)}`);
       }
     }
 
@@ -528,10 +566,14 @@ export async function runTier1Job(opts: {
     // whenever the plan-bound path left required cases unfilled.
     let fixtureContent: string | null = null;
     if (missing.length) {
+      emit('ir', feature.id, formatFillBatchTargets(missing.map(p => p.name), 'fallback'));
+      for (const p of missing) fillBatchDraws.set(p.name, (fillBatchDraws.get(p.name) ?? 0) + 1);
       for (let attempt = 0; attempt < gates.irAttempts; attempt++) {
         bail();
+        for (const p of missing) fillAttempts.set(p.name, (fillAttempts.get(p.name) ?? 0) + 1);
         const out = await opts.llm.generateTests(spec, feature,
-          `Plan-bound fallback. Required cases: ${plan.cases.map(c => `${c.kind}:${c.name}`).join(', ')}`);
+          `Plan-bound fallback. Required cases: ${plan.cases.map(c => `${c.kind}:${c.name}`).join(', ')}`,
+          { attempt: attempt + 1 });
         if (out.parts?.cases.length) {
           for (const c of out.parts.cases) {
             const planned = plan.cases.find(p => caseNamesMatch(p.name, c.name));
@@ -593,9 +635,13 @@ export async function runTier1Job(opts: {
               const c = trialParts.cases.find(x => caseNamesMatch(x.name, pp.name))!;
               return { name: c.name, kind: c.kind, errors: [pp.error] };
             });
+            for (const r of redrawReq) {
+              fillAttempts.set(r.name, (fillAttempts.get(r.name) ?? 0) + 1);
+              fillBatchDraws.set(r.name, (fillBatchDraws.get(r.name) ?? 0) + 1);
+            }
             const fixed = await opts.llm.fixTestCases(
               spec, feature, redrawReq, [], trialParts.imports,
-              { temperature: TEMPS[Math.min(redraw + 1, TEMPS.length - 1)] },
+              { temperature: TEMPS[Math.min(redraw + 1, TEMPS.length - 1)], attempt: redraw + 1 },
             );
             metrics.irGenAttempts++;
             // SET 5a — index-bind redraw results to requested pinpoints.
@@ -626,9 +672,14 @@ export async function runTier1Job(opts: {
       }
     }
 
+    // SET 28b — the drop message states the TRUE attempt count; never claim
+    // retries that didn't happen. A case with 0 recorded attempts never had
+    // a batch draw target it at all (plan exceeded fill budget), which is a
+    // different, more honest failure than "tried and failed".
     for (const m of plan.cases.filter(p => !trialParts.cases.some(c => c.name === p.name))) {
-      problems.push(`${feature.id}: planned case "${m.name}" unfilled after retries — dropped (coverage reduced)`);
-      emit('ir', feature.id, `planned case "${m.name}" unfilled after retries — dropped (coverage reduced)`);
+      const msg = formatFillDropMessage(m.name, fillAttempts.get(m.name) ?? 0, fillBatchDraws.get(m.name) ?? 0);
+      problems.push(`${feature.id}: ${msg}`);
+      emit('ir', feature.id, msg);
     }
 
     if (!trialParts.cases.length) {
@@ -755,7 +806,23 @@ export async function runTier1Job(opts: {
             e.message,
           );
           if (detailed.file) cls.detail.file = detailed.file;
-          else if (detailed.miss) emit('rha', feature.id, detailed.miss);
+          else if (detailed.miss) {
+            emit('rha', feature.id, detailed.miss);
+            // SET 31b — recursive seam attribution (no heal yet — that
+            // happens where mechanical fixes are applied). Setting
+            // detail.file to the left module of the pair pins the ladder
+            // to a real target rather than leaving the crash unattributed.
+            const boundary = attributeBoundaryFault(
+              artifactFiles(),
+              { path: feature.testFile, content: frozenContent },
+              e.message,
+              null,
+            );
+            if (boundary) {
+              emit('rha', feature.id, boundary.event);
+              if (boundary.pair) cls.detail.file = boundary.pair[0];
+            }
+          }
         }
         return { ...e, crash: isCrash, cls };
       });
@@ -773,6 +840,39 @@ export async function runTier1Job(opts: {
         metrics.mechanicalFixes++;
         metrics.substrateFixes++;
       }
+    };
+
+    /**
+     * SET 31b — try to attribute a boundary-fault crash (miss path where
+     * every single-module probe is clean but the concat crashes) and heal
+     * via delimiter-oracle candidate edits at the tail of A / head of B.
+     * Zero tokens. Returns true when at least one seam fix was applied.
+     */
+    const tryBoundaryHeal = (
+      featureId: string,
+      testFile: string,
+      frozenContent: string,
+      crashMessage: string,
+    ): boolean => {
+      const suiteFile: GeneratedFile = { path: testFile, content: frozenContent };
+      const result = attributeBoundaryFault(
+        artifactFiles(),
+        suiteFile,
+        crashMessage,
+        applyDelimiterOracle,
+      );
+      if (!result) return false;
+      emit('rha', featureId, result.event);
+      if (!result.fixes || !result.fixes.length) return false;
+      const classKey = `boundary-fault|${result.pair ? result.pair.join('⨝') : ''}`;
+      applyMechFixes(
+        result.fixes.map(fx => ({ ...fx, classKey })),
+        featureId,
+        testFile,
+      );
+      emit('rha', featureId, `substrate: ${classKey} → fixed (0 tok)`);
+      opts.onLesson?.(distillLesson(classKey, crashMessage, `boundary seam-heal ${result.pair?.join(' ⨝ ') ?? ''}`));
+      return true;
     };
 
     /**
@@ -858,6 +958,12 @@ export async function runTier1Job(opts: {
           liveCls.detail.file = detailed.file;
         } else if (detailed.miss) {
           emit('rha', null, detailed.miss);
+          // SET 31b — recursive seam attribution + spot-heal (0 tok). If the
+          // fix survives whole-program re-probe, propagate + un-park.
+          if (tryBoundaryHeal(sample.id, sample.testFile, frozenContent, live.crashed)) {
+            unparkBySignature(sig);
+            return true;
+          }
         }
       }
       const suiteFile: GeneratedFile = { path: sample.testFile, content: frozenContent };
@@ -1064,11 +1170,25 @@ export async function runTier1Job(opts: {
               const again = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen });
               const againCls = classifyMeasure(feature, again, frozen)[0]?.cls ?? c0;
               if (!crashRepairPrecondition(againCls, artifactFiles(), suiteFile)) {
-                parked.set(feature.id, { sig: normalizeCrashSignature(pre.crashed) });
-                problems.push(`${feature.id}: crash|unattributed`);
-                metrics.passesPerFeature[feature.id] = 0;
-                emit('rha', feature.id, 'blocked-crash: parked (crash|unattributed)');
-                continue;
+                // SET 31b — last-chance recursive seam attribution + heal.
+                // If a boundary pair is found and a delimiter-oracle spot-heal
+                // survives the whole-program re-probe, un-park and re-measure.
+                if (tryBoundaryHeal(feature.id, feature.testFile, frozen, again.crashed ?? pre.crashed)) {
+                  frozen = frozenByFeature.get(feature.id) ?? frozen;
+                  const post = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen });
+                  if (!post.crashed && post.failures.length === 0) {
+                    metrics.passesPerFeature[feature.id] = 0;
+                    emit('auth', feature.id, 'converged in 0 passes');
+                    await remeasureParked();
+                    continue;
+                  }
+                } else {
+                  parked.set(feature.id, { sig: normalizeCrashSignature(pre.crashed) });
+                  problems.push(`${feature.id}: crash|unattributed`);
+                  metrics.passesPerFeature[feature.id] = 0;
+                  emit('rha', feature.id, 'blocked-crash: parked (crash|unattributed)');
+                  continue;
+                }
               }
               void fixed;
             }
@@ -1093,7 +1213,15 @@ export async function runTier1Job(opts: {
         for (const name of [...failStreak.keys()]) if (!failing.has(name)) failStreak.delete(name);
         for (const e of errs) tabu.add(`${e.name === '__suite__' ? '' : e.name + ': '}${e.message.split('\n')[0].slice(0, 160)}`);
         for (const e of errs) {
-          observedBugKeys.add(`${feature.id}|${e.crash ? '__suite__' : e.name}`);
+          if (e.crash) {
+            const sig = normalizeCrashSignature(e.message);
+            observedBugKeys.add(`crash-sig|${sig}`);
+            let set = artifactFaultAffects.get(sig);
+            if (!set) { set = new Set(); artifactFaultAffects.set(sig, set); }
+            set.add(feature.id);
+          } else {
+            observedBugKeys.add(`${feature.id}|${e.name}`);
+          }
         }
         emit('auth', feature.id, describeErrs(errs, r.total));
         return errs;
@@ -1117,13 +1245,26 @@ export async function runTier1Job(opts: {
           : { bugClass: 'test-failure' as const, file: feature.files[0] ?? '', line: null, message: e.message, featureId: feature.id, testName: e.name };
       });
 
-      const parkFeature = (sig: string) => {
+      const parkFeature = (sig: string): boolean => {
+        // SET 31b — last-chance boundary heal before we abort the ladder.
+        // Signature is the normalized crash class, but we still have the
+        // most recent crash message via the current measure — use it if the
+        // failStreak/prevClasses maps captured one.
+        const lastCrashMsg = [...prevClasses.entries()]
+          .filter(([k]) => k === sig || k.startsWith('boundary-fault|') || k === 'crash|suite')
+          .map(([, m]) => m)[0]
+          ?? [...prevClasses.values()][0];
+        if (lastCrashMsg && tryBoundaryHeal(feature.id, feature.testFile, frozen!, lastCrashMsg)) {
+          frozen = frozenByFeature.get(feature.id) ?? frozen;
+          return true;
+        }
         abortLadder = true;
         parked.set(feature.id, { sig });
         if (!problems.some(p => p.startsWith(`${feature.id}: crash|unattributed`))) {
           problems.push(`${feature.id}: crash|unattributed`);
         }
         emit('rha', feature.id, 'blocked-crash: parked (crash|unattributed)');
+        return false;
       };
 
       const outcome = await converge<AuthErr>({
@@ -1160,7 +1301,11 @@ export async function runTier1Job(opts: {
                   if (file) c.detail.file = file;
                 }
                 if (!crashRepairPrecondition(c, artifactFiles(), suiteFile)) {
-                  parkFeature(c.classKey);
+                  if (parkFeature(c.classKey)) {
+                    // SET 31b — boundary heal applied; feature stays in ladder.
+                    mechApplied = true;
+                    continue;
+                  }
                   crashRefusedBlock = true;
                   break;
                 }
@@ -1198,7 +1343,10 @@ export async function runTier1Job(opts: {
                 emit('rha', feature.id,
                   `substrate: ${c.classKey} → refused(probe-failed) (0 tok)`);
                 if (isCrashClass(c.kind) && !crashRepairPrecondition(c, artifactFiles(), suiteFile)) {
-                  parkFeature(c.classKey);
+                  if (parkFeature(c.classKey)) {
+                    mechApplied = true;
+                    continue;
+                  }
                   crashRefusedBlock = true;
                   break;
                 }
@@ -1263,11 +1411,13 @@ export async function runTier1Job(opts: {
                 if (stillBroken.length) {
                   const stillReq = withOracleHints(stillBroken);
                   const cands: PermutationCandidate<IRCaseGen[]>[] = [];
-                  for (const t of PERMUTATION_TEMPS) {
+                  for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
+                    const t = PERMUTATION_TEMPS[ci]!;
                     bail();
                     metrics.permutationDraws++;
                     const fixed = await opts.llm.fixTestCases(
-                      spec, feature, stillReq, [], parts.imports, { temperature: t },
+                      spec, feature, stillReq, [], parts.imports,
+                      { temperature: t, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
                     );
                     const bound = bindFixTestCases(stillBroken, fixed.cases);
                     metrics.mechanicalFixes += bound.unwrapFixes;
@@ -1343,11 +1493,13 @@ export async function runTier1Job(opts: {
                 if (stillBroken.length) {
                   const stillReq = withOracleHints(stillBroken);
                   const cands: PermutationCandidate<IRCaseGen[]>[] = [];
-                  for (const t of PERMUTATION_TEMPS) {
+                  for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
+                    const t = PERMUTATION_TEMPS[ci]!;
                     bail();
                     metrics.permutationDraws++;
                     const fixed = await opts.llm.fixTestCases(
-                      spec, feature, stillReq, [], parts.imports, { temperature: t },
+                      spec, feature, stillReq, [], parts.imports,
+                      { temperature: t, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
                     );
                     const bound = bindFixTestCases(stillBroken, fixed.cases);
                     metrics.mechanicalFixes += bound.unwrapFixes;
@@ -1394,7 +1546,10 @@ export async function runTier1Job(opts: {
 
           const focusCrash = classified.find(c => isCrashClass(c.kind));
           if (focusCrash && !crashRepairPrecondition(focusCrash, artifactFiles(), suiteFile)) {
-            parkFeature(focusCrash.classKey);
+            if (parkFeature(focusCrash.classKey)) {
+              // SET 31b — boundary heal applied; feature stays alive.
+              return;
+            }
             return;
           }
 
@@ -1459,13 +1614,20 @@ export async function runTier1Job(opts: {
             : null;
           try {
             metrics.permBatches++;
-            for (const t of PERMUTATION_TEMPS) {
+            for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
+              const t = PERMUTATION_TEMPS[ci]!;
               bail();
               restoreOwned();
               metrics.permutationDraws++;
               metrics.permCandidates++;
               metrics.repairDraws++;
-              let fresh = await opts.llm.repair(input, { temperature: t });
+              let fresh = await opts.llm.repair(input, {
+                temperature: t,
+                candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length },
+                attempt: pass,
+                attemptLabel: 'pass',
+                purpose: focusKey ?? 'all',
+              });
               applyFiles(fresh);
               let r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
               if (r.crashed && /transpile |Invalid or unexpected token|Unexpected token|Invalid regular expression/i.test(r.crashed)) {
@@ -1527,10 +1689,10 @@ export async function runTier1Job(opts: {
                     featureId: feature.id,
                     wins: n,
                     stubSketch: feature.stubs[0]?.content,
+                    source: 'in-run-win',
                   });
                   opts.onCladeCandidate?.(proposal);
-                  emit('rha', feature.id,
-                    `superbuffer: clade-promotion proposed (${pk}, ${n} wins)`);
+                  emit('rha', feature.id, formatCladeCandidateMessage(proposal));
                 }
               }
             }
@@ -1566,7 +1728,13 @@ export async function runTier1Job(opts: {
             metrics.freshDraws++;
             const fresh = await opts.llm.generateImplementation(
               spec, feature, frozen!, depContextOf(feature),
-              { temperature: 1.0, avoid: [...tabu].slice(-20).map(t => `- ${t}`).join('\n') },
+              {
+                temperature: 1.0,
+                avoid: [...tabu].slice(-20).map(t => `- ${t}`).join('\n'),
+                purpose: `entropy reset: ${feature.files.join(', ')}`,
+                attempt: pass,
+                attemptLabel: 'pass',
+              },
             );
             applyFiles(fresh);
             return true;
@@ -1580,7 +1748,16 @@ export async function runTier1Job(opts: {
       metrics.passesTotal += outcome.passes;
       metrics.passesPerFeature[feature.id] = outcome.passes;
       for (const e of outcome.errors) {
-        remainingBugKeys.add(`${feature.id}|${e.crash ? '__suite__' : e.name}`);
+        if (e.crash) {
+          const sig = normalizeCrashSignature(e.message);
+          remainingBugKeys.add(`crash-sig|${sig}`);
+          artifactFaultRemainingSigs.add(sig);
+          let set = artifactFaultAffects.get(sig);
+          if (!set) { set = new Set(); artifactFaultAffects.set(sig, set); }
+          set.add(feature.id);
+        } else {
+          remainingBugKeys.add(`${feature.id}|${e.name}`);
+        }
       }
       if (parked.has(feature.id)) {
         // crash|unattributed already recorded
@@ -1595,12 +1772,19 @@ export async function runTier1Job(opts: {
     }
 
     await remeasureParked();
-    for (const [id] of parked) {
+    for (const [id, entry] of parked) {
       if (!problems.some(p => p.startsWith(`${id}: crash|unattributed`))) {
         problems.push(`${id}: crash|unattributed`);
       }
-      remainingBugKeys.add(`${id}|__suite__`);
-      observedBugKeys.add(`${id}|__suite__`);
+      // SET 31c — parked entries collapse into their crash signature. One
+      // artifact fault affecting N features → 1 bug, not N.
+      const sig = entry.sig;
+      remainingBugKeys.add(`crash-sig|${sig}`);
+      observedBugKeys.add(`crash-sig|${sig}`);
+      artifactFaultRemainingSigs.add(sig);
+      let set = artifactFaultAffects.get(sig);
+      if (!set) { set = new Set(); artifactFaultAffects.set(sig, set); }
+      set.add(id);
     }
   } else {
     emit('auth', null, 'no suite runner available — artifact NOT authenticated (frozen suites were not executed)');
@@ -1609,13 +1793,24 @@ export async function runTier1Job(opts: {
 
   const files = artifactFiles();
   metrics.elapsedMs = Date.now() - startedAt;
-  // SET 6b — observed = distinct ever-failing; remaining = distinct final; patched = obs − rem.
+  // SET 6b / 31c — observed = distinct ever-failing (crashes deduped by
+  // signature); remaining = distinct final; patched = obs − rem. Artifact
+  // faults counted separately for the honest "1 fault affects N features".
   metrics.bugsObserved = observedBugKeys.size;
   metrics.bugsRemaining = remainingBugKeys.size;
   metrics.bugsPatched = Math.max(0, metrics.bugsObserved - metrics.bugsRemaining);
+  metrics.artifactFaults = artifactFaultAffects.size;
+  metrics.artifactFaultsRemaining = artifactFaultRemainingSigs.size;
+  metrics.artifactFaultsAffectedFeatures = [...artifactFaultAffects.values()]
+    .reduce((n, set) => n + set.size, 0);
+  const remainingAffected = [...artifactFaultRemainingSigs]
+    .reduce((n, s) => n + (artifactFaultAffects.get(s)?.size ?? 0), 0);
+  const faultSuffix = metrics.artifactFaultsRemaining > 0
+    ? `, ${metrics.artifactFaultsRemaining} artifact fault${metrics.artifactFaultsRemaining === 1 ? '' : 's'} affecting ${remainingAffected} feature${remainingAffected === 1 ? '' : 's'}`
+    : '';
   emit('done', null,
     `${built.size} files built, ${frozenTests.length} suites frozen, ${problems.length} problems — `
-    + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched, `
+    + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched${faultSuffix}, `
     + `${Math.round(metrics.elapsedMs / 1000)}s`);
   if (deferred.length) {
     const caps = [...new Set(deferred.map(d => d.capability))].sort().join(', ');

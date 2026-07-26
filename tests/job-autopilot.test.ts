@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveJobAutopilot } from '../src/server/jobAutopilot';
+import { resolveBootstrapChoice } from '../src/server/bootstrapPrecedence';
 
 describe('SET 23c resolveJobAutopilot', () => {
   it('omitted autopilot falls back to autopilotDefault', () => {
@@ -17,20 +18,59 @@ describe('SET 23c resolveJobAutopilot', () => {
   });
 });
 
-describe('SET 23e MOCK_LLM precedence', () => {
-  it('documents that MOCK_LLM is checked before providers.json in bootstrap', async () => {
-    // Source-level invariant: the mock branch must appear before primaryOperator()
-    // preference in bootstrapConnectionFromEnv.
+describe('SET 23e / R1 MOCK_LLM precedence', () => {
+  it('documents that bootstrapConnectionFromEnv delegates to resolveBootstrapChoice', async () => {
+    // Source-level sanity: bootstrapConnectionFromEnv must not re-implement its
+    // own if/else precedence inline — it defers to the tested pure function.
     const fs = await import('node:fs');
     const path = await import('node:path');
     const src = fs.readFileSync(
       path.resolve('src/server/index.ts'),
       'utf8',
     );
-    const mockIdx = src.indexOf("if (process.env.MOCK_LLM === '1')");
-    const persistIdx = src.indexOf('Prefer already-persisted verified operator');
-    expect(mockIdx).toBeGreaterThan(0);
-    expect(persistIdx).toBeGreaterThan(0);
-    expect(mockIdx).toBeLessThan(persistIdx);
+    expect(src).toContain('resolveBootstrapChoice({');
+  });
+
+  it('actual behavior: MOCK_LLM=1 wins even with a persisted, verified providers.json operator', () => {
+    // The regression this guards against: booting with MOCK_LLM=1 set but a
+    // real LM Studio / Claude operator already persisted from a prior run —
+    // meta must report mock, and no provider verification/connection is
+    // attempted against the persisted host.
+    expect(resolveBootstrapChoice({
+      mockLlm: true,
+      hasPersistedOperator: true,
+      localLlmEnv: true,
+      claudeKeyPresent: true,
+      claudeModelPresent: true,
+    })).toBe('mock');
+  });
+
+  it('actual behavior: without MOCK_LLM, a persisted operator wins over LOCAL_LLM/Claude env', () => {
+    expect(resolveBootstrapChoice({
+      mockLlm: false,
+      hasPersistedOperator: true,
+      localLlmEnv: true,
+      claudeKeyPresent: true,
+      claudeModelPresent: true,
+    })).toBe('persisted');
+  });
+
+  it('actual behavior: falls through to LOCAL_LLM, then Claude, then none', () => {
+    expect(resolveBootstrapChoice({
+      mockLlm: false, hasPersistedOperator: false, localLlmEnv: true,
+      claudeKeyPresent: true, claudeModelPresent: true,
+    })).toBe('local-env');
+    expect(resolveBootstrapChoice({
+      mockLlm: false, hasPersistedOperator: false, localLlmEnv: false,
+      claudeKeyPresent: true, claudeModelPresent: true,
+    })).toBe('claude-env');
+    expect(resolveBootstrapChoice({
+      mockLlm: false, hasPersistedOperator: false, localLlmEnv: false,
+      claudeKeyPresent: true, claudeModelPresent: false,
+    })).toBe('none');
+    expect(resolveBootstrapChoice({
+      mockLlm: false, hasPersistedOperator: false, localLlmEnv: false,
+      claudeKeyPresent: false, claudeModelPresent: false,
+    })).toBe('none');
   });
 });

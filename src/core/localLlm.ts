@@ -22,6 +22,7 @@ import type {
   RepairInput,
   UsageSink,
 } from './types';
+import { formatLlmCallEvent } from './llmCallLog';
 import {
   BUILD_SYSTEM,
   ENCODE_SYSTEM,
@@ -310,11 +311,14 @@ export class LocalLlmClient implements LlmClient {
     system: string,
     user: string,
     schema: object,
-    temperature?: number,
+    defaultPurpose: string,
+    opts?: DrawOpts,
   ): Promise<T> {
     await this.waitIfPaused();
     if (this.isCancelled?.()) throw new Error('cancelled by user');
 
+    const temperature = opts?.temperature;
+    const purpose = opts?.purpose ?? defaultPurpose;
     const model = await this.modelPromise;
     const started = Date.now();
 
@@ -390,6 +394,16 @@ export class LocalLlmClient implements LlmClient {
       // Do not throw — next call will waitIfPaused. State stays intact.
     }
 
+    const logLine = formatLlmCallEvent({
+      stage: op,
+      purpose,
+      candidate: opts?.candidate,
+      temp: temperature,
+      attempt: opts?.attempt,
+      attemptLabel: opts?.attemptLabel,
+      inputTokens,
+      outputTokens,
+    });
     this.onUsage?.({
       ts: new Date().toISOString(),
       op,
@@ -403,6 +417,11 @@ export class LocalLlmClient implements LlmClient {
       tokensPerSec: Math.round(tps * 10) / 10,
       retries,
       reissues,
+      purpose,
+      candidate: opts?.candidate,
+      attempt: opts?.attempt,
+      attemptLabel: opts?.attemptLabel,
+      logLine,
     });
     this.onDebug?.({
       ts: new Date().toISOString(), op, featureId, model: json.model ?? model,
@@ -421,7 +440,8 @@ export class LocalLlmClient implements LlmClient {
       FEATURE_ENUM_SYSTEM,
       featureEnumUser(prompt),
       FEATURE_ENUM_SCHEMA,
-      opts?.temperature,
+      'enumerate features',
+      opts,
     );
     return out.features;
   }
@@ -433,7 +453,8 @@ export class LocalLlmClient implements LlmClient {
       FEATURE_PROBE_SYSTEM,
       featureProbeUser(candidate.name, candidate.scope),
       FEATURE_PROBE_SCHEMA,
-      opts?.temperature,
+      `probe "${candidate.name}"`,
+      opts,
     );
   }
 
@@ -444,7 +465,8 @@ export class LocalLlmClient implements LlmClient {
       ENCODE_SYSTEM,
       encodeUser(prompt, stubFeedback),
       FEATURE_SCHEMA,
-      opts?.temperature,
+      stubFeedback ? 'encode features (stub feedback)' : 'encode features',
+      opts,
     );
     return { title: out.title, prompt, features: assembleSpecStubs(out.features) };
   }
@@ -461,7 +483,8 @@ export class LocalLlmClient implements LlmClient {
       FEATURE_REPAIR_SYSTEM,
       repairFeaturesUser(spec, offendingIds, problems),
       FEATURE_REPAIR_SCHEMA,
-      opts?.temperature,
+      `repair features [${offendingIds.join(', ')}]`,
+      opts,
     );
     return assembleSpecStubs(out.features ?? []);
   }
@@ -477,7 +500,8 @@ export class LocalLlmClient implements LlmClient {
       STUB_FIX_SYSTEM,
       stubFixUser(path, ctx),
       STUB_CONTENT_SCHEMA,
-      opts?.temperature,
+      `fix stub ${path}`,
+      opts,
     );
     return out.content;
   }
@@ -489,7 +513,8 @@ export class LocalLlmClient implements LlmClient {
       IR_SYSTEM,
       irUser(spec, feature, feedback),
       IR_PARTS_SCHEMA,
-      opts?.temperature,
+      `fallback fill ${feature.id}`,
+      opts,
     );
     // Deterministic assembly: structure is the harness's job, not the model's.
     return { content: assembleTestFile(feature, out.imports, out.cases), parts: { imports: out.imports, cases: out.cases } };
@@ -509,7 +534,8 @@ export class LocalLlmClient implements LlmClient {
       IR_CASE_FIX_SYSTEM,
       irCaseFixUser(spec, feature, brokenCases, importErrors, currentImports, opts?.avoid),
       IR_PARTS_SCHEMA,
-      opts?.temperature,
+      `fill ${brokenCases.map(c => `"${c.name}"`).join(', ')}`,
+      opts,
     );
     return { imports: out.imports, cases: out.cases };
   }
@@ -527,7 +553,8 @@ export class LocalLlmClient implements LlmClient {
       BUILD_SYSTEM,
       buildUser(spec, feature, frozenTest, dependencyContext, opts?.avoid),
       FILES_SCHEMA,
-      opts?.temperature,
+      feature.files.join(', '),
+      opts,
     );
     return out.files;
   }
@@ -539,7 +566,8 @@ export class LocalLlmClient implements LlmClient {
       RHA_SYSTEM,
       rhaUser(input),
       FILES_SCHEMA,
-      opts?.temperature,
+      input.findings[0]?.bugClass ?? 'all',
+      opts,
     );
     return out.files;
   }
@@ -564,6 +592,7 @@ export class LocalLlmClient implements LlmClient {
       VANILLA_SYSTEM,
       prompt,
       VANILLA_SCHEMA,
+      'single draw',
     );
   }
 }
