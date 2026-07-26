@@ -1,0 +1,32 @@
+{
+  "corpusVersion": 1,
+  "appVersion": "V1.11",
+  "generatedAt": "2026-07-26T17:02:31.595Z",
+  "files": [
+    {
+      "name": "prompts.json",
+      "sha256": "293a7de9cc59b0b9171472fa9513596932095a58b3079e5f8ce6cba344a4babf",
+      "bytes": 12639
+    },
+    {
+      "name": "gates.json",
+      "sha256": "13e1f88304ae72117a0168c844f3c4d44b97417b443cf4d8bbcea89181fe09cf",
+      "bytes": 1180
+    },
+    {
+      "name": "lessons.json",
+      "sha256": "8351da9d0cc803d4fb7664396ca319ada4f1b7c0f2a8cdb1e7f0d630f8dca730",
+      "bytes": 8142
+    },
+    {
+      "name": "testgen-oracle.json",
+      "sha256": "a261a968aa5e510565c916c1d34c98136b6afe96894c2b55ef92344818167671",
+      "bytes": 1274
+    },
+    {
+      "name": "repair-oracle.json",
+      "sha256": "5c118392ee830125e1e96694d355b42544263378ac31a3c0891806289e6988c3",
+      "bytes": 2831
+    }
+  ]
+}

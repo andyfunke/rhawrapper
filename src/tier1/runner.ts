@@ -1,0 +1,1631 @@
+/**
+ * Tier 1 runner: the RHA pipeline with no hands.
+ *
+ * Runs the passive algorithm — encode → structural gates → frozen IR → build —
+ * entirely in memory against any LlmClient. No filesystem, no child processes,
+ * no server: the browser extension bundles this and drives the user's own LLM.
+ * The Tier 2 exclusives (tsc typecheck, vitest execution, sandboxed repair
+ * sweeps) are deliberately absent; the artifact carries its frozen suites so
+ * any Node environment can run them after export.
+ */
+import type { FeatureSpec, Finding, GeneratedFile, LlmClient, RepairInput } from '../core/types';
+import {
+  boundaryViolations,
+  offendingFeatureIds,
+  preSanitizeSpec,
+  resolveDependencyIds,
+  topoOrder,
+  validateSpec,
+  validateSuiteShape,
+} from '../core/specGates';
+import { converge } from '../core/bounded';
+import { assembleTestFile } from '../core/irScaffold';
+import type { IRCaseGen, IRParts } from '../core/irScaffold';
+import {
+  attributeEvalCrash,
+  attributeEvalCrashDetailed,
+  caseSyntaxErrors,
+  probeModuleEval,
+  probeWholeArtifactEval,
+  suiteSyntaxError,
+} from './testExec';
+import type { SuiteRunner } from './testExec';
+import {
+  acceptCaseBody,
+  attemptMechanicalFix,
+  bindFixTestCases,
+  caseNamesMatch,
+  checkedIdiomsText,
+  classifyFailure,
+  crashRepairPrecondition,
+  distillLesson,
+  dominantClass,
+  findPromptLineNumber,
+  healCaseBody,
+  isCrashClass,
+  matchLessons,
+  normalizeCrashSignature,
+  polishParseCrashContent,
+  scanCapabilities,
+  unwrapCaseBody,
+} from './substrate';
+import type { CapabilityHit, ClassifiedFailure, Tier1Lesson } from './substrate';
+import { applyDelimiterOracle } from './delimiterOracle';
+import { formatRepairOracleHint } from './repairOracle.generated';
+import {
+  assembleSuperbuffer,
+  draftCladePromotion,
+  formatSuperbufferForPrompt,
+  freeformPatternKey,
+  isNoHandlerClass,
+  shouldProposeCladePromotion,
+} from './superbuffer';
+import type { CladePromotionProposal } from './superbuffer';
+import {
+  allowedSymbols,
+  planSuite,
+  surfaceConformanceErrors,
+} from './planSuite';
+import type { PlannedCase } from './planSuite';
+import { applyTemplates } from './testgen';
+import { classifyCaseClade, cladeRatio, rebindCladeBody } from './clades';
+import {
+  PERMUTATION_TEMPS,
+  permutationEvent,
+  selectPermutation,
+} from './permutation';
+import type { PermutationCandidate } from './permutation';
+
+/** SET 16d — prepend oracle hint to every fixTestCases error list. */
+function withOracleHints(
+  broken: { name: string; kind: IRCaseGen['kind']; errors: string[] }[],
+): { name: string; kind: IRCaseGen['kind']; errors: string[] }[] {
+  return broken.map(b => {
+    const key = classifyFailure(b.name, b.errors[0] ?? '').classKey;
+    return { ...b, errors: [formatRepairOracleHint(key), ...b.errors] };
+  });
+}
+
+export interface Tier1Event {
+  ts: string;
+  phase: 'encode' | 'gate' | 'ir' | 'build' | 'auth' | 'rha' | 'done';
+  featureId: string | null;
+  message: string;
+}
+
+export interface Tier1Metrics {
+  elapsedMs: number;
+  /** Convergence passes, total and per feature — the cycle counts. */
+  passesTotal: number;
+  passesPerFeature: Record<string, number>;
+  repairDraws: number;
+  freshDraws: number;
+  /**
+   * SET 18e — IR surgery OPERATIONS (suite re-freeze events) only.
+   * Caps: ≤2 crash + ≤1 persistent per feature.
+   */
+  irSurgeries: number;
+  /** SET 14a / 18e — IR-phase generation attempts (not cycles, not surgeries). */
+  irGenAttempts: number;
+  /** Failures resolved by the substrate with ZERO tokens. */
+  mechanicalFixes: number;
+  /** SET 16a — substrate attempt accounting (fixed|refused|no-handler). */
+  substrateAttempts: number;
+  substrateFixes: number;
+  substrateRefusals: number;
+  substrateNoHandler: number;
+  /** SET 2 — cases filled from the verified template bank (0 tokens). */
+  templatedCases: number;
+  /** SET 3a — permutation draws / wins (legacy; prefer perm*). */
+  permutationDraws: number;
+  permutationWins: number;
+  /** SET 14g — permutation taxonomy. */
+  permBatches: number;
+  permCandidates: number;
+  permImproved: number;
+  /** SET 17 — superbuffer draws / wins. */
+  superbufferDraws: number;
+  superbufferWins: number;
+  /** SET 3b / 18f — aggregate Σ schemad : Σ freeform across features. */
+  cladeRatio?: string;
+  /** Findings observed on first authentication, healed by the ladder, remaining. */
+  bugsObserved: number;
+  bugsPatched: number;
+  bugsRemaining: number;
+}
+
+/** SET 3c — intent provenance chain per planned case. */
+export interface CaseProvenance {
+  caseName: string;
+  kind: string;
+  license: string;
+  source: string;
+  featureId: string;
+  featureDescription: string;
+  prompt: string;
+}
+
+export interface Tier1Result {
+  spec: FeatureSpec;
+  /** Implementation files (built where possible, stubs where not). */
+  files: GeneratedFile[];
+  /** Frozen IR suites, one per feature that passed IR validation. */
+  frozenTests: GeneratedFile[];
+  /** Structural problems left unresolved after bounded repair. */
+  problems: string[];
+  metrics: Tier1Metrics;
+  log: Tier1Event[];
+  /** SET 3c — case → export/edge → feature.description → prompt. */
+  provenance: CaseProvenance[];
+  /** SET 4a — corpus appVersion + sha256 of the harness contract block. */
+  contractVersion?: string;
+  /** SET 4b — out-of-scope prompt items disclosed by the capability scanner. */
+  deferred?: CapabilityHit[];
+}
+
+export interface Tier1Gates {
+  /** Bounded spec-repair rounds (corpus gates.json: gateRounds). */
+  gateRounds: number;
+  /** Per-feature IR regeneration attempts. */
+  irAttempts: number;
+  /** Per-feature convergence ceiling (corpus: maxPasses, capped for Tier 1). */
+  maxPasses: number;
+  /** Identical-signature passes before stall (corpus: stallLimit). */
+  stallLimit: number;
+  /** Passes without meaningful improvement before stall (corpus: progressStall). */
+  progressStall: number;
+}
+
+export const TIER1_DEFAULT_GATES: Tier1Gates = {
+  gateRounds: 3, irAttempts: 2, maxPasses: 8, stallLimit: 2, progressStall: 4,
+};
+
+/** Decorrelation ladder for repeated draws on the same unit. */
+const TEMPS: (number | undefined)[] = [undefined, 0.5, 0.75, 1.0];
+
+export async function runTier1Job(opts: {
+  /**
+   * User-facing / provenance prompt (RAW — never includes the harness
+   * contract). Capability scan defaults to this string.
+   */
+  prompt: string;
+  /**
+   * SET 4a — prompt the encoder actually sees (user prompt + harness
+   * contract). Defaults to `prompt` when omitted (unit tests / offline).
+   */
+  encodePrompt?: string;
+  /** SET 4a — corpus appVersion + sha256 of the contract block. */
+  contractVersion?: string;
+  /** SET 4b — text to scan for out-of-scope capabilities (defaults to prompt). */
+  rawPrompt?: string;
+  llm: LlmClient;
+  gates?: Partial<Tier1Gates>;
+  /**
+   * Cooperative cancellation: checked between draws and passes — the current
+   * LLM call completes, then the run stops with a "cancelled" error.
+   */
+  isCancelled?: () => boolean;
+  /** Substrate lessons (corpus + local) matched into repair prompts by classKey. */
+  lessons?: Tier1Lesson[];
+  /** Live metrics snapshot after every event — powers mid-run dashboards. */
+  onMetrics?: (m: Tier1Metrics) => void;
+  /** Called when a failure class heals — the distilled lesson persists across runs. */
+  onLesson?: (lesson: Tier1Lesson) => void;
+  /**
+   * SET 17 — clade-promotion proposal when the same freeform pattern wins ≥3 times
+   * via superbuffer. Host persists (extension storage); never auto-admitted.
+   */
+  onCladeCandidate?: (proposal: CladePromotionProposal) => void;
+  /**
+   * Authenticate hook: executes one frozen suite against the artifact.
+   * When provided, the run continues past build into authenticate + RHA —
+   * the complete algorithm. Without it, the run honestly reports that the
+   * suites were not executed.
+   */
+  runSuite?: SuiteRunner;
+  onEvent?: (e: Tier1Event) => void;
+}): Promise<Tier1Result> {
+  const gates = { ...TIER1_DEFAULT_GATES, ...opts.gates };
+  const startedAt = Date.now();
+  const metrics: Tier1Metrics = {
+    elapsedMs: 0, passesTotal: 0, passesPerFeature: {},
+    repairDraws: 0, freshDraws: 0, irSurgeries: 0, irGenAttempts: 0,
+    mechanicalFixes: 0,
+    substrateAttempts: 0, substrateFixes: 0, substrateRefusals: 0, substrateNoHandler: 0,
+    templatedCases: 0, permutationDraws: 0, permutationWins: 0,
+    permBatches: 0, permCandidates: 0, permImproved: 0,
+    superbufferDraws: 0, superbufferWins: 0,
+    bugsObserved: 0, bugsPatched: 0, bugsRemaining: 0,
+  };
+  const provenance: CaseProvenance[] = [];
+  const log: Tier1Event[] = [];
+  const deferred: CapabilityHit[] = [];
+  // SET 18f — aggregate clade counts across features (do not overwrite per feature).
+  let cladeSchemadTotal = 0;
+  let cladeFreeformTotal = 0;
+  // SET 17 — freeform pattern success counts for clade-promotion proposals.
+  const freeformWinCounts = new Map<string, number>();
+  // SET 6b — distinct (featureId, caseName) failures across the whole run.
+  const observedBugKeys = new Set<string>();
+  const remainingBugKeys = new Set<string>();
+  const bail = () => {
+    if (opts.isCancelled?.()) throw new Error('cancelled by user');
+  };
+  const emit = (phase: Tier1Event['phase'], featureId: string | null, message: string) => {
+    const e: Tier1Event = { ts: new Date().toISOString(), phase, featureId, message };
+    log.push(e);
+    opts.onEvent?.(e);
+    opts.onMetrics?.({
+      ...metrics,
+      passesPerFeature: { ...metrics.passesPerFeature },
+      elapsedMs: Date.now() - startedAt,
+    });
+  };
+
+  // SET 4b / 15 — disclose out-of-scope prompt items before any model call.
+  const scanText = opts.rawPrompt ?? opts.prompt;
+  const fmtLine = (line?: number) => (line != null ? ` (line ${line})` : '');
+  for (const hit of scanCapabilities(scanText)) {
+    deferred.push(hit);
+    if (hit.partial) {
+      emit('encode', null,
+        `partially deferred: ${hit.clause ?? hit.item}${fmtLine(hit.line)} — ${hit.capability} (0 tok)`);
+    } else {
+      emit('encode', null,
+        `deferred: "${hit.item}" requires ${hit.capability} — out of Tier 1 scope${fmtLine(hit.line)}`);
+    }
+  }
+
+  // Phase A: encode + bounded structural repair.
+  emit('encode', null, 'encoding prompt into feature-coded spec');
+  const spec = await opts.llm.encodeFeatures(opts.encodePrompt ?? opts.prompt);
+  preSanitizeSpec(spec);
+  resolveDependencyIds(spec);
+  let problems = validateSpec(spec);
+
+  for (let round = 0; problems.length && round < gates.gateRounds; round++) {
+    const ids = offendingFeatureIds(problems, spec.features.map(f => f.id));
+    if (!ids.length) break; // whole-spec problems are not per-feature repairable here
+    emit('gate', null, `round ${round + 1}: repairing ${ids.join(', ')} (${problems.length} problems)`);
+    const fixed = await opts.llm.repairFeatures(spec, ids, problems);
+    for (const node of fixed) {
+      const i = spec.features.findIndex(f => f.id === node.id);
+      if (i >= 0) spec.features[i] = node; // bounded: only offending ids replaced
+    }
+    preSanitizeSpec(spec);
+    resolveDependencyIds(spec);
+    problems = validateSpec(spec);
+  }
+  emit('gate', null, problems.length
+    ? `spec gate exhausted with ${problems.length} unresolved problems`
+    : 'spec gate clean');
+
+  const ordered = topoOrder(spec.features);
+
+  // Phase B: frozen IR per feature, before any implementation exists.
+  const frozenTests: GeneratedFile[] = [];
+  const frozenByFeature = new Map<string, string>();
+  // Structured parts enable IR-case surgery during convergence (bounded
+  // regeneration of individual cases — never whole-suite rewrites).
+  const irPartsByFeature = new Map<string, IRParts>();
+  for (const feature of ordered) {
+    bail();
+    let content: string | null = null;
+    let parts: IRParts | undefined;
+
+    // SET 2a — binding plan (0 tokens). Model never authors the case list or imports.
+    // SET 4c / 15 — drop fully deferred licenses; keep mixed items (partial clause).
+    // SET 18g.i — carry ORIGINAL prompt line numbers (omit when not found).
+    let plan = planSuite(spec, feature);
+    const keptCases: PlannedCase[] = [];
+    for (const p of plan.cases) {
+      const hits = scanCapabilities(p.license).map(hit => {
+        const line = findPromptLineNumber(scanText, p.license);
+        const row: CapabilityHit = { ...hit, item: p.license.slice(0, 80) };
+        if (line != null) row.line = line;
+        else delete row.line;
+        return row;
+      });
+      const full = hits.filter(h => !h.partial);
+      const partial = hits.filter(h => h.partial);
+      if (full.length) {
+        for (const hit of full) {
+          deferred.push(hit);
+          emit('ir', feature.id,
+            `deferred: "${hit.item}" requires ${hit.capability} — out of Tier 1 scope${fmtLine(hit.line)}`);
+        }
+        problems.push(
+          `${feature.id}: case "${p.name}" deferred — requires ${full[0]!.capability}`,
+        );
+        continue;
+      }
+      for (const hit of partial) {
+        deferred.push(hit);
+        emit('ir', feature.id,
+          `partially deferred: ${hit.clause ?? hit.item}${fmtLine(hit.line)}`);
+      }
+      keptCases.push(p);
+    }
+    plan = { ...plan, cases: keptCases };
+    if (!plan.cases.length) {
+      problems.push(`${feature.id}: abandoned — all planned cases deferred (out of Tier 1 scope)`);
+      emit('ir', feature.id, 'abandoned — all planned cases deferred');
+      continue;
+    }
+    const fill = applyTemplates(plan, feature.edgeCases);
+    metrics.templatedCases += fill.templated;
+    emit('ir', feature.id,
+      `plan: ${plan.cases.length} cases (${fill.templated} substrate-templated, ${fill.holes.length} model draws)`);
+    for (const ev of fill.events) emit('ir', feature.id, ev);
+
+    // SET 3c — provenance chains (case → license → feature.description → prompt).
+    // Uses the RAW / user-facing prompt — never the harness contract.
+    for (const p of plan.cases) {
+      provenance.push({
+        caseName: p.name, kind: p.kind, license: p.license, source: p.source,
+        featureId: feature.id, featureDescription: feature.description, prompt: opts.prompt,
+      });
+    }
+
+    let trialParts: IRParts = {
+      imports: plan.imports.map(i => ({ ...i, symbols: [...i.symbols] })),
+      cases: fill.cases.map(c => ({ ...c })),
+    };
+    const allowed = allowedSymbols(plan, feature);
+
+    // SET 2c + 3a — per-case fill with permutation-select (K=3 temps).
+    for (let i = 0; i < fill.holes.length; i += 3) {
+      bail();
+      const batch = fill.holes.slice(i, i + 3);
+      // SET 17 — freeform planned cases get a superbuffer instead of naked draws.
+      let irSuperbuffer = '';
+      {
+        const freeHole = batch.find(h => !h.signature || h.kind === 'edge');
+        if (freeHole) {
+          const assembly = assembleSuperbuffer({
+            spec, feature, parts: trialParts,
+            stubs: feature.stubs,
+            lessons: opts.lessons ?? [],
+            siblingParts: irPartsByFeature,
+            target: freeHole.name,
+            signature: freeHole.signature
+              ? {
+                name: freeHole.signature.name,
+                params: freeHole.signature.params.map(p => p.type),
+                returnType: freeHole.signature.returnType,
+              }
+              : null,
+          });
+          emit('ir', feature.id, assembly.logLine);
+          irSuperbuffer = formatSuperbufferForPrompt(assembly);
+          metrics.superbufferDraws++;
+        }
+      }
+      const holeReq = batch.map(h => ({
+        name: h.name,
+        kind: h.kind,
+        errors: [
+          `Fill ONLY this ${h.kind} case.`,
+          h.symbol ? `Symbol under test: ${h.symbol}` : '',
+          h.signature
+            ? `Signature: ${h.signature.name}(${h.signature.params.map(p => `${p.name}: ${p.type}`).join(', ')}): ${h.signature.returnType}`
+            : '',
+          h.source === 'edge' ? `Edge text (license): ${h.license}` : '',
+          irSuperbuffer,
+          'Prior case bodies withheld. Assert behavior — no existence-only checks.',
+        ].filter(Boolean),
+      }));
+      try {
+        const cands: PermutationCandidate<IRCaseGen[]>[] = [];
+        metrics.permBatches++;
+        for (const temp of PERMUTATION_TEMPS) {
+          bail();
+          metrics.permutationDraws++;
+          metrics.permCandidates++;
+          metrics.irGenAttempts++;
+          const fixed = await opts.llm.fixTestCases(
+            spec, feature, holeReq, [], trialParts.imports, { temperature: temp },
+          );
+          // SET 5a — bind by INDEX; returned name is advisory only.
+          const bound = bindFixTestCases(
+            batch.map(h => ({ name: h.name, kind: h.kind })),
+            fixed.cases,
+          );
+          metrics.mechanicalFixes += bound.unwrapFixes;
+          let score = 0;
+          let findings = 0;
+          const accepted: IRCaseGen[] = [];
+          for (let i = 0; i < bound.cases.length; i++) {
+            const fc = bound.cases[i]!;
+            const hole = batch[i]!;
+            let body = fc.body;
+            const syn = caseSyntaxErrors([{ name: hole.name, body }])[0];
+            if (syn) {
+              const healed = healCaseBody(body, syn.error);
+              if (healed) {
+                body = healed.body;
+                metrics.mechanicalFixes++;
+                opts.onLesson?.(distillLesson(
+                  `ir-syntax|${healed.token}`, syn.error,
+                  `${healed.via} repair of case body (${healed.token})`,
+                ));
+                emit('ir', feature.id,
+                  `case "${hole.name}" healed via ${healed.via} (${healed.token}, 0 tok)`);
+              }
+            }
+            const surface = surfaceConformanceErrors(body, allowed);
+            if (surface.length || !acceptCaseBody(body)) { findings++; continue; }
+            score++;
+            accepted.push({
+              name: hole.name, kind: hole.kind, body,
+              clade: classifyCaseClade({ name: hole.name, kind: hole.kind, body }, hole.symbol),
+            });
+          }
+          cands.push({
+            value: accepted, temp, score, findings,
+            label: `${score}/${batch.length} passing`,
+          });
+        }
+        if (cands.length) {
+          const pick = selectPermutation(cands);
+          metrics.permutationWins++;
+          if (pick.picked.score > 0) metrics.permImproved++;
+          if (irSuperbuffer && pick.picked.score > 0) {
+            metrics.superbufferWins++;
+            const pk = freeformPatternKey({ caseName: batch[0]?.name });
+            const n = (freeformWinCounts.get(pk) ?? 0) + 1;
+            freeformWinCounts.set(pk, n);
+            if (shouldProposeCladePromotion(n)) {
+              opts.onCladeCandidate?.(draftCladePromotion({
+                patternKey: pk, featureId: feature.id, wins: n,
+                stubSketch: feature.stubs[0]?.content,
+                caseBody: pick.picked.value[0]?.body,
+              }));
+            }
+          }
+          emit('ir', feature.id, permutationEvent(pick));
+          // Score 0 (e.g. MockLlm empty fill) → leave holes for generateTests fallback.
+          if (pick.picked.score > 0) {
+            for (const fc of pick.picked.value) {
+              if (!trialParts.cases.some(c => caseNamesMatch(c.name, fc.name))) {
+                trialParts.cases.push(fc);
+                emit('ir', feature.id, `case "${fc.name}" filled by model`);
+              }
+            }
+            for (const h of batch) {
+              if (trialParts.cases.some(c => caseNamesMatch(c.name, h.name))) continue;
+              // SET 3b — rebind schema'd miss before drop.
+              const rebound = rebindCladeBody({
+                name: h.name, kind: h.kind, body: '',
+                clade: classifyCaseClade({ name: h.name, kind: h.kind, body: '' }, h.symbol),
+              });
+              if (rebound && acceptCaseBody(rebound) && !surfaceConformanceErrors(rebound, allowed).length) {
+                trialParts.cases.push({
+                  name: h.name, kind: h.kind, body: rebound,
+                  clade: classifyCaseClade({ name: h.name, kind: h.kind, body: rebound }, h.symbol),
+                });
+                metrics.mechanicalFixes++;
+                emit('ir', feature.id, `case "${h.name}" rebound via clade (0 tok)`);
+                continue;
+              }
+              problems.push(`${feature.id}: case "${h.name}" dropped — unparseable (coverage reduced)`);
+              emit('ir', feature.id, `case "${h.name}" dropped — unparseable (coverage reduced)`);
+            }
+          }
+        }
+      } catch (e) {
+        emit('ir', feature.id,
+          `per-case fill failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+
+    // Binding reject: missing planned cases that still have no body.
+    const have = new Set(trialParts.cases.map(c => c.name));
+    const missing = plan.cases.filter(p => !have.has(p.name));
+
+    // SET 2 — generateTests only as structural fallback.
+    // Prefer plan-bound parts; content-only fixtures (MockLlm) freeze as-is
+    // whenever the plan-bound path left required cases unfilled.
+    let fixtureContent: string | null = null;
+    if (missing.length) {
+      for (let attempt = 0; attempt < gates.irAttempts; attempt++) {
+        bail();
+        const out = await opts.llm.generateTests(spec, feature,
+          `Plan-bound fallback. Required cases: ${plan.cases.map(c => `${c.kind}:${c.name}`).join(', ')}`);
+        if (out.parts?.cases.length) {
+          for (const c of out.parts.cases) {
+            const planned = plan.cases.find(p => caseNamesMatch(p.name, c.name));
+            if (!planned) continue;
+            let body = c.body;
+            const uw = unwrapCaseBody(body);
+            if (uw.unwrapped) { body = uw.body; metrics.mechanicalFixes++; }
+            if (!acceptCaseBody(body)) continue;
+            if (surfaceConformanceErrors(body, allowed).length) continue;
+            if (!have.has(planned.name)) {
+              trialParts.cases.push({ ...c, name: planned.name, kind: planned.kind, body });
+              have.add(planned.name);
+            }
+          }
+          if (out.parts.imports.length) trialParts.imports = plan.imports;
+          if (!plan.cases.some(p => !have.has(p.name))) break;
+        } else if (
+          out.content
+          && !validateSuiteShape(out.content).length
+          && !suiteSyntaxError(out.content)
+        ) {
+          fixtureContent = out.content;
+          break;
+        }
+        if (!missing.some(p => !have.has(p.name))) break;
+      }
+    }
+
+    if (fixtureContent) {
+      frozenTests.push({ path: feature.testFile, content: fixtureContent });
+      frozenByFeature.set(feature.id, fixtureContent);
+      emit('ir', feature.id, `frozen suite ${feature.testFile} (fixture fallback)`);
+      continue;
+    }
+
+    // SET 1 heal pass on whatever we have, then drop residual broken cases.
+    let pinpoints = caseSyntaxErrors(trialParts.cases);
+    if (pinpoints.length) {
+      emit('ir', feature.id, `syntax — ${pinpoints.length} broken case(s) pinpointed`);
+      for (const pp of pinpoints) {
+        const idx = trialParts.cases.findIndex(c => caseNamesMatch(c.name, pp.name));
+        if (idx < 0) continue;
+        const healed = healCaseBody(trialParts.cases[idx]!.body, pp.error);
+        if (!healed) continue;
+        trialParts.cases[idx] = { ...trialParts.cases[idx]!, body: healed.body };
+        metrics.mechanicalFixes++;
+        opts.onLesson?.(distillLesson(
+          `ir-syntax|${healed.token}`, pp.error,
+          `${healed.via} repair of case body (${healed.token})`,
+        ));
+        emit('ir', feature.id, `case "${pp.name}" healed via ${healed.via} (${healed.token}, 0 tok)`);
+      }
+      pinpoints = caseSyntaxErrors(trialParts.cases);
+      if (pinpoints.length) {
+        for (let redraw = 0; redraw < 2 && pinpoints.length; redraw++) {
+          bail();
+          try {
+            const redrawReq = pinpoints.map(pp => {
+              const c = trialParts.cases.find(x => caseNamesMatch(x.name, pp.name))!;
+              return { name: c.name, kind: c.kind, errors: [pp.error] };
+            });
+            const fixed = await opts.llm.fixTestCases(
+              spec, feature, redrawReq, [], trialParts.imports,
+              { temperature: TEMPS[Math.min(redraw + 1, TEMPS.length - 1)] },
+            );
+            metrics.irGenAttempts++;
+            // SET 5a — index-bind redraw results to requested pinpoints.
+            const bound = bindFixTestCases(redrawReq, fixed.cases);
+            metrics.mechanicalFixes += bound.unwrapFixes;
+            for (let i = 0; i < bound.cases.length; i++) {
+              const fc = bound.cases[i]!;
+              const idx = trialParts.cases.findIndex(c => caseNamesMatch(c.name, redrawReq[i]!.name));
+              if (idx < 0) continue;
+              if (acceptCaseBody(fc.body) && !surfaceConformanceErrors(fc.body, allowed).length) {
+                trialParts.cases[idx] = { ...trialParts.cases[idx]!, name: redrawReq[i]!.name, body: fc.body };
+              }
+            }
+          } catch { /* next redraw */ }
+          pinpoints = caseSyntaxErrors(trialParts.cases);
+        }
+      }
+      if (pinpoints.length) {
+        const brokenNames = new Set(pinpoints.map(p => p.name));
+        const kept = trialParts.cases.filter(c => !brokenNames.has(c.name) && acceptCaseBody(c.body));
+        if (kept.length >= 1) {
+          for (const pp of pinpoints) {
+            problems.push(`${feature.id}: case "${pp.name}" dropped — unparseable (coverage reduced)`);
+            emit('ir', feature.id, `case "${pp.name}" dropped — unparseable (coverage reduced)`);
+          }
+          trialParts = { ...trialParts, cases: kept };
+        }
+      }
+    }
+
+    for (const m of plan.cases.filter(p => !trialParts.cases.some(c => c.name === p.name))) {
+      problems.push(`${feature.id}: planned case "${m.name}" unfilled after retries — dropped (coverage reduced)`);
+      emit('ir', feature.id, `planned case "${m.name}" unfilled after retries — dropped (coverage reduced)`);
+    }
+
+    if (!trialParts.cases.length) {
+      problems.push(`${feature.id}: IR suite failed validation after ${gates.irAttempts} attempts`);
+      emit('ir', feature.id, 'IR suite abandoned');
+      continue;
+    }
+
+    let trialContent = assembleTestFile(feature, trialParts.imports, trialParts.cases);
+    const errs = validateSuiteShape(trialContent);
+    let syntaxErr = errs.length ? null : suiteSyntaxError(trialContent);
+    // SET 25b — never freeze a suite with a broken literal. Try the delimiter
+    // oracle for last-mile mechanical heals (regex char-class, quote closer,
+    // brace balance) before abandoning the feature.
+    if (!errs.length && syntaxErr) {
+      const delim = applyDelimiterOracle(trialContent, syntaxErr);
+      if (delim && !suiteSyntaxError(delim.content)) {
+        trialContent = delim.content;
+        syntaxErr = null;
+        metrics.mechanicalFixes++;
+        emit('ir', feature.id,
+          `pre-freeze delimiter oracle heal (${delim.classKey}, ${delim.edits} edit${delim.edits === 1 ? '' : 's'}, 0 tok)`);
+      }
+    }
+    if (errs.length || syntaxErr) {
+      problems.push(`${feature.id}: IR suite failed validation after ${gates.irAttempts} attempts`);
+      emit('ir', feature.id, 'IR suite abandoned');
+      continue;
+    }
+    content = trialContent;
+    // SET 3b — ensure every frozen case carries a clade tag.
+    parts = {
+      ...trialParts,
+      cases: trialParts.cases.map(c => ({
+        ...c,
+        clade: c.clade ?? classifyCaseClade(c),
+      })),
+    };
+    const ratio = cladeRatio(parts.cases);
+    cladeSchemadTotal += ratio.schemad;
+    cladeFreeformTotal += ratio.freeform;
+    metrics.cladeRatio = `${cladeSchemadTotal}:${cladeFreeformTotal}`;
+    frozenTests.push({ path: feature.testFile, content });
+    frozenByFeature.set(feature.id, content);
+    if (parts) irPartsByFeature.set(feature.id, parts);
+    emit('ir', feature.id,
+      `frozen suite ${feature.testFile} (clades ${ratio.schemad}:${ratio.freeform}; aggregate ${metrics.cladeRatio})`);
+  }
+
+  // Phase C: build per feature in dependency order, boundary-enforced.
+  const built = new Map<string, GeneratedFile>();
+  for (const feature of ordered) {
+    bail();
+    const frozen = frozenByFeature.get(feature.id);
+    if (frozen == null) continue; // no frozen contract, no build
+    const depContext = feature.deps
+      .flatMap(id => spec.features.find(f => f.id === id)?.files ?? [])
+      .map(p => built.get(p))
+      .filter((f): f is GeneratedFile => f != null);
+    const files = await opts.llm.generateImplementation(spec, feature, frozen, depContext);
+    const violations = boundaryViolations(files, feature);
+    if (violations.length) {
+      // Enforce the write boundary deterministically: drop out-of-boundary files.
+      emit('build', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
+    }
+    for (const f of files) {
+      if (feature.files.includes(f.path)) built.set(f.path, f);
+    }
+    emit('build', feature.id, `built ${feature.files.filter(p => built.has(p)).length}/${feature.files.length} owned files`);
+  }
+
+  // Current artifact snapshot: built implementations where available, stubs where not.
+  const artifactFiles = (): GeneratedFile[] => {
+    const out: GeneratedFile[] = [];
+    for (const feature of ordered) {
+      for (const stub of feature.stubs) out.push(built.get(stub.path) ?? stub);
+    }
+    return out;
+  };
+  const depContextOf = (feature: (typeof ordered)[number]): GeneratedFile[] =>
+    feature.deps
+      .flatMap(id => spec.features.find(f => f.id === id)?.files ?? [])
+      .map(p => built.get(p))
+      .filter((f): f is GeneratedFile => f != null);
+
+  // Phase D: authenticate + RHA convergence. Not a naive retry: each unit
+  // walks the SAME progression ladder as the local engine —
+  //   1. bounded fresh repair, decorrelated up a temperature ladder, with
+  //      tabu facts accumulated across every discarded attempt;
+  //   2. signature/progress stall detection (converge);
+  //   3. ENTROPY RESET on stall: discard the implementation entirely and
+  //      redraw fresh from the frozen contract at ceiling temperature;
+  //   4. IR-case surgery for cases that fail EVERY pass while the
+  //      implementation keeps changing — suspect the test, regenerate just
+  //      those cases conforming to the stubs, re-freeze, continue.
+  // SET 20 — crash doctrine: investigation before takeoff; 0 LLM while
+  // unattributed; quarantine identical cross-feature crash signatures.
+  if (opts.runSuite) {
+    /** SET 20b — parked features (blocked-crash); re-measure when artifact changes. */
+    const parked = new Map<string, { sig: string }>();
+
+    interface AuthErr { name: string; message: string; crash?: boolean; cls?: ClassifiedFailure }
+    const describeErrs = (errs: AuthErr[], total: number) =>
+      errs[0]?.crash ? `suite crashed: ${errs[0].message.slice(0, 160)}`
+        : `${total - errs.length}/${total} passing`;
+
+    const classifyMeasure = (
+      feature: (typeof ordered)[number],
+      r: { total: number; failures: { name: string; message: string }[]; crashed?: string },
+      frozenContent: string,
+    ): AuthErr[] => {
+      return (r.crashed
+        ? [{ name: '__suite__', message: r.crashed, crash: true }]
+        : r.failures.map(f => ({ name: f.name, message: f.message }))
+      ).map(e => {
+        const cls = classifyFailure(e.name, e.message);
+        const isCrash = 'crash' in e && !!e.crash;
+        if (isCrash && !cls.detail.file) {
+          // SET 25c/25d — use detailed attribution; surface the miss event so
+          // callers see WHY the invariant tripped rather than a silent refusal.
+          const detailed = attributeEvalCrashDetailed(
+            artifactFiles(),
+            { path: feature.testFile, content: frozenContent },
+            e.message,
+          );
+          if (detailed.file) cls.detail.file = detailed.file;
+          else if (detailed.miss) emit('rha', feature.id, detailed.miss);
+        }
+        return { ...e, crash: isCrash, cls };
+      });
+    };
+
+    const applyMechFixes = (toApply: { path: string; content: string; note: string; classKey: string }[], featureId: string, testFile: string) => {
+      for (const fix of toApply) {
+        if (fix.path === testFile) {
+          frozenByFeature.set(featureId, fix.content);
+          const ix = frozenTests.findIndex(t => t.path === testFile);
+          if (ix >= 0) frozenTests[ix] = { path: testFile, content: fix.content };
+        } else {
+          built.set(fix.path, { path: fix.path, content: fix.content });
+        }
+        metrics.mechanicalFixes++;
+        metrics.substrateFixes++;
+      }
+    };
+
+    /**
+     * SET 25d — un-park every feature currently parked under `sig` and any
+     * feature not-yet-parked but still crashing with the same signature. The
+     * caller re-measures them via the standard loop; here we only clear the
+     * parked map and its provenance problem entry.
+     */
+    const unparkBySignature = (sig: string): number => {
+      let cleared = 0;
+      for (const [id, entry] of [...parked]) {
+        if (entry.sig !== sig) continue;
+        parked.delete(id);
+        // Remove the stub problem entry — the feature will get a fresh verdict on re-measure.
+        const ix = problems.findIndex(p => p === `${id}: crash|unattributed`);
+        if (ix >= 0) problems.splice(ix, 1);
+        emit('auth', id, `unparked — delimiter oracle cleared ${sig}`);
+        cleared++;
+      }
+      return cleared;
+    };
+
+    /**
+     * SET 25d — propagate a suite-side heal to every feature in the quarantine
+     * group. When each feature owns its own frozen suite content, we can't
+     * blindly reuse the sample's healed content — apply the delimiter oracle
+     * to each independently so byte-minimal fixes stay minimal.
+     */
+    const propagateSuiteHeal = (
+      featureIds: string[],
+      sampleFeatureId: string,
+      sampleHealed: { path: string; content: string; classKey: string },
+      errorHint: string,
+    ): number => {
+      let propagated = 0;
+      for (const id of featureIds) {
+        if (id === sampleFeatureId) continue;
+        const feature = ordered.find(f => f.id === id);
+        const frozen = feature ? frozenByFeature.get(id) : undefined;
+        if (!feature || frozen == null) continue;
+        // Heal this feature's own frozen suite (may differ byte-for-byte).
+        const heal = applyDelimiterOracle(frozen, errorHint);
+        if (!heal) continue;
+        applyMechFixes(
+          [{
+            path: feature.testFile,
+            content: heal.content,
+            note: `propagated frozen-suite spot-heal (${heal.classKey}) to ${feature.testFile}`,
+            classKey: `regex-literal|${errorHint.slice(0, 40)}`,
+          }],
+          id,
+          feature.testFile,
+        );
+        emit('rha', id,
+          `frozen-suite spot-heal: ${feature.testFile} (delimiter:${heal.classKey}, ${heal.edits} edit${heal.edits === 1 ? '' : 's'}, 0 tok)`);
+        emit('ir', id, `suite re-frozen after quarantine spot-heal — parses clean`);
+        propagated++;
+        void sampleHealed;
+      }
+      return propagated;
+    };
+
+    /** SET 20c / 25d — one run-scope substrate diagnosis for a shared crash
+     *  signature. Attributes → mech-fix → delimiter oracle last sweep →
+     *  propagates a suite heal to every feature in the group → un-parks. */
+    const runScopeDiagnosis = async (sig: string, featureIds: string[]): Promise<boolean> => {
+      const sampleId = featureIds[0]!;
+      const sample = ordered.find(f => f.id === sampleId);
+      const frozenContent = sample ? frozenByFeature.get(sample.id) : undefined;
+      if (!sample || frozenContent == null) return false;
+      const live = await opts.runSuite!(artifactFiles(), { path: sample.testFile, content: frozenContent });
+      if (!live.crashed) return false;
+      const liveCls = classifyFailure('__suite__', live.crashed);
+      // SET 25c — use the detailed attribution result so we can emit the
+      // miss diagnostic when the invariant trips.
+      if (!liveCls.detail.file) {
+        const detailed = attributeEvalCrashDetailed(
+          artifactFiles(),
+          { path: sample.testFile, content: frozenContent },
+          live.crashed,
+        );
+        if (detailed.file) {
+          liveCls.detail.file = detailed.file;
+        } else if (detailed.miss) {
+          emit('rha', null, detailed.miss);
+        }
+      }
+      const suiteFile: GeneratedFile = { path: sample.testFile, content: frozenContent };
+      metrics.substrateAttempts++;
+      const attempt = attemptMechanicalFix(liveCls, artifactFiles(), suiteFile, spec);
+      type MechFixRow = { path: string; content: string; note: string; classKey: string };
+      let toApply: MechFixRow[];
+      if (attempt.status === 'fixed' && attempt.fix) {
+        toApply = attempt.fixes?.length ? attempt.fixes : [attempt.fix];
+      } else {
+        if (attempt.status === 'refused') metrics.substrateRefusals++;
+        else if (attempt.status === 'no-handler') metrics.substrateNoHandler++;
+        // SET 25d — delimiter oracle last-sweep on the SUITE + attributed file
+        // before returning false. Zero tokens. Byte-minimal spot-edits.
+        const targets: { path: string; content: string }[] = [
+          { path: sample.testFile, content: frozenContent },
+        ];
+        if (liveCls.detail.file && liveCls.detail.file !== sample.testFile) {
+          const cur = artifactFiles().find(f => f.path === liveCls.detail.file);
+          if (cur) targets.push({ path: cur.path, content: cur.content });
+        }
+        const sweeps: MechFixRow[] = [];
+        for (const t of targets) {
+          const heal = applyDelimiterOracle(t.content, live.crashed);
+          if (heal && heal.content !== t.content) {
+            sweeps.push({
+              path: t.path,
+              content: heal.content,
+              note: `delimiter oracle last-sweep (${heal.classKey}, ${heal.edits} edit${heal.edits === 1 ? '' : 's'}) on ${t.path}`,
+              classKey: liveCls.classKey,
+            });
+          }
+        }
+        if (!sweeps.length) {
+          emit('rha', null, `crash quarantine diagnosis: ${liveCls.classKey} → ${attempt.status}(${attempt.reason ?? ''})`);
+          return false;
+        }
+        toApply = sweeps;
+      }
+      if (liveCls.kind === 'duplicate-decl' || liveCls.kind === 'regex-literal'
+        || liveCls.kind === 'transpile' || liveCls.kind === 'crash') {
+        let probeSet = artifactFiles().map(f => {
+          const fx = toApply!.find(x => x.path === f.path);
+          return fx ? { path: f.path, content: fx.content } : f;
+        });
+        for (const fx of toApply) {
+          if (!probeSet.some(f => f.path === fx.path)) {
+            probeSet = [...probeSet, { path: fx.path, content: fx.content }];
+          }
+        }
+        let probeFailed = false;
+        if (liveCls.kind === 'duplicate-decl') {
+          const err = probeWholeArtifactEval(probeSet);
+          if (err && /has already been declared/i.test(err)) probeFailed = true;
+          for (const fx of toApply) {
+            // Suite paths aren't in the impl registry — probe them against the
+            // full program set (frozen suite as target module) instead.
+            if (fx.path === sample.testFile) continue;
+            if (probeModuleEval(probeSet, fx.path)) { probeFailed = true; break; }
+          }
+        } else {
+          for (const fx of toApply) {
+            if (fx.path === sample.testFile) continue;
+            if (probeModuleEval(probeSet, fx.path)) { probeFailed = true; break; }
+          }
+        }
+        if (probeFailed) {
+          metrics.substrateRefusals++;
+          emit('rha', null, `crash quarantine diagnosis: ${liveCls.classKey} → refused(probe-failed)`);
+          return false;
+        }
+      }
+      applyMechFixes(toApply, sample.id, sample.testFile);
+      const healedSuite = toApply.find(fx => fx.path === sample.testFile);
+      const suiteWasHealed = healedSuite != null;
+      if (suiteWasHealed) {
+        emit('rha', sample.id,
+          `frozen-suite spot-heal: ${sample.testFile} (delimiter:${liveCls.classKey.split('|')[0]}, 0 tok)`);
+        emit('ir', sample.id, `suite re-frozen after quarantine spot-heal — parses clean`);
+      }
+      for (const fix of toApply) {
+        opts.onLesson?.(distillLesson(fix.classKey, liveCls.message, fix.note));
+      }
+      emit('rha', null, `crash quarantine diagnosis: ${liveCls.classKey} → fixed (0 tok)`);
+      // SET 25d — propagate the heal to every OTHER feature in the group.
+      // Each feature owns its frozen suite; heal each independently.
+      if (suiteWasHealed) {
+        propagateSuiteHeal(featureIds, sample.id, healedSuite, live.crashed);
+      }
+      // SET 25d — un-park every feature parked under this signature. The
+      // outer loop re-measures via the standard ladder (0 passes if clean).
+      unparkBySignature(sig);
+      return true;
+    };
+
+    /** SET 20c — freeze ladders when ≥2 features share a crash signature. */
+    const detectAndQuarantine = async (): Promise<void> => {
+      const bySig = new Map<string, string[]>();
+      for (const feature of ordered) {
+        const frozenContent = frozenByFeature.get(feature.id);
+        if (frozenContent == null) continue;
+        bail();
+        const r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozenContent });
+        if (!r.crashed) continue;
+        const s = normalizeCrashSignature(r.crashed);
+        bySig.set(s, [...(bySig.get(s) ?? []), feature.id]);
+      }
+      for (const [s, ids] of bySig) {
+        if (ids.length < 2) continue;
+        emit('rha', null, `crash quarantine: ${s} across ${ids.length} features — ladders frozen`);
+        await runScopeDiagnosis(s, ids);
+      }
+    };
+
+    await detectAndQuarantine();
+
+    const remeasureParked = async () => {
+      for (const [id] of [...parked]) {
+        const feature = ordered.find(f => f.id === id);
+        const frozenContent = feature ? frozenByFeature.get(id) : undefined;
+        if (!feature || frozenContent == null) continue;
+        const r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozenContent });
+        if (!r.crashed && r.failures.length === 0) {
+          parked.delete(id);
+          emit('auth', id, 'unparked — shared artifact change cleared crash');
+        }
+      }
+    };
+
+    for (const feature of ordered) {
+      let frozen = frozenByFeature.get(feature.id);
+      if (frozen == null) continue;
+      if (parked.has(feature.id)) continue;
+      let parts = irPartsByFeature.get(feature.id) ?? null;
+      const tabu = new Set<string>();
+      const failStreak = new Map<string, number>();
+      let irSurgeryUsed = false;
+      let crashSurgeryCount = 0;
+      let abortLadder = false;
+      let lastTotal = 0;
+      let prevClasses = new Map<string, string>();
+      let lastAction = '';
+
+      // After quarantine: skip ladder when already clean (repair passes = 0).
+      {
+        bail();
+        const pre = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen });
+        lastTotal = pre.total;
+        if (!pre.crashed && pre.failures.length === 0) {
+          metrics.passesPerFeature[feature.id] = 0;
+          emit('auth', feature.id, 'converged in 0 passes');
+          continue;
+        }
+        if (pre.crashed) {
+          const preErrs = classifyMeasure(feature, pre, frozen);
+          const c0 = preErrs[0]?.cls;
+          if (c0 && isCrashClass(c0.kind)) {
+            const suiteFile: GeneratedFile = { path: feature.testFile, content: frozen };
+            if (!crashRepairPrecondition(c0, artifactFiles(), suiteFile)) {
+              metrics.substrateAttempts++;
+              const attempt = attemptMechanicalFix(c0, artifactFiles(), suiteFile, spec);
+              let fixed = false;
+              if (attempt.status === 'fixed' && attempt.fix) {
+                const toApply = attempt.fixes?.length ? attempt.fixes : [attempt.fix];
+                let probeOk = true;
+                if (c0.kind === 'duplicate-decl') {
+                  const probeSet = artifactFiles().map(f => {
+                    const fx = toApply.find(x => x.path === f.path);
+                    return fx ? { path: f.path, content: fx.content } : f;
+                  });
+                  const err = probeWholeArtifactEval(probeSet);
+                  if (err && /has already been declared/i.test(err)) probeOk = false;
+                  for (const fx of toApply) {
+                    if (probeModuleEval(probeSet, fx.path)) { probeOk = false; break; }
+                  }
+                }
+                if (probeOk) {
+                  applyMechFixes(toApply, feature.id, feature.testFile);
+                  frozen = frozenByFeature.get(feature.id) ?? frozen;
+                  for (const fix of toApply) {
+                    lastAction = `substrate: ${fix.note}`;
+                    const tag = /delimiter oracle/.test(fix.note) ? ' [delimiter oracle heal]' : '';
+                    emit('rha', feature.id, `substrate: ${c0.classKey} → fixed (0 tok)${tag}`);
+                    opts.onLesson?.(distillLesson(fix.classKey, c0.message, fix.note));
+                  }
+                  fixed = true;
+                  const post = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen });
+                  if (!post.crashed && post.failures.length === 0) {
+                    metrics.passesPerFeature[feature.id] = 0;
+                    emit('auth', feature.id, 'converged in 0 passes');
+                    await remeasureParked();
+                    continue;
+                  }
+                } else {
+                  metrics.substrateRefusals++;
+                }
+              } else if (attempt.status === 'refused') {
+                metrics.substrateRefusals++;
+                emit('rha', feature.id,
+                  `substrate: ${c0.classKey} → refused(${attempt.reason ?? 'unproven'}) (0 tok)`);
+              } else if (attempt.status === 'no-handler') {
+                metrics.substrateNoHandler++;
+              }
+              const again = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen });
+              const againCls = classifyMeasure(feature, again, frozen)[0]?.cls ?? c0;
+              if (!crashRepairPrecondition(againCls, artifactFiles(), suiteFile)) {
+                parked.set(feature.id, { sig: normalizeCrashSignature(pre.crashed) });
+                problems.push(`${feature.id}: crash|unattributed`);
+                metrics.passesPerFeature[feature.id] = 0;
+                emit('rha', feature.id, 'blocked-crash: parked (crash|unattributed)');
+                continue;
+              }
+              void fixed;
+            }
+          }
+        }
+      }
+
+      const measure = async (): Promise<AuthErr[]> => {
+        bail();
+        const r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
+        lastTotal = r.total;
+        const errs = classifyMeasure(feature, r, frozen!);
+        const nowKeys = new Set(errs.map(e => e.cls!.classKey));
+        for (const [key, ex] of prevClasses) {
+          if (!nowKeys.has(key) && lastAction) {
+            opts.onLesson?.(distillLesson(key, ex, lastAction));
+          }
+        }
+        prevClasses = new Map(errs.map(e => [e.cls!.classKey, e.message]));
+        const failing = new Set(errs.map(e => e.name));
+        for (const name of failing) failStreak.set(name, (failStreak.get(name) ?? 0) + 1);
+        for (const name of [...failStreak.keys()]) if (!failing.has(name)) failStreak.delete(name);
+        for (const e of errs) tabu.add(`${e.name === '__suite__' ? '' : e.name + ': '}${e.message.split('\n')[0].slice(0, 160)}`);
+        for (const e of errs) {
+          observedBugKeys.add(`${feature.id}|${e.crash ? '__suite__' : e.name}`);
+        }
+        emit('auth', feature.id, describeErrs(errs, r.total));
+        return errs;
+      };
+
+      const applyFiles = (fresh: GeneratedFile[]) => {
+        const violations = boundaryViolations(fresh, feature);
+        if (violations.length) emit('rha', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
+        for (const f of fresh) if (feature.files.includes(f.path)) built.set(f.path, f);
+      };
+
+      const findingsOf = (errs: AuthErr[]): Finding[] => errs.map(e => {
+        const file = e.cls?.detail.file || feature.files[0] || '';
+        const syntaxish = e.crash
+          || e.cls?.kind === 'regex-literal'
+          || e.cls?.kind === 'duplicate-decl'
+          || e.cls?.kind === 'transpile'
+          || (e.cls?.kind === 'crash' && !!e.cls.detail.file);
+        return syntaxish
+          ? { bugClass: 'syntax' as const, file, line: null, message: e.message, featureId: feature.id }
+          : { bugClass: 'test-failure' as const, file: feature.files[0] ?? '', line: null, message: e.message, featureId: feature.id, testName: e.name };
+      });
+
+      const parkFeature = (sig: string) => {
+        abortLadder = true;
+        parked.set(feature.id, { sig });
+        if (!problems.some(p => p.startsWith(`${feature.id}: crash|unattributed`))) {
+          problems.push(`${feature.id}: crash|unattributed`);
+        }
+        emit('rha', feature.id, 'blocked-crash: parked (crash|unattributed)');
+      };
+
+      const outcome = await converge<AuthErr>({
+        measure,
+        signature: errs => errs.map(e => `${e.name}|${e.message.split('\n')[0]}`).sort().join('~'),
+        maxPasses: gates.maxPasses,
+        stallLimit: gates.stallLimit,
+        progressStall: gates.progressStall,
+        abort: () => abortLadder,
+        repair: async (errs, pass) => {
+          bail();
+          if (abortLadder) return;
+
+          const classified = errs.map(e => e.cls!).filter(Boolean);
+          const suiteFile: GeneratedFile = { path: feature.testFile, content: frozen! };
+          let mechApplied = false;
+          let crashRefusedBlock = false;
+          let crashAllowLlm = false;
+          for (const c of classified) {
+            metrics.substrateAttempts++;
+            const attempt = attemptMechanicalFix(c, artifactFiles(), suiteFile, spec);
+            if (attempt.status === 'no-handler') {
+              metrics.substrateNoHandler++;
+              emit('rha', feature.id, `substrate: ${c.classKey} → no-handler (0 tok)`);
+              continue;
+            }
+            if (attempt.status === 'refused' || !attempt.fix) {
+              metrics.substrateRefusals++;
+              emit('rha', feature.id,
+                `substrate: ${c.classKey} → refused(${attempt.reason ?? 'unproven'}) (0 tok)`);
+              if (isCrashClass(c.kind)) {
+                if (!c.detail.file) {
+                  const file = attributeEvalCrash(artifactFiles(), suiteFile, c.message);
+                  if (file) c.detail.file = file;
+                }
+                if (!crashRepairPrecondition(c, artifactFiles(), suiteFile)) {
+                  parkFeature(c.classKey);
+                  crashRefusedBlock = true;
+                  break;
+                }
+                crashAllowLlm = true;
+                crashRefusedBlock = true;
+              }
+              continue;
+            }
+            const toApply = attempt.fixes?.length ? attempt.fixes : [attempt.fix];
+            if (c.kind === 'regex-literal' || c.kind === 'transpile' || c.kind === 'crash'
+              || c.kind === 'duplicate-decl') {
+              let probeSet = artifactFiles().map(f => {
+                const fx = toApply.find(x => x.path === f.path);
+                return fx ? { path: f.path, content: fx.content } : f;
+              });
+              for (const fx of toApply) {
+                if (!probeSet.some(f => f.path === fx.path)) {
+                  probeSet = [...probeSet, { path: fx.path, content: fx.content }];
+                }
+              }
+              let probeFailed = false;
+              if (c.kind === 'duplicate-decl') {
+                const err = probeWholeArtifactEval(probeSet);
+                if (err && /has already been declared/i.test(err)) probeFailed = true;
+                for (const fx of toApply) {
+                  if (probeModuleEval(probeSet, fx.path)) { probeFailed = true; break; }
+                }
+              } else {
+                for (const fx of toApply) {
+                  if (probeModuleEval(probeSet, fx.path)) { probeFailed = true; break; }
+                }
+              }
+              if (probeFailed) {
+                metrics.substrateRefusals++;
+                emit('rha', feature.id,
+                  `substrate: ${c.classKey} → refused(probe-failed) (0 tok)`);
+                if (isCrashClass(c.kind) && !crashRepairPrecondition(c, artifactFiles(), suiteFile)) {
+                  parkFeature(c.classKey);
+                  crashRefusedBlock = true;
+                  break;
+                }
+                if (isCrashClass(c.kind)) {
+                  crashAllowLlm = crashRepairPrecondition(c, artifactFiles(), suiteFile);
+                  crashRefusedBlock = true;
+                }
+                continue;
+              }
+            }
+            for (const fix of toApply) {
+              if (fix.path === feature.testFile) {
+                frozen = fix.content;
+                frozenByFeature.set(feature.id, fix.content);
+                const ix = frozenTests.findIndex(t => t.path === feature.testFile);
+                if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content: fix.content };
+              } else {
+                built.set(fix.path, { path: fix.path, content: fix.content });
+              }
+              metrics.mechanicalFixes++;
+              metrics.substrateFixes++;
+              lastAction = `substrate: ${fix.note}`;
+              const tag = /delimiter oracle/.test(fix.note) ? ' [delimiter oracle heal]' : '';
+              emit('rha', feature.id, `substrate: ${c.classKey} → fixed (0 tok)${tag}`);
+              opts.onLesson?.(distillLesson(fix.classKey, c.message, fix.note));
+            }
+            mechApplied = true;
+          }
+          if (mechApplied) return;
+          if (crashRefusedBlock && !crashAllowLlm) return;
+          if (abortLadder) return;
+
+          const cls0 = errs[0]?.cls;
+          const suiteAttributed = !!cls0?.detail.file && cls0.detail.file === feature.testFile;
+          const suiteCrashSurgery = suiteAttributed && (
+            cls0!.kind === 'transpile'
+            || cls0!.kind === 'regex-literal'
+            || cls0!.kind === 'crash'
+            || !!errs[0]?.crash
+          );
+          if (parts && crashSurgeryCount < 2 && suiteCrashSurgery) {
+            crashSurgeryCount++;
+            const pinpoints = caseSyntaxErrors(parts.cases);
+            const brokenCases = pinpoints.map(pp => {
+              const c = parts!.cases.find(x => x.name === pp.name)!;
+              return { name: c.name, kind: c.kind as IRCaseGen['kind'], errors: [pp.error] };
+            });
+            if (brokenCases.length) {
+              emit('rha', feature.id, `substrate: pinpointed ${brokenCases.length} unparseable case(s) — IR-side regeneration (impl untouched)`);
+              try {
+                let nextCases = parts.cases.map(c => {
+                  if (!brokenCases.some(b => b.name === c.name)) return c;
+                  const rebound = rebindCladeBody(c);
+                  if (rebound && acceptCaseBody(rebound)) {
+                    metrics.mechanicalFixes++;
+                    return { ...c, body: rebound, clade: c.clade ?? classifyCaseClade(c) };
+                  }
+                  return c;
+                });
+                let stillBroken = brokenCases.filter(b =>
+                  caseSyntaxErrors(nextCases.filter(c => c.name === b.name)).length > 0);
+                if (stillBroken.length) {
+                  const stillReq = withOracleHints(stillBroken);
+                  const cands: PermutationCandidate<IRCaseGen[]>[] = [];
+                  for (const t of PERMUTATION_TEMPS) {
+                    bail();
+                    metrics.permutationDraws++;
+                    const fixed = await opts.llm.fixTestCases(
+                      spec, feature, stillReq, [], parts.imports, { temperature: t },
+                    );
+                    const bound = bindFixTestCases(stillBroken, fixed.cases);
+                    metrics.mechanicalFixes += bound.unwrapFixes;
+                    const merged = nextCases.map(c => {
+                      const i = stillBroken.findIndex(b => caseNamesMatch(b.name, c.name));
+                      return i >= 0 && bound.cases[i]
+                        ? { ...c, ...bound.cases[i]!, name: stillBroken[i]!.name, kind: stillBroken[i]!.kind }
+                        : c;
+                    });
+                    const content = assembleTestFile(feature, parts.imports, merged);
+                    const parseBad = !!suiteSyntaxError(content) || !!validateSuiteShape(content).length;
+                    const synLeft = caseSyntaxErrors(merged.filter(c => stillBroken.some(b => caseNamesMatch(b.name, c.name)))).length;
+                    cands.push({
+                      value: merged, temp: t,
+                      score: parseBad ? 0 : Math.max(0, stillBroken.length - synLeft),
+                      findings: parseBad ? stillBroken.length + 1 : synLeft,
+                      label: parseBad ? 'unparseable' : `${stillBroken.length - synLeft}/${stillBroken.length} healed`,
+                    });
+                  }
+                  if (cands.length) {
+                    const pick = selectPermutation(cands);
+                    metrics.permutationWins++;
+                    emit('rha', feature.id, permutationEvent(pick));
+                    nextCases = pick.picked.value;
+                  }
+                }
+                parts = { imports: parts.imports, cases: nextCases };
+                const contentNext = assembleTestFile(feature, parts.imports, parts.cases);
+                if (!validateSuiteShape(contentNext).length && !suiteSyntaxError(contentNext)) {
+                  frozen = contentNext;
+                  frozenByFeature.set(feature.id, contentNext);
+                  const ix = frozenTests.findIndex(t => t.path === feature.testFile);
+                  if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content: contentNext };
+                  irPartsByFeature.set(feature.id, parts);
+                  metrics.irSurgeries++;
+                  lastAction = 'IR-side case regeneration (suite did not parse)';
+                  emit('rha', feature.id, 'suite re-frozen — parses clean');
+                  return;
+                }
+                emit('rha', feature.id, 'case regeneration still does not parse — discarded');
+              } catch (e) {
+                emit('rha', feature.id, `IR-side regeneration failed: ${e instanceof Error ? e.message : String(e)}`);
+              }
+            }
+          }
+
+          const persistent = [...failStreak.entries()].filter(([, n]) => n >= 3).map(([n]) => n);
+          if (!irSurgeryUsed && parts && pass >= 3 && persistent.length && !errs[0]?.crash) {
+            irSurgeryUsed = true;
+            const brokenCases = parts.cases
+              .filter(c => persistent.some(nm => nm.includes(c.name)))
+              .map(c => ({
+                name: c.name,
+                kind: c.kind as IRCaseGen['kind'],
+                errors: errs.filter(e => e.name.includes(c.name)).map(e => e.message.slice(0, 300)),
+              }))
+              .filter(c => c.errors.length);
+            if (brokenCases.length) {
+              emit('rha', feature.id, `IR-case surgery: ${brokenCases.length} cases fail every pass — bounded conform-to-stub redraw`);
+              try {
+                let nextCases = parts.cases.map(c => {
+                  if (!brokenCases.some(b => b.name === c.name)) return c;
+                  const rebound = rebindCladeBody(c);
+                  if (rebound && acceptCaseBody(rebound)) {
+                    metrics.mechanicalFixes++;
+                    emit('rha', feature.id, `case "${c.name}" rebound via clade (0 tok)`);
+                    return { ...c, body: rebound, clade: c.clade ?? classifyCaseClade(c) };
+                  }
+                  return c;
+                });
+                const stillBroken = brokenCases.filter(b =>
+                  nextCases.find(c => c.name === b.name)?.body === parts!.cases.find(c => c.name === b.name)?.body);
+                if (stillBroken.length) {
+                  const stillReq = withOracleHints(stillBroken);
+                  const cands: PermutationCandidate<IRCaseGen[]>[] = [];
+                  for (const t of PERMUTATION_TEMPS) {
+                    bail();
+                    metrics.permutationDraws++;
+                    const fixed = await opts.llm.fixTestCases(
+                      spec, feature, stillReq, [], parts.imports, { temperature: t },
+                    );
+                    const bound = bindFixTestCases(stillBroken, fixed.cases);
+                    metrics.mechanicalFixes += bound.unwrapFixes;
+                    const merged = nextCases.map(c => {
+                      const i = stillBroken.findIndex(b => caseNamesMatch(b.name, c.name));
+                      return i >= 0 && bound.cases[i]
+                        ? { ...c, ...bound.cases[i]!, name: stillBroken[i]!.name, kind: stillBroken[i]!.kind, clade: c.clade }
+                        : c;
+                    });
+                    const content = assembleTestFile(feature, parts.imports, merged);
+                    const shapeBad = !!validateSuiteShape(content).length || !!suiteSyntaxError(content);
+                    cands.push({
+                      value: merged, temp: t,
+                      score: shapeBad ? 0 : stillBroken.length,
+                      findings: shapeBad ? 1 : 0,
+                      label: shapeBad ? 'invalid suite' : `${stillBroken.length} redrawn`,
+                    });
+                  }
+                  if (cands.length) {
+                    const pick = selectPermutation(cands);
+                    metrics.permutationWins++;
+                    emit('rha', feature.id, permutationEvent(pick));
+                    nextCases = pick.picked.value;
+                  }
+                }
+                parts = { imports: parts.imports, cases: nextCases };
+                const content = assembleTestFile(feature, parts.imports, parts.cases);
+                if (!validateSuiteShape(content).length) {
+                  frozen = content;
+                  frozenByFeature.set(feature.id, content);
+                  const ix = frozenTests.findIndex(t => t.path === feature.testFile);
+                  if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content };
+                  irPartsByFeature.set(feature.id, parts);
+                  metrics.irSurgeries++;
+                  emit('rha', feature.id, 'suite re-frozen after case surgery');
+                  return;
+                }
+                emit('rha', feature.id, 'case surgery produced an invalid suite — discarded');
+              } catch (e) {
+                emit('rha', feature.id, `IR-case surgery failed: ${e instanceof Error ? e.message : String(e)}`);
+              }
+            }
+          }
+
+          const focusCrash = classified.find(c => isCrashClass(c.kind));
+          if (focusCrash && !crashRepairPrecondition(focusCrash, artifactFiles(), suiteFile)) {
+            parkFeature(focusCrash.classKey);
+            return;
+          }
+
+          const focus = dominantClass(classified);
+          const focusErrs = focus.length
+            ? errs.filter(e => e.cls && e.cls.classKey === focus[0].classKey)
+            : errs;
+          const idioms = checkedIdiomsText(matchLessons(opts.lessons ?? [], focus.map(f => f.classKey)));
+          const oracleHint = formatRepairOracleHint(focus[0]?.classKey);
+          let superbufferBlock = '';
+          const focusKey = focus[0]?.classKey;
+          const focusIsCrash = focus[0] ? isCrashClass(focus[0].kind) : false;
+          if (!focusIsCrash && isNoHandlerClass(focusKey)) {
+            const assembly = assembleSuperbuffer({
+              spec, feature, parts,
+              stubs: feature.stubs,
+              lessons: opts.lessons ?? [],
+              siblingParts: irPartsByFeature,
+              target: focusKey ?? focusErrs[0]?.name ?? 'freeform',
+              signature: feature.exports[0]
+                ? {
+                  name: feature.exports[0].symbol,
+                  params: [],
+                  returnType: 'unknown',
+                }
+                : null,
+            });
+            emit('rha', feature.id, assembly.logLine);
+            superbufferBlock = formatSuperbufferForPrompt(assembly);
+            metrics.superbufferDraws++;
+          }
+          lastAction = `LLM repair pass ${pass} (permutation) on ${focus[0]?.classKey ?? 'all'}`;
+          emit('rha', feature.id,
+            `repair pass ${pass}: ${focusErrs.length}/${errs.length} findings`
+            + `${focus[0] ? ` [${focus[0].classKey}]` : ''}${idioms ? ' + checked idioms' : ''}`
+            + `${superbufferBlock ? ' + superbuffer' : ''}, permutation K=${PERMUTATION_TEMPS.length}`);
+          const input: RepairInput = {
+            spec,
+            feature,
+            findings: findingsOf(focusErrs),
+            parallelInstances: [],
+            frozenTest: frozen!,
+            ownedFiles: [],
+            dependencyContext: depContextOf(feature),
+            failureOutput: [oracleHint, superbufferBlock, idioms, [...tabu].slice(-30).join('\n')].filter(Boolean).join('\n\n'),
+            attempt: pass,
+            lineage: [`tier1 authenticate pass ${pass}: ${errs.length} findings`],
+          };
+          const snap = new Map(feature.files.map(p => [p, built.get(p)] as const));
+          const restoreOwned = () => {
+            for (const p of feature.files) {
+              const prev = snap.get(p);
+              if (prev) built.set(p, prev);
+              else built.delete(p);
+            }
+          };
+          const cands: PermutationCandidate<GeneratedFile[]>[] = [];
+          const candCrashSigs: (string | null)[] = [];
+          const preScore = Math.max(0, lastTotal - errs.length);
+          const incumbentCrashSig = errs[0]?.crash
+            ? normalizeCrashSignature(errs[0].message)
+            : null;
+          try {
+            metrics.permBatches++;
+            for (const t of PERMUTATION_TEMPS) {
+              bail();
+              restoreOwned();
+              metrics.permutationDraws++;
+              metrics.permCandidates++;
+              metrics.repairDraws++;
+              let fresh = await opts.llm.repair(input, { temperature: t });
+              applyFiles(fresh);
+              let r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
+              if (r.crashed && /transpile |Invalid or unexpected token|Unexpected token|Invalid regular expression/i.test(r.crashed)) {
+                let polished = false;
+                fresh = fresh.map(f => {
+                  const syn = suiteSyntaxError(f.content);
+                  const crashHint = syn ?? r.crashed!;
+                  if (!syn && !/Invalid|Unexpected/i.test(r.crashed!)) return f;
+                  const p = polishParseCrashContent(f.path, f.content, crashHint);
+                  if (!p) return f;
+                  polished = true;
+                  return { ...f, content: p.content };
+                });
+                if (polished) {
+                  applyFiles(fresh);
+                  r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
+                  if (!r.crashed || !/transpile |Invalid or unexpected token|Unexpected token/i.test(r.crashed)) {
+                    metrics.mechanicalFixes++;
+                    metrics.substrateFixes++;
+                    emit('rha', feature.id, `substrate: polished permutation candidate t=${t} (0 tok)`);
+                  }
+                }
+              }
+              const findings = r.crashed ? 1 : r.failures.length;
+              const score = r.crashed ? 0 : Math.max(0, r.total - r.failures.length);
+              candCrashSigs.push(r.crashed ? normalizeCrashSignature(r.crashed) : null);
+              cands.push({
+                value: fresh, temp: t, score, findings,
+                label: r.crashed ? 'crashed' : `${score}/${r.total} passing`,
+              });
+            }
+            // SET 20d — incumbent + all K candidates share crash signature → external fault.
+            if (
+              incumbentCrashSig
+              && cands.length > 0
+              && candCrashSigs.length === cands.length
+              && candCrashSigs.every(s => s === incumbentCrashSig)
+            ) {
+              restoreOwned();
+              emit('rha', feature.id, 'external-fault inferred');
+              await detectAndQuarantine();
+              return;
+            }
+            if (cands.length) {
+              const pick = selectPermutation(cands);
+              metrics.permutationWins++;
+              if (pick.picked.score > preScore) metrics.permImproved++;
+              emit('rha', feature.id, permutationEvent(pick));
+              restoreOwned();
+              applyFiles(pick.picked.value);
+              if (superbufferBlock && pick.picked.score > preScore) {
+                metrics.superbufferWins++;
+                const pk = freeformPatternKey({ classKey: focusKey, caseName: focusErrs[0]?.name });
+                const n = (freeformWinCounts.get(pk) ?? 0) + 1;
+                freeformWinCounts.set(pk, n);
+                if (shouldProposeCladePromotion(n)) {
+                  const proposal = draftCladePromotion({
+                    patternKey: pk,
+                    featureId: feature.id,
+                    wins: n,
+                    stubSketch: feature.stubs[0]?.content,
+                  });
+                  opts.onCladeCandidate?.(proposal);
+                  emit('rha', feature.id,
+                    `superbuffer: clade-promotion proposed (${pk}, ${n} wins)`);
+                }
+              }
+            }
+          } catch (e) {
+            restoreOwned();
+            emit('rha', feature.id, `repair draw failed: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        },
+        onStall: async (errs, pass) => {
+          // SET 20e — crash-like stalls reset only when attributed to an owned file
+          // (no naked redraw against a foreign/unattributed collision). Assertion-only
+          // stalls remain eligible — the feature's own behavior is under test.
+          const crashLike = errs.filter(e =>
+            e.crash
+            || e.cls?.kind === 'crash'
+            || e.cls?.kind === 'transpile'
+            || e.cls?.kind === 'duplicate-decl'
+            || e.cls?.kind === 'regex-literal',
+          );
+          if (crashLike.length > 0) {
+            const attributedOwned = crashLike.some(e => {
+              const f = e.cls?.detail.file;
+              return !!f && feature.files.includes(f);
+            });
+            if (!attributedOwned) {
+              emit('rha', feature.id,
+                `entropy reset skipped @ pass ${pass}: failure not attributed to owned file`);
+              return false;
+            }
+          }
+          emit('rha', feature.id, `entropy reset @ pass ${pass}: fresh implementation from frozen contract`);
+          try {
+            metrics.freshDraws++;
+            const fresh = await opts.llm.generateImplementation(
+              spec, feature, frozen!, depContextOf(feature),
+              { temperature: 1.0, avoid: [...tabu].slice(-20).map(t => `- ${t}`).join('\n') },
+            );
+            applyFiles(fresh);
+            return true;
+          } catch (e) {
+            emit('rha', feature.id, `entropy reset draw failed: ${e instanceof Error ? e.message : String(e)}`);
+            return false;
+          }
+        },
+      });
+
+      metrics.passesTotal += outcome.passes;
+      metrics.passesPerFeature[feature.id] = outcome.passes;
+      for (const e of outcome.errors) {
+        remainingBugKeys.add(`${feature.id}|${e.crash ? '__suite__' : e.name}`);
+      }
+      if (parked.has(feature.id)) {
+        // crash|unattributed already recorded
+      } else if (outcome.errors.length) {
+        problems.push(
+          `${feature.id}: ${describeErrs(outcome.errors, lastTotal)} after ${outcome.passes} passes${outcome.stalled ? ' (stalled)' : ''}`,
+        );
+      } else {
+        emit('auth', feature.id, `converged in ${outcome.passes} pass${outcome.passes === 1 ? '' : 'es'}`);
+      }
+      await remeasureParked();
+    }
+
+    await remeasureParked();
+    for (const [id] of parked) {
+      if (!problems.some(p => p.startsWith(`${id}: crash|unattributed`))) {
+        problems.push(`${id}: crash|unattributed`);
+      }
+      remainingBugKeys.add(`${id}|__suite__`);
+      observedBugKeys.add(`${id}|__suite__`);
+    }
+  } else {
+    emit('auth', null, 'no suite runner available — artifact NOT authenticated (frozen suites were not executed)');
+    problems.push('artifact not authenticated: no suite runner in this environment');
+  }
+
+  const files = artifactFiles();
+  metrics.elapsedMs = Date.now() - startedAt;
+  // SET 6b — observed = distinct ever-failing; remaining = distinct final; patched = obs − rem.
+  metrics.bugsObserved = observedBugKeys.size;
+  metrics.bugsRemaining = remainingBugKeys.size;
+  metrics.bugsPatched = Math.max(0, metrics.bugsObserved - metrics.bugsRemaining);
+  emit('done', null,
+    `${built.size} files built, ${frozenTests.length} suites frozen, ${problems.length} problems — `
+    + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched, `
+    + `${Math.round(metrics.elapsedMs / 1000)}s`);
+  if (deferred.length) {
+    const caps = [...new Set(deferred.map(d => d.capability))].sort().join(', ');
+    problems.push(
+      `${deferred.length} prompt items deferred (capabilities: ${caps}) — see TRACEABILITY.md`,
+    );
+  }
+  return {
+    spec, files, frozenTests, problems, metrics, log, provenance,
+    contractVersion: opts.contractVersion,
+    deferred,
+  };
+}

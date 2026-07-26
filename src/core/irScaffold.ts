@@ -16,11 +16,20 @@ export interface IRImport {
   symbols: string[];
 }
 
+/** SET 3b — clade membership for schema'd case repair / rebind. */
+export interface IRClade {
+  branch: 'algebraic' | 'contract' | 'state' | 'representation' | 'freeform';
+  family: string;
+  bindings: Record<string, string>;
+}
+
 export interface IRCaseGen {
   name: string;
   kind: 'behavior' | 'edge' | 'integration';
   /** The code INSIDE the it() callback only. */
   body: string;
+  /** SET 3b — typed when template-born or post-hoc classified. */
+  clade?: IRClade;
 }
 
 /** The structured parts of a suite — kept so repair can be per-case, not per-file. */

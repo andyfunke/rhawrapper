@@ -2,40 +2,29 @@ RHA Wrapper
 Copyright (c) 2026 Andy Funke — https://rha.software
 
 This work — its source code, documentation, and original design assets
-(including the hypercube logo) — is licensed under the
+(including the hypercube logo) — is source-available under the
 
-    Creative Commons Attribution 4.0 International License (CC BY 4.0)
+    PolyForm Shield License 1.0.0
 
-SPDX-License-Identifier: CC-BY-4.0
+SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
 
-You are free to:
-  • Share  — copy and redistribute the material in any medium or format
-  • Adapt  — remix, transform, and build upon the material
-  for any purpose, including commercially.
+The authoritative license text is in the repository root LICENSE file, and at:
 
-Under the following term:
-  • Attribution — You must give appropriate credit, provide a link to this
-    license, and indicate if changes were made. You may do so in any reasonable
-    manner, but not in any way that suggests the licensor endorses you or your use.
+  https://polyformproject.org/licenses/shield/1.0.0
 
-  • No additional restrictions — You may not apply legal terms or technological
-    measures that legally restrict others from doing anything the license permits.
-
-This file states the license; the authoritative, full legal text is published by
-Creative Commons and applies in full:
-
-  License summary (deed): https://creativecommons.org/licenses/by/4.0/
-  Full legal code:        https://creativecommons.org/licenses/by/4.0/legalcode
+You may clone, host, modify, and distribute under that license. The one line
+you cannot cross: you may not offer RHA Wrapper itself as a competing product.
+Commercial exceptions: see COMMERCIAL-LICENSE.md or email info@rha.software.
 
 Suggested attribution:
-  "RHA Wrapper" by Andy Funke (https://rha.software), licensed under CC BY 4.0.
+  "RHA Wrapper" by Andy Funke (https://rha.software), PolyForm Shield 1.0.0.
 
 --------------------------------------------------------------------------------
 Third-party assets (NOT covered by this license — they keep their own terms):
 
   • Trajan Pro 3 (extension/fonts/, web/public/fonts/) — © Adobe, commercial
     font, redistributed here under the owner's own license. It is NOT relicensed
-    under CC BY 4.0 and may not be redistributed unless permitted by Adobe's
+    under PolyForm Shield and may not be redistributed unless permitted by Adobe's
     terms. If you fork or publicly host this, substitute a font you are licensed
     to redistribute (e.g. Cinzel, SIL Open Font License).
   • Bundled npm dependencies retain their respective open-source licenses.

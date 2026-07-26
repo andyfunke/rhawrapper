@@ -91,8 +91,14 @@ Open http://localhost:4100. Tests: `npm test` (includes the full mock pipeline: 
 
 ## License
 
-Licensed under the **Creative Commons Attribution 4.0 International License (CC BY 4.0)** — SPDX: `CC-BY-4.0`. Use it for anything, including commercially; just give credit and link the license. See [LICENSE](LICENSE).
+**Source-available under the [PolyForm Shield License 1.0.0](LICENSE)** — SPDX: `LicenseRef-PolyForm-Shield-1.0.0`.
 
-Suggested attribution: *"RHA Wrapper" by Andy Funke (https://rha.software), licensed under CC BY 4.0.*
+You may use, modify, self-host, and build on RHA Wrapper for almost any purpose, free of charge — **including commercially, and including shipping and selling your own product built with it.** The one restriction: you may not use it to provide a product or service that **competes with RHA Wrapper itself.**
 
-Note: the bundled **Trajan Pro 3** font is a commercial Adobe font under its own license (not CC BY 4.0) — swap it for a redistributable face (e.g. Cinzel, OFL) before publicly hosting or forking. See LICENSE for details.
+For competing use — or if you want a warranty, indemnity, support, or a written exception — a separate **commercial license** is available. See [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) or email `info@rha.software`.
+
+> Note: this is a *source-available* license, not an OSI-approved open-source license. Please describe it as "source-available," not "open source."
+
+Contributions are dual-licensed to keep the commercial option viable — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Note: the bundled **Trajan Pro 3** font is a commercial Adobe font under its own license (not covered by the PolyForm Shield License) — swap it for a redistributable face (e.g. Cinzel, OFL) before publicly hosting or forking. See [LICENSE](LICENSE) for details.

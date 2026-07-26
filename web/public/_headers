@@ -1,0 +1,13 @@
+# The passive corpus is public read-only data: allow any origin to fetch it.
+/corpus/*
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=300
+
+# Downloads must never serve stale from the edge cache — a fixed extension
+# build has to reach users the moment it deploys.
+/api/*
+  Cache-Control: public, max-age=0, must-revalidate
+
+/api/extension/meta
+  Content-Type: application/json
+  Cache-Control: public, max-age=0, must-revalidate

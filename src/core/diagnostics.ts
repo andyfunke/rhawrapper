@@ -27,9 +27,32 @@
 import path from 'node:path';
 import type { TscDiagnostic } from './sandbox';
 import { ORACLE_BY_CODE } from './oracle.generated';
+import { findLessons, makeClassKey, type LessonRecord } from './lessons';
 
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Bug-class label for a tsc diagnostic (TS####). */
+export function classifyTsc(d: TscDiagnostic): string {
+  return `TS${d.code}`;
+}
+
+/** Member/symbol named in a diagnostic message, when present. */
+export function namedMember(d: TscDiagnostic): string | null {
+  const m =
+    /has no exported member(?: named)? ['"]?([A-Za-z_$][\w$]*)['"]?/.exec(d.message)
+    ?? /Cannot find name ['"]?([A-Za-z_$][\w$]*)['"]?/.exec(d.message)
+    ?? /Property ['"]?([A-Za-z_$][\w$]*)['"]? does not exist/.exec(d.message)
+    ?? /Module ['"][^'"]+['"] has no exported member ['"]?([A-Za-z_$][\w$]*)['"]?/.exec(d.message)
+    ?? /declares '([^']+)' locally/.exec(d.message);
+  return m?.[1] ?? null;
+}
+
+/** Class key for grouping: bugClass|routedTarget|member? */
+export function classKeyOf(d: TscDiagnostic): string {
+  const target = routeTarget(d).file;
+  return makeClassKey(classifyTsc(d), target, namedMember(d));
+}
 
 /** Resolve the module a diagnostic names (e.g. `'"./page_manager"'`) to a file. */
 function definerOf(d: TscDiagnostic): string | null {
@@ -59,11 +82,50 @@ export function routeTarget(d: TscDiagnostic): RepairTarget {
 }
 
 /**
+ * Apply a stored lesson mechanically (zero tokens). Dominant case: missing
+ * member (TS2305/2304) — additive widen using the lesson's inferred signature.
+ */
+export function applyLessonFix(
+  d: TscDiagnostic,
+  content: string,
+  lesson?: LessonRecord,
+): string | null {
+  const target = routeTarget(d).file;
+  const member = namedMember(d);
+  const ck = classKeyOf(d);
+  const hit = lesson
+    ?? findLessons(ck).find(l =>
+      (!l.target || l.target === target) && (!l.member || l.member === member))
+    // Member+class match across targets — the idiom generalizes; the stub
+    // under repair is `content`'s file, not necessarily the lesson's original target.
+    ?? findLessons(classifyTsc(d)).find(l =>
+      !!(l.member && member && l.member === member));
+  if (!hit || !member) return null;
+  if (d.code !== 2305 && d.code !== 2304 && d.code !== 2339) return null;
+  // Already present?
+  if (new RegExp(`\\b(?:export\\s+)?(?:function|const|class|type|interface|enum)\\s+${escapeRe(member)}\\b`).test(content)
+    || new RegExp(`\\b${escapeRe(member)}\\s*\\(`).test(content)
+    || new RegExp(`export\\s*\\{[^}]*\\b${escapeRe(member)}\\b`).test(content)) {
+    return null;
+  }
+  const sig = hit.signature?.trim()
+    || `export function ${member}(..._args: unknown[]): never { throw new Error('stub: not implemented'); }`;
+  const addition = sig.includes(member) ? sig : `export function ${member}(..._args: unknown[]): never { throw new Error('stub: not implemented'); }`;
+  const next = content.trimEnd() + '\n\n' + addition + '\n';
+  return next === content ? null : next;
+}
+
+/**
  * A deterministic fix when the compiler has already told us the answer.
  * Returns new file content, or null if this diagnostic has no mechanical fix.
  * `content` must be the content of `routeTarget(d).file`.
+ * Consults loaded lessons AFTER the built-in mechanical patterns.
  */
 export function deterministicFix(d: TscDiagnostic, content: string): string | null {
+  // (0) Standing taxonomy from prior runs — documented idioms resolve mechanically.
+  const fromLesson = applyLessonFix(d, content);
+  if (fromLesson != null) return fromLesson;
+
   // (a) "declares 'X' locally, but it is not exported" (TS2459): add `export`.
   const notExported = /declares '([^']+)' locally, but it is not exported/.exec(d.message);
   if (notExported) {

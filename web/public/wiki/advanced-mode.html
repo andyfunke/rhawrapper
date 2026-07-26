@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Advanced Mode — topologies</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Advanced Mode — topologies</h1>
+<p>Advanced Mode (Control Panel) reveals the agent roster. Off — the default — is today's single-agent path: one Operator, byte-for-byte identical behavior.</p>
+<h2>Valid stacks</h2>
+<p><b>Solo</b> (1 Op) — the shipped default. <b>Failsafe</b> (1 Op + Supervisor) — "just make it work, efficiently": the Operator does the volume, the Supervisor catches structural blind spots and escalations. <b>Parallel pair</b> (2 Ops) — strict-partition parallelization: disjoint subtrees, each Operator working its own; a stalled node is <em>enqueued</em> to the shared <a href="/wiki/work-stealing.html">work-stealing queue</a> and the Operator moves on — nobody blocks. A temperature disparity between the two justifies genuinely different prognoses on the same stuck node. <b>Full stack</b> (2 Ops + Supervisor) — two small models in parallel plus the Supervisor for structural and idiosyncratic superflux.</p>
+<p>Operators cap at 2. Coordination between them is an <em>algorithm</em> — the <a href="/wiki/partition.html">partition</a> + queue engage automatically when a second Operator connects. It is not an agent, has no model, and costs no tokens.</p>
+<p>Each role card carries its own on/off toggle and its own knob set, inside the card boundary. Knobs are per-agent because agents differ: a setting that enables a weak Operator can degrade a Supervisor.</p>
+</body></html>

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Operator</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Operator</h1>
+<p>The Operator is the workhorse — deliberately the <b>smallest viable model</b>. It builds each feature against its frozen suite and runs the bounded repair loops of RHA: the high-volume tree traversal where per-call cost dominates.</p>
+<p>The architecture is designed so a weak model succeeds by iteration rather than brilliance: bounded units, deterministic verification after every attempt, fresh decorrelated retries on stall. Ten cheap draws from a 2B model, independently sampled, beat one anchored grind.</p>
+<h2>Knobs (per-Operator, in the Control Panel)</h2>
+<p><a href="/wiki/max-passes.html">max passes</a> · <a href="/wiki/swarm-width.html">swarm width</a> · <a href="/wiki/swarm-temp.html">warmth / temperature ceiling</a> · <a href="/wiki/effort.html">effort</a> · <a href="/wiki/max-attempts.html">max attempts</a> · <a href="/wiki/stall-limit.html">stall limit</a>. With two Operators (<a href="/wiki/advanced-mode.html">Advanced Mode</a>), each has independent knobs — a temperature that helps one model can hurt another.</p>
+<p>Badge color: <b>green</b>, with local-vs-cloud and endpoint shown; an Operator card is live only when its provider is connected and verified.</p>
+</body></html>

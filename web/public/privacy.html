@@ -129,11 +129,36 @@
     except as a live request to the provider <em>you</em> configured, and they are never logged.
   </p>
 
+  <h2 id="install-hash">Your install identity (local stats plumbing)</h2>
+  <p class="body dim">
+    Behind the scenes, each install generates a hash used only as internal plumbing to key your
+    locally-stored run metrics; it is <strong>not shown anywhere in the app UI</strong>. It is
+    generated once on first load of the Provider Vault extension and kept only in
+    <code>chrome.storage.local</code>. It never leaves your machine except inside a bug report you
+    explicitly choose to submit. Reloading or updating the extension keeps the same hash; deleting
+    and reinstalling resets it.
+  </p>
+
+  <h2 id="bug-reports">Bug reports</h2>
+  <p class="body">
+    When you choose to submit a bug report, you send us the exact prompt you compiled and the
+    complete run log (pipeline events, problems, and run metrics), and the submission screen shows
+    you precisely this content before you send it. We use this data for one purpose only: diagnosing
+    and patching RHA. We do not use it for anything else, and we do not disclose it to anyone except
+    as necessary to fulfill that single purpose; anyone who receives it for that purpose is bound by
+    these same restrictions. Reports are retained only as long as needed to resolve the issue they
+    document.
+  </p>
+  <p class="body dim">
+    Aggregate telemetry (the six counters above) remains separate. This section covers particulars
+    only — and only when you explicitly consent and submit.
+  </p>
+
   <footer>
     <span>RHA Wrapper — a design pattern, not a package.</span>
     <a href="/">Launch App</a>
     <a href="/landing.html">About</a>
-    <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+    <a href="https://polyformproject.org/licenses/shield/1.0.0" target="_blank" rel="noreferrer">PolyForm Shield 1.0.0</a>
     <span>© 2026 Andy Funke</span>
   </footer>
 </div>

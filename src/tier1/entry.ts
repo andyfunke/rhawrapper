@@ -1,0 +1,73 @@
+/**
+ * Browser bundle entry for the Tier 1 runner (built by vite.tier1.config.ts
+ * into extension/tier1.bundle.js). Everything reachable from here must stay
+ * free of node:fs / node:child_process — the pipeline's pure modules only.
+ */
+// isomorphic-git's commit/pack paths reach for the global Buffer, which no
+// browser context provides. The `buffer` polyfill package is already in the
+// dependency graph — promote it to the global the way Node does.
+import { Buffer as BufferPolyfill } from 'buffer';
+const g = globalThis as { Buffer?: unknown };
+if (typeof g.Buffer === 'undefined') g.Buffer = BufferPolyfill;
+
+export { runTier1Job, TIER1_DEFAULT_GATES } from './runner';
+export type { Tier1Event, Tier1Result, Tier1Gates } from './runner';
+export { fetchCorpus, DEFAULT_CORPUS_BASE } from './corpus';
+export type { Corpus, CorpusManifest } from './corpus';
+export { buildRepo, buildRepoZip, repoToZip } from './exportRepo';
+export { buildTestProgram, makeEvalSuiteRunner } from './testExec';
+export type { SuiteRunner, SuiteRunResult } from './testExec';
+export { LocalLlmClient } from '../core/localLlm';
+export type { FeatureSpec, GeneratedFile, LlmClient } from '../core/types';
+export { HARNESS_CONTRACT_SYSTEM, composeEncodePrompt } from '../core/prompts';
+export {
+  scanCapabilities,
+  attemptMechanicalFix,
+  findPromptLineNumber,
+  hasAssertableStructure,
+  classifyFailure,
+  isCrashClass,
+  normalizeCrashSignature,
+  crashRepairPrecondition,
+  scanTopLevelDeclarations,
+  ownerFileForSymbol,
+  stripTopLevelDecl,
+} from './substrate';
+export type {
+  CapabilityHit,
+  OutOfScopeCapability,
+  MechanicalFixAttempt,
+  MechanicalFixStatus,
+  ClassifiedFailure,
+  FailureKind,
+} from './substrate';
+export {
+  REPAIR_ORACLE,
+  lookupRepairOracle,
+  formatRepairOracleHint,
+} from './repairOracle.generated';
+export type { RepairOracleEntry } from './repairOracle.generated';
+export {
+  matchPricing,
+  estimateCost,
+  comparativeCosts,
+  pickFamilyRefs,
+  buildRunCostSnapshot,
+  formatUsd,
+  normalizeModelId,
+  COST_FAMILIES,
+} from './pricing';
+export type { PricingTable, PricingFeed, RunCostSnapshot, CostLine } from './pricing';
+export { runVanillaJob, counterfactualSubstrate, specFromVanilla } from './vanilla';
+export type { RunMode, VanillaResult, CounterfactualReport } from './vanilla';
+export { isPrivateHost } from '../core/netHost';
+export {
+  assembleSuperbuffer,
+  signatureSimilarity,
+  nameTokenOverlap,
+  freeformPatternKey,
+  shouldProposeCladePromotion,
+} from './superbuffer';
+export type { SuperbufferAssembly, CladePromotionProposal } from './superbuffer';
+export { parserGuidedImplRepair, polishParseCrashContent } from './substrate';
+export { attributeEvalCrash, probeModuleEval, probeWholeArtifactEval } from './testExec';

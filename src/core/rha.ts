@@ -37,14 +37,17 @@ import { sweepTaxonomy } from './taxonomy';
 import { boundaryViolations, dependentsOf, depthOf, readFiles, verifyFreeze, writeFiles } from './pipeline';
 import type { Emit } from './pipeline';
 
+import { getConfig, swarmTemperatures } from './config';
+import { raiseSev1 } from './alerts';
+import type { JobState } from './types';
+import { EscalationQueue, ownerMap } from './workQueue';
+import { partitionFeatureIds } from './roleRouter';
+
 // Ceilings are backstops, not the mechanism: a node is escalated when its
 // finding signature stops changing (stall), not when an arbitrary count hits.
 // Bounded passes are cheap, so a weak model may spend many as long as each
 // one moves. Tune per deployment: a local model on free tokens can afford
 // far more passes than metered API calls.
-const MAX_EPISODES = Number(process.env.RHA_MAX_EPISODES || 50);
-const MAX_ATTEMPTS_PER_NODE = Number(process.env.RHA_MAX_ATTEMPTS || 25);
-const STALL_LIMIT = Number(process.env.RHA_STALL_LIMIT || 2);
 
 /** Yield to the event loop so queued SSE writes flush between blocking runs. */
 const tick = () => new Promise<void>(r => setImmediate(r));
@@ -106,6 +109,15 @@ function dominantClass(findings: Finding[]): Finding['bugClass'] {
   return 'test-failure';
 }
 
+export interface ApplyRhaOpts {
+  /** Part N: Supervisor for escalation (modes decide when). */
+  supervisor?: LlmClient | null;
+  /** Combinable Supervisor toggles. */
+  modes?: { resolveAllFailures?: boolean; resolveEscalationsOnly?: boolean };
+  /** Dual operators for N5 work-stealing (length ≥ 2). */
+  operators?: LlmClient[];
+}
+
 export async function applyRha(
   dir: string,
   spec: FeatureSpec,
@@ -113,7 +125,35 @@ export async function applyRha(
   substrate: Substrate,
   llm: LlmClient,
   emit: Emit,
+  job?: JobState,
+  /** Part N: optional Supervisor, or full ApplyRhaOpts. */
+  supervisorOrOpts?: LlmClient | null | ApplyRhaOpts,
 ): Promise<JobReport> {
+  const opts: ApplyRhaOpts = supervisorOrOpts && typeof supervisorOrOpts === 'object' && 'repair' in (supervisorOrOpts as LlmClient)
+    ? { supervisor: supervisorOrOpts as LlmClient }
+    : (supervisorOrOpts as ApplyRhaOpts | null | undefined) ?? {};
+  const supervisor = opts.supervisor ?? null;
+  const modes = opts.modes ?? { resolveAllFailures: false, resolveEscalationsOnly: !!supervisor };
+  const operators = opts.operators?.length ? opts.operators : [llm];
+  const dual = operators.length >= 2;
+  const queue = dual ? new EscalationQueue() : null;
+  const owners = dual
+    ? ownerMap(...partitionFeatureIds(spec.features))
+    : null;
+  if (dual && owners) {
+    emit('workqueue-partition', {
+      a: [...owners.entries()].filter(([, o]) => o === 0).map(([id]) => id),
+      b: [...owners.entries()].filter(([, o]) => o === 1).map(([id]) => id),
+    });
+  }
+  /** Features already escalated (human surface) — skip re-targeting. */
+  const escalatedIds = new Set<string>();
+  const {
+    maxEpisodes: MAX_EPISODES,
+    maxAttempts: MAX_ATTEMPTS_PER_NODE,
+    stallLimit: STALL_LIMIT,
+    swarmWidth: defaultSwarmWidth,
+  } = getConfig('operator');
   const episodes: RepairEpisode[] = [];
   const filesTouched = new Set<string>();
   const depth = depthOf(spec.features);
@@ -147,25 +187,48 @@ export async function applyRha(
 
     // Smallest meaningful repair target: the upstream-most failing node —
     // healing it may clear findings inherited by everything downstream.
-    const failingIds = [...sweep.byFeature.keys()].filter(k => k !== '(unbound)');
+    // N5: skip already-escalated; prefer own-partition / steal from queue.
+    let failingIds = [...sweep.byFeature.keys()]
+      .filter(k => k !== '(unbound)' && !escalatedIds.has(k));
     if (failingIds.length === 0) {
-      // Findings exist but bind to no node (should not happen with a valid
-      // ownership index). Record and stop rather than thrash.
-      substrate.recordNode({
-        type: 'error',
-        bugClass: 'test-failure',
-        status: 'open',
-        summary: `unbound findings: ${sweep.findings.length} — manual review required`,
-      });
+      if (sweep.findings.length && escalatedIds.size === 0) {
+        substrate.recordNode({
+          type: 'error',
+          bugClass: 'test-failure',
+          status: 'open',
+          summary: `unbound findings: ${sweep.findings.length} — manual review required`,
+        });
+      }
       break;
     }
     failingIds.sort((a, b) => (depth.get(a) ?? 0) - (depth.get(b) ?? 0));
-    const targetId = failingIds[0];
+    let targetId = failingIds[0];
+    let stolen = false;
+    if (dual && owners && queue) {
+      // Finish non-queued partition work first; only then drain the steal queue.
+      const queued = new Set(queue.peek());
+      const ownFirst = failingIds.filter(id => !queued.has(id));
+      if (ownFirst.length) {
+        targetId = ownFirst[0];
+      } else {
+        const stolenId = queue.trySteal(failingIds);
+        if (stolenId) {
+          targetId = stolenId;
+          stolen = true;
+          emit('workqueue-steal', { featureId: targetId });
+        }
+      }
+    }
     const feature = spec.features.find(f => f.id === targetId)!;
     const findings = sweep.byFeature.get(targetId)!;
     const bugClass = dominantClass(findings);
     const attempt = (attemptsByFeature.get(targetId) ?? 0) + 1;
     attemptsByFeature.set(targetId, attempt);
+    const opIdx = owners?.get(targetId) ?? 0;
+    // Peer steal uses the other operator (decorrelated temp/seed via different client).
+    const activeLlm = stolen && dual
+      ? operators[(opIdx + 1) % operators.length]
+      : operators[opIdx] ?? llm;
 
     // Stall check — two signals, whichever trips first:
     //  (a) identical finding signature across consecutive attempts (fast exact-
@@ -200,7 +263,7 @@ export async function applyRha(
     // regeneration. Different-each-run variance says the answer IS in the
     // model's distribution; this un-anchors so it can land on it.
     if (stalled && attempt <= MAX_ATTEMPTS_PER_NODE) {
-      const width = Math.max(1, Number(process.env.RHA_SWARM_WIDTH || 3));
+      const width = Math.max(1, defaultSwarmWidth);
       const frozenTest = fs.readFileSync(path.join(dir, feature.testFile), 'utf8');
       const depCtx = readFiles(dir, feature.deps.flatMap(d => spec.features.find(x => x.id === d)!.files));
       const snapshot = readFiles(dir, feature.files);
@@ -221,10 +284,10 @@ export async function applyRha(
       const tabu = findings
         .map(f => `- ${f.testName ? f.testName + ': ' : ''}${f.message.split('\n')[0].slice(0, 180)}`)
         .join('\n');
-      const TEMPS = [0.5, 0.8, 1.0];
+      const TEMPS = swarmTemperatures('operator');
       emit('rha-fresh-take', { featureId: targetId, width, baseline });
       const draws = await Promise.all(Array.from({ length: width }, (_, i) =>
-        llm.generateImplementation(spec, feature, frozenTest, depCtx, {
+        activeLlm.generateImplementation(spec, feature, frozenTest, depCtx, {
           temperature: TEMPS[i % TEMPS.length],
           avoid: tabu,
         })));
@@ -264,9 +327,79 @@ export async function applyRha(
     }
 
     if (stalled || attempt > MAX_ATTEMPTS_PER_NODE) {
+      // N5: enqueue-and-continue — never block waiting for the peer.
+      if (dual && queue && !stolen) {
+        queue.enqueue(targetId, opIdx);
+        emit('workqueue-enqueue', { featureId: targetId, by: opIdx, queue: queue.peek() });
+        const escQ = substrate.recordNode({
+          type: 'decision', featureId: targetId, status: 'info',
+          summary: `work-queue: enqueued ${targetId} for peer steal — continuing own partition`,
+        });
+        substrate.commit(escQ, `workqueue(${targetId}): enqueue`);
+        // Reset stall so a later steal gets a fresh attempt budget window.
+        stallByFeature.set(targetId, 0);
+        noImproveByFeature.set(targetId, 0);
+        lastSigByFeature.delete(targetId);
+        continue;
+      }
+
+      // Part N4: Supervisor on escalations. Same write-boundary.
+      if (supervisor && (modes.resolveEscalationsOnly || modes.resolveAllFailures)) {
+        const frozenTest = fs.readFileSync(path.join(dir, feature.testFile), 'utf8');
+        const causeNode = substrate.latest('repair', targetId) ?? substrate.latest('result', targetId) ?? substrate.latest('code', targetId);
+        const lineageNode = causeNode ?? substrate.latest('code', targetId);
+        emit('rha-supervisor', { featureId: targetId, attempt, reason: stalled ? 'stall' : 'ceiling' });
+        try {
+          // Fresh-only: regenerate from frozen contract — never feed broken impl.
+          const tabu = findings
+            .map(f => `- ${f.testName ? f.testName + ': ' : ''}${f.message.split('\n')[0].slice(0, 180)}`)
+            .join('\n');
+          const depCtx = readFiles(dir, feature.deps.flatMap(d => spec.features.find(x => x.id === d)!.files));
+          const repaired = await supervisor.generateImplementation(
+            spec, feature, frozenTest, depCtx, { avoid: tabu },
+          );
+          if (!boundaryViolations(repaired, feature).length) {
+            const preFiles = readFiles(dir, feature.files);
+            const preScore = sweepTaxonomy(dir, manifest).filter(f => f.featureId === targetId).length
+              + runVitest(dir, [feature.testFile]).failed;
+            writeFiles(dir, repaired);
+            const postScore = sweepTaxonomy(dir, manifest).filter(f => f.featureId === targetId).length
+              + runVitest(dir, [feature.testFile]).failed;
+            if (postScore < preScore) {
+              for (const f of repaired) filesTouched.add(normalize(f.path));
+              const n = substrate.recordNode({
+                type: 'repair', featureId: targetId,
+                parentId: substrate.latest('code', targetId)?.id ?? null,
+                status: postScore === 0 ? 'pass' : 'info',
+                summary: `supervisor escalation repair: ${preScore}→${postScore} findings`,
+              });
+              substrate.commit(n, `rha(${targetId}): supervisor repair (${preScore}→${postScore})`);
+              stallByFeature.set(targetId, 0);
+              lastSigByFeature.delete(targetId);
+              noImproveByFeature.set(targetId, 0);
+              bestCountByFeature.set(targetId, postScore);
+              queue?.resolve(targetId, opIdx);
+              episodes.push({
+                episode, featureId: targetId, bugClass, attempt,
+                outcome: postScore === 0 ? 'healed' : 'failed',
+                parentRecheck: 'n/a',
+                summary: `supervisor repair: ${preScore}→${postScore}`,
+              });
+              continue;
+            }
+            writeFiles(dir, preFiles); // supervisor did not improve — restore
+          }
+        } catch (e) {
+          emit('rha-supervisor', {
+            featureId: targetId,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      }
+
       // Bounded repair (incl. the fresh-take entropy reset) could not converge.
-      // Record the escalation decision and stop — never fall back to WHOLE-
-      // artifact regeneration.
+      // Record the escalation — never fall back to WHOLE-artifact regeneration.
+      // Dual mode: continue other partitions; solo: stop (same as today).
       const why = stalled
         ? `stalled: no progress across ${STALL_LIMIT} consecutive attempts + fresh-take (attempt ${attempt})`
         : `attempt ceiling: ${MAX_ATTEMPTS_PER_NODE} bounded attempts spent`;
@@ -279,9 +412,12 @@ export async function applyRha(
       substrate.commit(esc, `rha(${targetId}): escalate (${stalled ? 'stall' : 'ceiling'})`);
       episodes.push({
         episode, featureId: targetId, bugClass, attempt,
-        outcome: 'failed', parentRecheck: 'n/a',
+        outcome: 'escalated', parentRecheck: 'n/a',
         summary: why,
       });
+      escalatedIds.add(targetId);
+      queue?.resolve(targetId, opIdx);
+      if (dual) continue;
       break;
     }
 
@@ -305,18 +441,16 @@ export async function applyRha(
       findings: findings.length, parallel: parallelInstances.length,
     });
 
-    // --- bounded repair
-    let repaired = await llm.repair({
-      spec,
-      feature,
-      findings,
-      parallelInstances,
-      frozenTest: fs.readFileSync(path.join(dir, feature.testFile), 'utf8'),
-      ownedFiles: readFiles(dir, feature.files),
-      dependencyContext: readFiles(dir, feature.deps.flatMap(d => spec.features.find(x => x.id === d)!.files)),
-      failureOutput: sweep.failureOutput,
-      attempt,
-      lineage: substrate.lineage(errorNode),
+    // --- bounded FRESH repair from frozen contract (broken impl withheld)
+    const frozenTest = fs.readFileSync(path.join(dir, feature.testFile), 'utf8');
+    const depCtx = readFiles(dir, feature.deps.flatMap(d => spec.features.find(x => x.id === d)!.files));
+    const tabu = findings
+      .map(f => `- ${f.testName ? f.testName + ': ' : ''}${f.message.split('\n')[0].slice(0, 180)}`)
+      .join('\n');
+    const TEMPS = swarmTemperatures('operator');
+    let repaired = await activeLlm.generateImplementation(spec, feature, frozenTest, depCtx, {
+      temperature: TEMPS[(attempt - 1) % TEMPS.length],
+      avoid: tabu,
     });
     let violations = boundaryViolations(repaired, feature);
     if (violations.length) {
@@ -428,6 +562,27 @@ export async function applyRha(
 
   // --- final proof: the whole frozen corpus + detectors
   const final = fullSweep(dir, manifest);
+  // J2: a frozen suite that executed 0 of its declared cases is a hard failure.
+  for (const f of manifest.features) {
+    const declared = manifest.cases.filter(c => c.featureId === f.id).length;
+    if (declared <= 0) continue;
+    const run = runVitest(dir, [f.testFile]);
+    if (run.passed + run.failed === 0) {
+      const msg = `${f.testFile}: declares ${declared} cases but 0 executed (collection mismatch)`;
+      final.findings.push({
+        bugClass: 'test-failure',
+        file: f.testFile,
+        line: null,
+        message: msg,
+        featureId: f.id,
+        testName: '(collection)',
+      });
+      final.totalFailed = Math.max(final.totalFailed, 1);
+      if (job) {
+        raiseSev1(job, 'zero-executed', msg, { featureId: f.id, testFile: f.testFile, declared, collected: run.collected }, emit);
+      }
+    }
+  }
   const done = substrate.recordNode({
     type: 'result',
     status: final.totalFailed === 0 && final.totalPassed > 0 ? 'pass' : 'fail',

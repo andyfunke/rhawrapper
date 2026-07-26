@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Deploy sync & attachable projects</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Deploy sync & attachable projects</h1>
+<p>Deploy sync mirrors the workspace into a folder you choose, incrementally (changed files only), with no zip download. Two modes:</p>
+<p><b>full</b> (default) — the <em>portable project</em>: code, frozen tests, the <code>.supergit</code> substrate (ledger, spec, manifest, lessons), and the git history with its trailer-linked commits. Because the substrate travels with the artifact, the folder is <b>re-attachable</b>: any later RHA session can open it (📁 Attach project folder), verify its integrity — the ledger parses, every frozen suite matches its freeze hash — and continue the same provenance chain: new prompts add features, edits recompute subtrees, RHA heals, all appending to the same ledger. A single-writer lock (<code>.supergit/lock</code>) prevents two sessions from writing one project; stale locks from dead sessions are reclaimed automatically.</p>
+<p><b>deployable</b> — a production push: code and tests only, no scaffolding, no git. That copy runs anywhere but is dead to the pipeline — editing it outside RHA breaks the chain, which is exactly what the integrity check on attach will tell you.</p>
+<p>Self-host, the server writes the folder directly. On the hosted app, the Provider Vault extension brokers a write-only, single-folder, revocable grant — see the OPSEC notice in the extension options for why that is safe in this specific architecture.</p>
+</body></html>

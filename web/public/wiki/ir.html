@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Bounded-loop IR construction (test-first)</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Bounded-loop IR construction (test-first)</h1>
+<p>The frozen test suite is the compiler's intermediate representation: generated from the spec <em>before any implementation exists</em>, then frozen. Because no implementation exists yet, the tests cannot rationalize one — that input isolation is what makes them a contract rather than a mirror.</p>
+<h2>The construction pipeline</h2>
+<p><b>Encode.</b> The prompt is feature-coded into a tree of nodes: dependencies, owned files, an exports contract, edge cases. The spec gate validates structure — mechanical problems are fixed deterministically (zero tokens); residual issues get bounded per-feature repair, never whole-spec regeneration, under a collapse guard that refuses to accept fewer features than were enumerated.</p>
+<p><b>Stubs.</b> Interface header files are emitted and must typecheck alone. The diagnostic oracle routes each compiler error to where it is actually fixed — a missing member belongs to the contract, not the caller.</p>
+<p><b>Suites.</b> One frozen vitest suite per feature; the harness owns file structure (imports, describe blocks), the model fills bounded holes (case bodies). Suites are validated per-case, and the <a href="/wiki/ir-gate.html">cross-suite gate</a> typechecks all suites + stubs together so a suite calling beyond a declared interface fails at gate 1, not as an unhealable integration failure after build.</p>
+<p><b>Freeze.</b> Approval assigns the contract: each suite's sha256 goes into the manifest and is verified byte-identical before build, before every RHA episode, and in the final report. From then on, code conforms to tests — never the reverse.</p>
+<p>Every gate here is a bounded loop under the <a href="/wiki/doctrine.html">doctrine</a>: deterministic fixes first, fresh decorrelated draws on stall, per-feature escalation so one stuck feature never kills the run.</p>
+</body></html>

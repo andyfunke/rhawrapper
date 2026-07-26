@@ -1,0 +1,685 @@
+/**
+ * Offscreen document — holds FSA writes (permission prompts need a document).
+ */
+import {
+  loadDeployHandle,
+  ensureWritePermission,
+  writeRelativeFile,
+  base64ToBytes,
+  sha256Hex,
+  assertSafeRelPath,
+} from './deployFs.js';
+
+/** path → { chunks: (Uint8Array|null)[], total, sha256 } */
+const pending = new Map();
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || msg.target !== 'offscreen-deploy') return;
+  handle(msg).then(sendResponse).catch(e => sendResponse({ ok: false, error: e.message }));
+  return true;
+});
+
+// ── Tier 1 job runtime ───────────────────────────────────────────────────────
+// The full pipeline (encode → IR → build → authenticate → RHA) executes HERE,
+// not in the service worker: this document survives SW restarts, may import
+// the heavy bundle lazily, and embeds the sandboxed page where the frozen
+// suites actually execute. The SW only forwards messages and holds the vault.
+
+let tier1Mod = null;
+const tier1 = {
+  running: false, id: null, prompt: null, model: null, projectId: null, parentId: null,
+  events: [], result: null, error: null, corpus: null, metrics: null,
+  mode: 'rha', cost: null, baseURL: null, counterfactual: null,
+  startedAt: null, monoFloor: null, usage: null, liveMetrics: null,
+  cancelRequested: false,
+  /** SET 22d — token-ceiling pause (issuance stopped; state intact). */
+  paused: false,
+  pauseWaiters: [],
+};
+
+/**
+ * Persistence lives in the SERVICE WORKER: offscreen documents have no
+ * chrome.storage access (restricted API surface — discovered the hard way).
+ * On completion the full record is handed to the SW; tier1:hydrate restores
+ * a saved run into this document for viewing/export.
+ */
+async function saveRun() {
+  if (!tier1.id) return;
+  const record = {
+    id: tier1.id,
+    ts: new Date().toISOString(),
+    startedAt: tier1.startedAt,
+    title: tier1.result?.spec?.title || '(failed run)',
+    problems: tier1.result?.problems?.length ?? null,
+    error: tier1.error,
+    // Production-queue lineage: the user's raw prompt, and which project /
+    // prior run this submission extends.
+    prompt: tier1.prompt,
+    model: tier1.model,
+    mode: tier1.mode || 'rha',
+    projectId: tier1.projectId,
+    parentId: tier1.parentId,
+    events: tier1.events,
+    corpus: tier1.corpus,
+    contractVersion: tier1.contractVersion || tier1.result?.contractVersion || null,
+    metrics: tier1.metrics,
+    cost: tier1.cost,
+    counterfactual: tier1.counterfactual,
+    result: tier1.result, // full artifact: spec, files, frozen suites
+  };
+  await chrome.runtime.sendMessage({ action: 'tier1:persist', record });
+}
+
+/** SET 9 — attach cost estimate from OpenRouter feed (SW-cached). */
+async function attachCostEstimate() {
+  const m = tier1.metrics;
+  if (!m || (m.tokensIn == null && m.tokensOut == null)) {
+    tier1.cost = null;
+    return;
+  }
+  try {
+    const feed = await chrome.runtime.sendMessage({ action: 'pricing:table' });
+    if (!feed || feed.unavailable) {
+      tier1.cost = null;
+      return;
+    }
+    const mod = await tier1Module();
+    if (!mod.buildRunCostSnapshot) {
+      tier1.cost = null;
+      return;
+    }
+    tier1.cost = mod.buildRunCostSnapshot({
+      modelId: tier1.model || '',
+      tokensIn: m.tokensIn || 0,
+      tokensOut: m.tokensOut || 0,
+      feed,
+      baseURL: tier1.baseURL || undefined,
+    });
+  } catch {
+    tier1.cost = null;
+  }
+}
+
+async function tier1Module() {
+  if (!tier1Mod) tier1Mod = await import('./tier1.bundle.js');
+  return tier1Mod;
+}
+
+/** Execute one built test program inside the sandboxed page. */
+function sandboxRun(program) {
+  return new Promise((resolve) => {
+    const frame = document.getElementById('rha-sandbox');
+    const id = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      window.removeEventListener('message', onMsg);
+      resolve({ total: 0, failures: [], crashed: 'suite execution timed out (60s)' });
+    }, 60_000);
+    const onMsg = (ev) => {
+      const d = ev.data;
+      if (!d || d.type !== 'rha-run-result' || d.id !== id) return;
+      clearTimeout(timer);
+      window.removeEventListener('message', onMsg);
+      resolve(d.result);
+    };
+    window.addEventListener('message', onMsg);
+    frame.contentWindow.postMessage({ type: 'rha-run-suite', id, program }, '*');
+  });
+}
+
+let heartbeatTimer = null;
+function startHeartbeat() {
+  stopHeartbeat();
+  // SET 22a — heartbeat no longer editorializes ("slow model"). Quiet-time
+  // diagnosis lives in LocalLlmClient (probe host → busy/idle/unreachable).
+  // This tick only notes silence if the provider watch has not spoken.
+  heartbeatTimer = setInterval(() => {
+    if (!tier1.running || !tier1.events.length) return;
+    const last = tier1.events[tier1.events.length - 1];
+    const quietMs = Date.now() - new Date(last.ts).getTime();
+    if (quietMs > 90_000) {
+      const m = last.message || '';
+      if (/provider desync|still generating|provider unreachable|provider connection lost|provider recovered|provider degraded/i.test(m)) {
+        return; // LocalLlmClient already reported honestly
+      }
+      tier1.events.push({
+        ts: new Date().toISOString(),
+        phase: last.phase,
+        featureId: last.featureId,
+        message: `⏳ still working — awaiting LLM (${Math.round(quietMs / 60000)}m quiet)`,
+      });
+    }
+  }, 90_000);
+}
+function stopHeartbeat() {
+  if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+}
+
+/** Σ passesPerFeature — authoritative cycle total (SET 14a). */
+function derivePassesTotal(passesPerFeature) {
+  if (!passesPerFeature || typeof passesPerFeature !== 'object') return 0;
+  let sum = 0;
+  for (const n of Object.values(passesPerFeature)) sum += Number(n) || 0;
+  return sum;
+}
+
+/**
+ * SET 14a — within a run, cycles/tokens/calls never decrease.
+ * Returns merged metrics and updates tier1.monoFloor.
+ */
+function applyMonotonic(metrics) {
+  if (!metrics) return metrics;
+  const prev = tier1.monoFloor || {};
+  const ppf = metrics.passesPerFeature;
+  const derived = ppf && Object.keys(ppf).length > 0
+    ? derivePassesTotal(ppf)
+    : (Number(metrics.passesTotal) || 0);
+  const floor = {
+    passesTotal: Math.max(Number(prev.passesTotal) || 0, derived),
+    tokensIn: Math.max(Number(prev.tokensIn) || 0, Number(metrics.tokensIn) || 0),
+    tokensOut: Math.max(Number(prev.tokensOut) || 0, Number(metrics.tokensOut) || 0),
+    llmCalls: Math.max(Number(prev.llmCalls) || 0, Number(metrics.llmCalls) || 0),
+  };
+  tier1.monoFloor = floor;
+  return { ...metrics, ...floor };
+}
+
+/** Map LocalLlmClient op → pipeline phase for usage log lines. */
+function phaseForOp(op) {
+  if (op === 'encode' || op === 'probe') return 'encode';
+  if (op === 'ir' || op === 'plan' || op === 'fill') return 'ir';
+  if (op === 'build') return 'build';
+  if (op === 'repair' || op === 'permute') return 'rha';
+  return tier1.events.length ? tier1.events[tier1.events.length - 1].phase : 'build';
+}
+
+function fmtTok(n) {
+  return (Number(n) || 0).toLocaleString('en-US');
+}
+
+/** SET 14c — record usage + annotate pipeline log with per-call tokens. */
+function onLlmUsage(usage, u) {
+  usage.push(u);
+  const msg = `llm call (${fmtTok(u.inputTokens)}→ / ${fmtTok(u.outputTokens)}← tok)`;
+  // Prefer annotating the most recent matching event; else push a dedicated line.
+  let annotated = false;
+  for (let i = tier1.events.length - 1; i >= 0; i--) {
+    const e = tier1.events[i];
+    const featOk = (u.featureId == null && e.featureId == null)
+      || (u.featureId != null && e.featureId === u.featureId);
+    if (!featOk) continue;
+    if (/\d[\d,]*\s*→\s*\/\s*\d[\d,]*\s*←\s*tok/.test(e.message)) break;
+    e.message = `${e.message} (${fmtTok(u.inputTokens)}→ / ${fmtTok(u.outputTokens)}← tok)`;
+    annotated = true;
+    break;
+  }
+  if (!annotated) {
+    tier1.events.push({
+      ts: u.ts || new Date().toISOString(),
+      phase: phaseForOp(u.op),
+      featureId: u.featureId ?? null,
+      message: msg,
+    });
+  }
+}
+
+function pushProviderEvent(message) {
+  const last = tier1.events[tier1.events.length - 1];
+  tier1.events.push({
+    ts: new Date().toISOString(),
+    phase: last?.phase || 'build',
+    featureId: last?.featureId ?? null,
+    message,
+  });
+}
+
+function awaitTier1Resume() {
+  if (!tier1.paused) return Promise.resolve();
+  return new Promise(resolve => {
+    tier1.pauseWaiters.push(resolve);
+  });
+}
+
+async function tier1Run(payload) {
+  const { prompt, corpusBase, provider, projectId, parentId, baseline } = payload;
+  const mode = payload.mode === 'vanilla' || payload.mode === 'referee' ? payload.mode : 'rha';
+  tier1.running = true;
+  tier1.id = crypto.randomUUID().slice(0, 8);
+  tier1.startedAt = new Date().toISOString();
+  tier1.monoFloor = null;
+  // SET 24a — a finished run's metrics must never leak into the next run's
+  // display while it's still spinning up (see selectTier1StatusMetrics in
+  // src/tier1/metricsHelpers.ts for the read-side half of this contract).
+  tier1.metrics = null;
+  tier1.liveMetrics = null;
+  tier1.usage = [];
+  tier1.prompt = prompt;
+  tier1.model = provider.model || provider.resolvedModel || provider.baseURL || null;
+  tier1.baseURL = provider.baseURL || null;
+  tier1.mode = mode;
+  tier1.cost = null;
+  tier1.counterfactual = null;
+  tier1.projectId = projectId || tier1.id; // root run founds the project
+  tier1.parentId = parentId || null;
+  tier1.events = [];
+  tier1.result = null;
+  tier1.error = null;
+  tier1.cancelRequested = false;
+  tier1.paused = false;
+  tier1.pauseWaiters = [];
+  startHeartbeat();
+  // Continuation: re-encode with the delivered baseline as context so the
+  // new spec KEEPS every shipped feature and adds the new requirements.
+  // RAW user prompt stays in tier1.prompt (silence); contract is appended
+  // only onto the encode-facing string (SET 4a — recency wins).
+  const userPrompt = baseline
+    ? [
+        baseline.prompt,
+        '',
+        'The product above is ALREADY DELIVERED with these features:',
+        ...baseline.features.map(f => `- ${f.id} ${f.name}: ${f.description}`),
+        '',
+        'EXTEND the product: keep every delivered feature and add the following new requirements:',
+        prompt,
+      ].join('\n')
+    : prompt;
+  try {
+    const mod = await tier1Module();
+    const usage = [];
+    tier1.usage = usage;
+    tier1.liveMetrics = null;
+    const llm = new mod.LocalLlmClient(u => onLlmUsage(usage, u), undefined, {
+      baseURL: provider.baseURL,
+      apiKey: provider.apiKey || undefined,
+      model: provider.model || undefined,
+      onProviderEvent: pushProviderEvent,
+      isCancelled: () => !!tier1.cancelRequested,
+      isPaused: () => !!tier1.paused,
+      onPause: () => { tier1.paused = true; },
+      awaitResume: awaitTier1Resume,
+    });
+    let lastPhase = '';
+    const notifyPhase = (e) => {
+      tier1.events.push(e);
+      if (e.phase !== lastPhase) {
+        lastPhase = e.phase;
+        const labels = {
+          encode: 'Encoding — feature-coding the prompt',
+          gate: 'Spec gate',
+          ir: 'Freezing IR — test suites before code',
+          build: mode === 'vanilla' ? 'Vanilla — single draw' : 'Building implementations',
+          auth: 'Authenticating — executing frozen suites',
+          rha: 'RHA — bounded repair',
+          done: 'Pipeline complete',
+        };
+        void chrome.runtime.sendMessage({
+          action: 'tier1:notify',
+          title: labels[e.phase] || e.phase,
+          message: e.message.slice(0, 120),
+        }).catch(() => {});
+      }
+    };
+
+    if (mode === 'vanilla') {
+      // SET 13 — no harness contract, no plan/gates/repair; one LLM call.
+      tier1.contractVersion = null;
+      tier1.corpus = { mode: 'vanilla' };
+      tier1.result = await mod.runVanillaJob({
+        prompt: userPrompt,
+        llm,
+        runSuite: async (files, test) => sandboxRun(mod.buildTestProgram(files, test)),
+        isCancelled: () => !!tier1.cancelRequested,
+        onMetrics: (m) => { tier1.liveMetrics = m; },
+        onEvent: notifyPhase,
+      });
+      tier1.counterfactual = tier1.result?.counterfactual || null;
+      tier1.metrics = applyMonotonic({
+        ...(tier1.result?.metrics ?? {}),
+        ...aggregateUsage(usage),
+        model: tier1.model,
+        mode: 'vanilla',
+        startedAt: tier1.startedAt,
+      });
+    } else {
+      let gates;
+      let contract = mod.HARNESS_CONTRACT_SYSTEM;
+      let appVersion = 'offline';
+      // Substrate lessons: corpus-published + locally distilled, matched into
+      // repair prompts by classKey inside the runner.
+      let lessons = [];
+      try {
+        const corpus = await mod.fetchCorpus(corpusBase || mod.DEFAULT_CORPUS_BASE);
+        tier1.corpus = { appVersion: corpus.manifest.appVersion, generatedAt: corpus.manifest.generatedAt };
+        appVersion = corpus.manifest.appVersion || appVersion;
+        if (corpus.prompts?.harnessContract) contract = corpus.prompts.harnessContract;
+        for (const l of corpus.lessons ?? []) {
+          lessons.push({ classKey: l.classKey, idiom: l.idiom, resolution: l.resolution, ts: l.ts || '' });
+        }
+        const d = corpus.gates?.defaults ?? {};
+        gates = {
+          gateRounds: d.gateRounds,
+          stallLimit: d.stallLimit,
+          progressStall: d.progressStall,
+          // Corpus ceiling applies, capped: a popup-hosted run shouldn't grind
+          // a 20-pass ceiling per feature by default.
+          maxPasses: Math.min(Number(d.maxPasses) || 8, 10),
+        };
+      } catch (e) {
+        tier1.corpus = { offline: true, error: e.message };
+      }
+      try {
+        const local = await chrome.runtime.sendMessage({ action: 'lessons:all' });
+        lessons = [...lessons, ...(local?.lessons ?? [])];
+      } catch { /* SW asleep — corpus lessons still apply */ }
+      const contractHash = await sha256Hex(new TextEncoder().encode(contract));
+      const contractVersion = `${appVersion}+${contractHash.slice(0, 16)}`;
+      tier1.contractVersion = contractVersion;
+      const encodePrompt = mod.composeEncodePrompt
+        ? mod.composeEncodePrompt(userPrompt, contract)
+        : [userPrompt, contract].join('\n\n');
+      tier1.result = await mod.runTier1Job({
+        prompt: userPrompt,
+        encodePrompt,
+        contractVersion,
+        rawPrompt: prompt,
+        llm,
+        gates,
+        runSuite: async (files, test) => sandboxRun(mod.buildTestProgram(files, test)),
+        isCancelled: () => !!tier1.cancelRequested,
+        onMetrics: (m) => { tier1.liveMetrics = m; },
+        lessons,
+        onLesson: (l) => {
+          void chrome.runtime.sendMessage({ action: 'lessons:add', lesson: l }).catch(() => {});
+        },
+        // SET 17 — clade-promotion proposals (never auto-admitted).
+        onCladeCandidate: (proposal) => {
+          void chrome.runtime.sendMessage({ action: 'clade-candidates:add', proposal }).catch(() => {});
+        },
+        onEvent: notifyPhase,
+      });
+      tier1.metrics = applyMonotonic({
+        ...(tier1.result?.metrics ?? {}),
+        ...aggregateUsage(usage),
+        model: tier1.model,
+        mode: 'rha',
+        startedAt: tier1.startedAt,
+      });
+    }
+    await attachCostEstimate();
+    // SET 22c — surface degradation warns onto the run problem list.
+    if (llm.providerProblems?.length && tier1.result) {
+      tier1.result.problems = [...(tier1.result.problems || []), ...llm.providerProblems];
+    }
+  } catch (e) {
+    tier1.error = e instanceof Error ? e.message : String(e);
+  } finally {
+    tier1.running = false;
+    tier1.paused = false;
+    const waiters = tier1.pauseWaiters.splice(0);
+    for (const w of waiters) w();
+    stopHeartbeat();
+    // The user is now "prompted": export/continue on success, act on failure.
+    const n = tier1.result?.problems?.length ?? 0;
+    void chrome.runtime.sendMessage({
+      action: 'tier1:notify',
+      title: tier1.error ? 'Run failed — action needed'
+        : n ? `Run complete — ${n} unresolved problem${n === 1 ? '' : 's'}`
+        : 'Run complete — artifact ready',
+      message: tier1.error
+        ? tier1.error.slice(0, 120)
+        : `${tier1.result?.spec?.title ?? ''} — download or continue the project in the app.`,
+    }).catch(() => {});
+    try { await saveRun(); } catch { /* persistence is best-effort */ }
+  }
+}
+
+/** Tokens total + per pipeline stage + per-call max/avg from usage records. */
+function aggregateUsage(usage) {
+  const perStage = {};
+  let tokensIn = 0, tokensOut = 0;
+  let maxIn = 0, maxOut = 0;
+  for (const u of usage) {
+    const tin = u.inputTokens || 0;
+    const tout = u.outputTokens || 0;
+    tokensIn += tin;
+    tokensOut += tout;
+    if (tin > maxIn) maxIn = tin;
+    if (tout > maxOut) maxOut = tout;
+    const s = perStage[u.op] ?? (perStage[u.op] = { calls: 0, tokensIn: 0, tokensOut: 0 });
+    s.calls += 1;
+    s.tokensIn += tin;
+    s.tokensOut += tout;
+  }
+  const n = usage.length;
+  return {
+    llmCalls: n, tokensIn, tokensOut, perStage,
+    maxIn: n ? maxIn : 0,
+    maxOut: n ? maxOut : 0,
+    avgIn: n ? Math.round(tokensIn / n) : 0,
+    avgOut: n ? Math.round(tokensOut / n) : 0,
+    // Modular per-agent split: a web run has ONE operator today; the array
+    // shape is the contract multi-agent rosters fill in later.
+    agents: [{
+      id: 'operator',
+      label: tier1.model || 'operator',
+      calls: n,
+      tokensIn, tokensOut, perStage,
+    }],
+  };
+}
+
+async function tier1Handle(msg) {
+  switch (msg.action) {
+    case 'tier1:run': {
+      if (tier1.running) return { error: 'A Tier 1 job is already running' };
+      void tier1Run(msg.payload); // fire and forget; poll tier1:status
+      return { ok: true };
+    }
+    case 'tier1:cancel': {
+      if (!tier1.running) return { error: 'No job is running' };
+      tier1.cancelRequested = true;
+      // Cancel also clears pause so awaitResume waiters unblock into cancel.
+      if (tier1.paused) {
+        tier1.paused = false;
+        const waiters = tier1.pauseWaiters.splice(0);
+        for (const w of waiters) w();
+      }
+      tier1.events.push({
+        ts: new Date().toISOString(), phase: 'done', featureId: null,
+        message: '🛑 cancel requested — stopping after the current draw completes',
+      });
+      return { ok: true };
+    }
+
+    case 'tier1:resume': {
+      if (!tier1.running) return { error: 'No job is running' };
+      if (!tier1.paused) return { ok: true, paused: false };
+      tier1.paused = false;
+      const waiters = tier1.pauseWaiters.splice(0);
+      for (const w of waiters) w();
+      tier1.events.push({
+        ts: new Date().toISOString(), phase: 'done', featureId: null,
+        message: 'run resumed — token issuance continuing',
+      });
+      return { ok: true, paused: false };
+    }
+
+    case 'tier1:hydrate': {
+      if (tier1.running) return { error: 'A job is running — wait for it to finish' };
+      const r = msg.record;
+      if (!r?.id) return { error: 'empty record' };
+      tier1.id = r.id;
+      tier1.startedAt = r.startedAt || r.events?.[0]?.ts || r.ts || null;
+      tier1.monoFloor = null;
+      tier1.prompt = r.prompt || null;
+      tier1.model = r.model || null;
+      tier1.mode = r.mode || 'rha';
+      tier1.metrics = r.metrics || null;
+      tier1.cost = r.cost || null;
+      tier1.counterfactual = r.counterfactual || r.result?.counterfactual || null;
+      tier1.projectId = r.projectId || r.id;
+      tier1.parentId = r.parentId || null;
+      tier1.events = r.events || [];
+      tier1.corpus = r.corpus || null;
+      tier1.contractVersion = r.contractVersion || r.result?.contractVersion || null;
+      tier1.result = r.result || null;
+      tier1.error = r.error || null;
+      tier1.running = false;
+      return { ok: true, id: r.id };
+    }
+
+    case 'tier1:status': {
+      // SET 24a — mirrors selectTier1StatusMetrics (src/tier1/metricsHelpers.ts):
+      // while running, ALWAYS derive live metrics from liveMetrics+usage — never
+      // prefer tier1.metrics, which can still hold a PRIOR run's finished result
+      // for the brief window between tier1Run() starting and its first onMetrics.
+      let metrics;
+      if (tier1.running) {
+        // Merge runner snapshot + usage; monoFloor prevents mid-run dips.
+        metrics = applyMonotonic({
+          ...(tier1.liveMetrics ?? {}),
+          ...aggregateUsage(tier1.usage ?? []),
+          model: tier1.model,
+          mode: tier1.mode,
+          startedAt: tier1.startedAt,
+          live: true,
+        });
+      } else {
+        metrics = tier1.metrics;
+      }
+      return {
+        running: tier1.running,
+        paused: !!tier1.paused,
+        id: tier1.id,
+        startedAt: tier1.startedAt,
+        prompt: tier1.prompt,
+        model: tier1.model,
+        mode: tier1.mode || 'rha',
+        metrics,
+        cost: tier1.cost,
+        counterfactual: tier1.counterfactual,
+        projectId: tier1.projectId,
+        corpus: tier1.corpus,
+        contractVersion: tier1.contractVersion || tier1.result?.contractVersion || null,
+        // Full history — the log is the audit trail; never window it.
+        events: tier1.events,
+        totalEvents: tier1.events.length,
+        error: tier1.error,
+        hasResult: !!tier1.result,
+        summary: tier1.result ? {
+          title: tier1.result.spec.title,
+          features: tier1.result.spec.features.length,
+          suites: tier1.result.frozenTests.length,
+          problems: tier1.result.problems,
+        } : null,
+      };
+    }
+    case 'tier1:export': {
+      if (!tier1.result) return { error: 'No completed Tier 1 job to export' };
+      const mod = await tier1Module();
+      const zip = await mod.buildRepoZip(tier1.result);
+      let b64 = '';
+      for (let i = 0; i < zip.length; i += 0x8000) {
+        b64 += String.fromCharCode(...zip.subarray(i, i + 0x8000));
+      }
+      const name = (tier1.result.spec.title || 'rha-artifact')
+        .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      return { ok: true, b64: btoa(b64), name: `${name}.zip`, bytes: zip.length };
+    }
+    default:
+      return { error: `Unknown tier1 action: ${msg.action}` };
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || msg.target !== 'offscreen-tier1') return;
+  tier1Handle(msg).then(sendResponse).catch(e => sendResponse({ error: e.message }));
+  return true;
+});
+
+async function handle(msg) {
+  switch (msg.action) {
+    case 'deploy:status': {
+      const handle = await loadDeployHandle();
+      if (!handle) return { ok: true, hasHandle: false, folderName: null, granted: false };
+      const perm = await handle.queryPermission({ mode: 'readwrite' });
+      return {
+        ok: true,
+        hasHandle: true,
+        folderName: handle.name,
+        granted: perm === 'granted',
+      };
+    }
+
+    case 'deploy:ensure': {
+      const handle = await loadDeployHandle();
+      await ensureWritePermission(handle);
+      return { ok: true, folderName: handle.name };
+    }
+
+    case 'deploy:write-file': {
+      assertSafeRelPath(msg.path);
+      const handle = await loadDeployHandle();
+      await ensureWritePermission(handle);
+      const bytes = base64ToBytes(msg.dataBase64);
+      if (msg.sha256) {
+        const actual = await sha256Hex(bytes);
+        if (actual !== msg.sha256) throw new Error(`sha256 mismatch for ${msg.path}`);
+      }
+      await writeRelativeFile(handle, msg.path, bytes);
+      return { ok: true, path: msg.path, bytes: bytes.length };
+    }
+
+    case 'deploy:write-begin': {
+      assertSafeRelPath(msg.path);
+      const total = Number(msg.totalChunks);
+      if (!Number.isInteger(total) || total < 1 || total > 10_000) {
+        throw new Error('invalid totalChunks');
+      }
+      pending.set(msg.path, {
+        chunks: Array.from({ length: total }, () => null),
+        sha256: msg.sha256 || null,
+        totalBytes: Number(msg.totalBytes) || 0,
+      });
+      return { ok: true };
+    }
+
+    case 'deploy:write-chunk': {
+      assertSafeRelPath(msg.path);
+      const entry = pending.get(msg.path);
+      if (!entry) throw new Error(`no pending write for ${msg.path}`);
+      const idx = Number(msg.index);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= entry.chunks.length) {
+        throw new Error('bad chunk index');
+      }
+      entry.chunks[idx] = base64ToBytes(msg.dataBase64);
+      return { ok: true };
+    }
+
+    case 'deploy:write-end': {
+      assertSafeRelPath(msg.path);
+      const entry = pending.get(msg.path);
+      if (!entry) throw new Error(`no pending write for ${msg.path}`);
+      if (entry.chunks.some(c => !c)) throw new Error(`incomplete chunks for ${msg.path}`);
+      const totalLen = entry.chunks.reduce((n, c) => n + c.length, 0);
+      const bytes = new Uint8Array(totalLen);
+      let offset = 0;
+      for (const c of entry.chunks) {
+        bytes.set(c, offset);
+        offset += c.length;
+      }
+      pending.delete(msg.path);
+      const expect = msg.sha256 || entry.sha256;
+      if (expect) {
+        const actual = await sha256Hex(bytes);
+        if (actual !== expect) throw new Error(`sha256 mismatch for ${msg.path}`);
+      }
+      const handle = await loadDeployHandle();
+      await ensureWritePermission(handle);
+      await writeRelativeFile(handle, msg.path, bytes);
+      return { ok: true, path: msg.path, bytes: bytes.length };
+    }
+
+    default:
+      return { error: `unknown offscreen action: ${msg.action}` };
+  }
+}

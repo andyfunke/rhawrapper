@@ -6,6 +6,13 @@
       "sizeKB": 971,
       "publishedAt": "2026-07-24T14:36:15.866Z",
       "artifact": "releases/V1.10b.zip"
+    },
+    {
+      "version": "V1.11",
+      "hash": "85e789cc776f2df6092b68912b9aaff05a33186b1344d30e7415297ffa962c3f",
+      "sizeKB": 972,
+      "publishedAt": "2026-07-24T14:38:46.636Z",
+      "artifact": "releases/V1.11.zip"
     }
   ]
 }

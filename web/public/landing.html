@@ -103,7 +103,7 @@
       <a href="#selfhost">Run it locally</a>
       <a href="/privacy.html">Privacy</a>
     </span>
-    <a class="btn" href="/">Launch App</a>
+    <a class="btn" href="/app">Launch App</a>
   </nav>
 
   <header class="hero">
@@ -115,7 +115,7 @@
       Works with Claude, or the model already loaded in your LM&nbsp;Studio / Ollama.
     </p>
     <div class="cta">
-      <a class="btn" href="/">Launch App</a>
+      <a class="btn" href="/app">Launch App</a>
       <a class="btn ghost" href="/api/extension.zip" download>Get the Provider Vault extension</a>
     </div>
   </header>
@@ -159,7 +159,7 @@
     <li>Enable <b>Developer mode</b> (top-right switch at <button class="chip" data-copy="chrome://extensions">chrome://extensions ⧉</button>), click <b>Load unpacked</b>, pick the extracted folder.</li>
     <li>Create your vault (AES-256-GCM, PBKDF2 — the key never leaves the extension's memory).</li>
     <li>Add a provider. RHA Wrapper works with <b>ChatGPT, Claude, and Gemini</b>, local LMs (LM Studio / Ollama), and any other provider that complies with the OpenAI-compatible schema. Paste an API key (or a local server URL, e.g. <code>http://localhost:1234/v1</code>) and the model name — local servers auto-detect. <b>Set Active</b> — the server hot-reloads, no restart.</li>
-    <li><a href="/">Launch the app</a> and paste an <b>already-defined feature spec</b> — author the features with your LLM of choice (ChatGPT, Claude, …): one feature per line, observable behavior + edge cases. You don't describe an idea here; you paste a spec. Compile.</li>
+    <li><a href="/app">Launch the app</a> and paste an <b>already-defined feature spec</b> — author the features with your LLM of choice (ChatGPT, Claude, …): one feature per line, observable behavior + edge cases. You don't describe an idea here; you paste a spec. Compile.</li>
   </ol>
 
   <h2 class="sec" id="selfhost">Run it locally — no jargon</h2>
@@ -206,28 +206,34 @@
     <b>Check for updates</b> against the origin (<a href="https://rha.software">rha.software</a>),
     see the version and hash, and click once to apply a verified patch. Updates are never silent:
     HTTPS only, sha256-matched, and only after an explicit click. You can also
-    <b>revert</b> to any of the last five patches. A reverted install shows as
+    <b>revert</b> to any of the last 5 patches. A reverted install shows as
     <em class="legacy" style="color:var(--warn); font-style:normal; font-weight:700;">RHAWrapper Legacy</em>
     (yellow/orange) until you update forward again.
   </p>
 
-  <h2 class="sec" id="ethos">Why Creative Commons — knowledge is freedom</h2>
+  <h2 class="sec" id="ethos">Why source-available — yours to build on, not to be strip-mined</h2>
   <p style="color:var(--dim); max-width:72ch;">
-    RHA Wrapper is <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>. That means anyone may:
+    RHA Wrapper is source-available under the
+    <a href="https://polyformproject.org/licenses/shield/1.0.0" target="_blank" rel="noreferrer">PolyForm Shield License 1.0.0</a>.
+    That means anyone may:
   </p>
   <p class="freedoms">
-    Clone it, host it, sell it, fork it, skin it, ship it, break and fix it.<br>
+    Clone it, host it, fork it, skin it, ship it, break and fix it.<br>
     Prompt it, wrap it, stack it, split it, merge it, branch it, patch upgrade it.<br>
-    <span class="andmost">And most other things.</span>
+    <span class="andmost">Build and sell your own product on top of it.</span>
   </p>
-  <p style="color:var(--dim); font-size:12.5px; max-width:72ch;">The one rule: keep the attribution.</p>
+  <p style="color:var(--dim); font-size:12.5px; max-width:72ch;">
+    The one line you can't cross: you can't repackage RHA Wrapper <em>itself</em> as a
+    competing product. Need to? <a href="/COMMERCIAL-LICENSE.md">That's a commercial license.</a>
+  </p>
   <blockquote class="epigraph">
     “Beware he who would deny you access to information, for in his heart he dreams himself your master.”
     <cite>— Commissioner Pravin Lal, U.N. Declaration of Rights, <i>Sid Meier's Alpha Centauri</i>, Firaxis Games, 1999</cite>
   </blockquote>
 
   <div class="finalbloc">
-    <p>RHA Wrapper software can be cloned, hosted, copied, modified, and distributed freely by anyone.
+    <p>RHA Wrapper software can be cloned, hosted, modified, and distributed under the PolyForm Shield License by anyone —
+      the one exception is repackaging it as a competing product.
       The original instance is located at <a href="https://rha.software">https://rha.software</a>.</p>
     <p>We do not guarantee the safety or authenticity of a copy hosted at any other address. If you see
       it in the wild, it is probably a scam and you should not proceed.</p>
@@ -242,14 +248,14 @@
 
   <footer>
     <span>RHA Wrapper — a design pattern, not a package.</span>
-    <a href="/">Launch App</a>
+    <a href="/app">Launch App</a>
     <a href="/api/extension.zip" download>Extension</a>
     <a href="/privacy.html">Privacy</a>
-    <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+    <a href="https://polyformproject.org/licenses/shield/1.0.0" target="_blank" rel="noreferrer">PolyForm Shield 1.0.0</a>
     <a class="li" href="https://www.linkedin.com/in/andyfunke" target="_blank" rel="noreferrer" title="Developer's LinkedIn">
       <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect width="24" height="24" rx="4" fill="#0a66c2"/><path fill="#fff" d="M6.94 8.5H4.5V19h2.44V8.5zM5.72 7.4a1.42 1.42 0 100-2.84 1.42 1.42 0 000 2.84zM19.5 19h-2.44v-5.1c0-1.22-.02-2.78-1.7-2.78-1.7 0-1.96 1.33-1.96 2.7V19H10.9V8.5h2.34v1.43h.03c.33-.62 1.13-1.28 2.32-1.28 2.48 0 2.94 1.63 2.94 3.76V19z"/></svg>
       Developer's LinkedIn</a>
-    <span>© 2026 Andy Funke — free to use, even commercially, with attribution.</span>
+    <span>© 2026 Andy Funke — source-available under PolyForm Shield 1.0.0.</span>
   </footer>
 </div>
 <script>

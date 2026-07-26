@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Effort</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Effort</h1>
+<p>Effort (low → max) trades generation depth for latency and cost per call. It maps to the provider's reasoning-effort control where supported.</p>
+<p>Heuristics: front-end work (encoding, suite construction) benefits from high effort — a wrong contract poisons everything downstream. Bounded repair often does fine at lower effort because the unit is small and the verifier catches misses cheaply — iteration substitutes for depth. Per-agent in Advanced Mode; the Supervisor typically runs higher effort than the Operator.</p>
+</body></html>

@@ -1,5 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getDeployFolderStatus, syncJobToDeployFolder } from './deployFolderSync';
+import { downloadRunLogZip } from './exportRunLog';
+import { AdminView } from './AdminView';
+import { MetricsGridTable } from './MetricsGridTable';
+import {
+  CyclesPerFeatureChart,
+  StageTokensChart,
+  TokenBurnTimeline,
+} from './RunCharts';
+import {
+  cyclesFromMetrics,
+  displayPipelineMessage,
+  formatHms,
+} from './tier1Metrics';
+import { buildRunMetricsGrid, classifyRunOutcome, runSnapshot, type RunOutcome } from '../../src/tier1/statsAggregate';
+import { VERSION as APP_VERSION } from '../../src/version';
 
 // --- API types (mirrors src/core/types.ts, trimmed to what the UI renders) --
 
@@ -499,18 +514,33 @@ interface ExtRuntime {
 
 interface Tier1Metrics {
   elapsedMs?: number;
+  startedAt?: string;
   passesTotal?: number;
   passesPerFeature?: Record<string, number>;
   repairDraws?: number;
   freshDraws?: number;
   irSurgeries?: number;
+  irGenAttempts?: number;
   mechanicalFixes?: number;
+  templatedCases?: number;
+  /** @deprecated SET 14g — prefer permBatches / permCandidates / permImproved */
+  permutationDraws?: number;
+  /** @deprecated SET 14g */
+  permutationWins?: number;
+  permBatches?: number;
+  permCandidates?: number;
+  permImproved?: number;
+  cladeRatio?: string;
   bugsObserved?: number;
   bugsPatched?: number;
   bugsRemaining?: number;
   llmCalls?: number;
   tokensIn?: number;
   tokensOut?: number;
+  maxIn?: number;
+  maxOut?: number;
+  avgIn?: number;
+  avgOut?: number;
   perStage?: Record<string, { calls: number; tokensIn: number; tokensOut: number }>;
   agents?: {
     id: string; label: string; calls: number;
@@ -518,20 +548,60 @@ interface Tier1Metrics {
     perStage: Record<string, { calls: number; tokensIn: number; tokensOut: number }>;
   }[];
   model?: string | null;
+  mode?: 'vanilla' | 'rha' | 'referee';
   live?: boolean;
+}
+
+interface RunCostSnapshot {
+  kind: 'local' | 'estimated' | 'unavailable';
+  label: string;
+  usdTotal: number | null;
+  usdIn: number | null;
+  usdOut: number | null;
+  matchedId?: string;
+  modelId: string;
+  tokensIn: number;
+  tokensOut: number;
+  comparative: { label: string; id: string; usdTotal: number; usdIn: number; usdOut: number }[];
+  provenance: string;
+  fetchedAt: string;
+  stale?: boolean;
 }
 
 interface Tier1Status {
   running: boolean;
+  /** SET 22d — token-ceiling pause (issuance stopped; Resume / Cancel). */
+  paused?: boolean;
   totalEvents?: number;
   id?: string | null;
+  /** SET 14b — ISO start time for client-side elapsed tick. */
+  startedAt?: string | null;
   prompt?: string | null;
   model?: string | null;
+  mode?: 'vanilla' | 'rha' | 'referee';
   metrics?: Tier1Metrics | null;
+  cost?: RunCostSnapshot | null;
+  counterfactual?: {
+    failuresTotal: number;
+    classified: number;
+    mechanicalWouldFix: number;
+    templatePrevented: number;
+    summary: string;
+  } | null;
   projectId?: string | null;
+  corpus?: { appVersion?: string; generatedAt?: string; offline?: boolean; error?: string } | null;
+  contractVersion?: string | null;
   events: { ts: string; phase: string; featureId: string | null; message: string }[];
   error?: string | null;
+  hasResult?: boolean;
   summary?: { title: string; features: number; suites: number; problems: string[] } | null;
+}
+
+function fmtUsd(n: number | null | undefined, digits = 4): string {
+  if (n == null || !Number.isFinite(n)) return '—';
+  if (n === 0) return '$0.00';
+  if (Math.abs(n) < 0.0001) return `$${n.toExponential(2)}`;
+  return `$${n.toFixed(digits)}`;
 }
 
 /** Tone mapping for Tier 1 pipeline events — same palette as the engine log. */
@@ -551,7 +621,10 @@ function t1Tone(e: { phase: string; message: string }): 'ok' | 'bad' | 'warn' | 
     }
     case 'rha': return m.includes('failed') ? 'bad' : 'warn';
     case 'done': return 'accent';
-    default: return 'neutral';
+    default:
+      if (/provider degraded|crash|quarantine|desync|run paused/i.test(m)) return 'bad';
+      if (/still generating|provider recovered|provider connection lost|provider unreachable/i.test(m)) return 'warn';
+      return 'neutral';
   }
 }
 
@@ -565,8 +638,17 @@ type Tier1PipelineEpoch = {
 
 type Tier1LogEvent = { ts: string; phase: string; featureId: string | null; message: string };
 
+type BugReportPayload = {
+  prompt: string;
+  events: Tier1LogEvent[];
+  problems: string[];
+  metrics: unknown;
+  versions: { vault: string; corpus: string; app: string };
+  contact?: string;
+};
+
 /** Web-runtime compile view: the pipeline runs inside the extension. */
-function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onCancel, onClose }: {
+function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onCancel, onResume, onClose }: {
   t1: Tier1Status | null;
   /** Prompt epochs for this project, oldest first: each submission to the queue. */
   epochs: { ts: string; model?: string | null; prompt: string }[];
@@ -576,6 +658,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   onExport: () => void;
   onContinue: (prompt: string) => void;
   onCancel: () => void;
+  onResume?: () => void;
   onClose: () => void;
 }) {
   const [nextPrompt, setNextPrompt] = useState('');
@@ -583,7 +666,76 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   const logRef = useRef<HTMLDivElement | null>(null);
   const [priorEvents, setPriorEvents] = useState<Record<string, Tier1LogEvent[]>>({});
   const [logOpen, setLogOpen] = useState(!!t1?.running || !t1?.summary);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportConsent, setReportConsent] = useState(false);
+  const [reportContact, setReportContact] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportMsg, setReportMsg] = useState<string | null>(null);
   const events = t1?.events ?? [];
+
+  const exportLogInput = () => {
+    if (!t1?.id) return null;
+    return {
+      id: t1.id,
+      ts: events[0]?.ts ?? new Date().toISOString(),
+      model: t1.model,
+      prompt: t1.prompt,
+      events,
+      problems: t1.summary?.problems ?? (t1.error ? [t1.error] : []),
+      metrics: (t1.metrics as Record<string, unknown> | null | undefined) ?? null,
+      epochs,
+      contractVersion: t1.contractVersion,
+      vaultVersion: window.__RHA_EXT__?.version ?? null,
+      corpusVersion: t1.corpus?.appVersion ?? null,
+    };
+  };
+
+  const onExportLog = () => {
+    const input = exportLogInput();
+    if (!input) { alert('No run to export yet'); return; }
+    downloadRunLogZip(input);
+  };
+
+  const hasProblems = !!(t1?.summary?.problems?.length || t1?.error);
+  const showReport = !!(t1 && !t1.running && hasProblems);
+
+  const bugPayload = (): BugReportPayload | null => {
+    if (!t1) return null;
+    return {
+      prompt: t1.prompt ?? '',
+      events,
+      problems: t1.summary?.problems ?? (t1.error ? [t1.error] : []),
+      metrics: t1.metrics ?? null,
+      versions: {
+        vault: window.__RHA_EXT__?.version ?? 'unknown',
+        corpus: t1.corpus?.appVersion ?? 'unknown',
+        app: t1.corpus?.appVersion ?? t1.contractVersion?.split('+')[0] ?? 'unknown',
+      },
+      ...(reportContact.trim() ? { contact: reportContact.trim() } : {}),
+    };
+  };
+
+  const submitBugReport = async () => {
+    const payload = bugPayload();
+    if (!payload || !reportConsent) return;
+    setReportBusy(true);
+    setReportMsg(null);
+    try {
+      const r = await fetch('/api/bug-report', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const j = await r.json().catch(() => ({})) as { id?: string; error?: string };
+      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      setReportMsg(`Report submitted — id ${j.id}`);
+      setReportConsent(false);
+    } catch (e) {
+      setReportMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReportBusy(false);
+    }
+  };
   useEffect(() => {
     if (t1?.running || !t1?.summary) setLogOpen(true);
   }, [t1?.running, t1?.summary]);
@@ -622,18 +774,22 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by pipelineEpochKey
   }, [logOpen, pipelineEpochKey]);
-  const startTs = events[0]?.ts ?? new Date().toISOString();
+  const startTs = t1?.startedAt || t1?.metrics?.startedAt || events[0]?.ts || new Date().toISOString();
   const priorEventCount = pipelineEpochs
     .filter(ep => !ep.isCurrent)
     .reduce((n, ep) => n + (priorEvents[ep.id]?.length ?? 0), 0);
   const pipelineEventCount = priorEventCount + events.length;
   const ongoing = !!(t1?.projectId && t1.id && t1.projectId !== t1.id);
+  const cycles = cyclesFromMetrics(t1?.metrics);
   const dot = <span style={{ color: 'var(--accent)', margin: '0 6px' }}>·</span>;
   return (
     <div style={{ flex: 1, overflow: 'auto' }}>
       <div className="jobhead">
         <h2>Web compile</h2>
         {t1?.id ? <span className="jid">{t1.id}</span> : null}
+        {(t1?.mode || t1?.metrics?.mode) === 'vanilla'
+          ? <span className="dimbadge" title="Single draw — no scaffolding, no repair">vanilla</span>
+          : null}
         {ongoing
           ? <span className="supbadge" title="Continues an existing project — compiled against its delivered features">ongoing project</span>
           : <span className="livebadge" title="First run of a new project">fresh build</span>}
@@ -647,34 +803,61 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
 
       {t1?.error && <div className="error">{t1.error}</div>}
 
-      {/* Live pulse — only while running; sits above the prompt box per fixed order. */}
+      {t1?.running && t1.paused && (
+        <div className="pause-banner" role="status">
+          <span><b>run paused:</b> runaway token burn — Resume / Cancel</span>
+          <span className="pause-actions">
+            <button type="button" className="ghostbtn" onClick={() => onResume?.()}>Resume</button>
+            <button
+              type="button"
+              className="clearall"
+              onClick={() => {
+                if (confirm('Cancel this job? The current draw finishes, then the run stops.')) onCancel();
+              }}
+            >
+              Cancel
+            </button>
+          </span>
+        </div>
+      )}
+
+      {/* Export log available for live snapshots too (not only completed runs). */}
+      {t1?.running && t1.id && (
+        <div style={{ marginBottom: 10 }}>
+          <button className="ghostbtn" onClick={onExportLog}>Export log</button>
+        </div>
+      )}
+
+      {/* Failed run with no summary card — still offer report + export. */}
+      {!t1?.running && t1?.error && !t1?.summary && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
+          <button className="ghostbtn" onClick={onExportLog}>Export log</button>
+          {showReport && (
+            <button
+              className="ghostbtn"
+              onClick={() => { setReportOpen(true); setReportMsg(null); setReportConsent(false); }}
+            >
+              Report a problem
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Live pulse — elapsed + quiet only; cycles/tokens/calls live in Run metrics (SET 14h). */}
       {t1?.running && (() => {
         const lastTs = events.length ? new Date(events[events.length - 1].ts).getTime() : Date.now();
         const quietS = Math.max(0, Math.round((Date.now() - lastTs) / 1000));
-        const elapsedS = Math.max(0, Math.round((Date.now() - new Date(startTs).getTime()) / 1000));
-        const fmt = (s: number) => s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${s}s`;
+        const elapsedS = Math.max(0, Math.floor((Date.now() - new Date(startTs).getTime()) / 1000));
         const tone = quietS > 900 ? 'bad' : quietS > 240 ? 'warn' : 'ok';
         const note = quietS > 900 ? ' — possibly hung; check LM Studio'
-          : quietS > 240 ? ' — long draw in progress (slow model pass, not a hang)'
+          : quietS > 240 ? ' — long quiet (host probe runs in the pipeline)'
           : '';
-        const m = t1?.metrics;
         return (
           <p className="small" style={{ margin: '0 0 8px' }}>
             <span className="spin">⟳</span>{' '}
-            <span className="dim">elapsed</span> {fmt(elapsedS)}{' '}
+            <span className="dim">elapsed</span> {formatHms(elapsedS)}{' '}
             <span className="dim">· last event</span>{' '}
-            <span className={tone}>{fmt(quietS)} ago{note}</span>
-            {m && (
-              <>
-                {' '}<span className="dim">·</span> <b className="ok">{m.passesTotal ?? 0}</b> <span className="dim">cycles</span>
-                {' '}<span className="dim">·</span> <b className="ok">{((m.tokensIn ?? 0) + (m.tokensOut ?? 0)).toLocaleString()}</b>{' '}
-                <span className="dim">tok ({(m.tokensIn ?? 0).toLocaleString()}↓ {(m.tokensOut ?? 0).toLocaleString()}↑)</span>
-                {' '}<span className="dim">·</span> <b className="ok">{m.llmCalls ?? 0}</b> <span className="dim">calls</span>
-                {(m.mechanicalFixes ?? 0) > 0 && (
-                  <> <span className="dim">·</span> <b className="ok">{m.mechanicalFixes}</b> <span className="dim">substrate (0 tok)</span></>
-                )}
-              </>
-            )}
+            <span className={tone}>{formatHms(quietS)} ago{note}</span>
           </p>
         );
       })()}
@@ -689,9 +872,22 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
           {t1.summary.problems.length > 0 && (
             <div className="error" style={{ marginTop: 8 }}>{t1.summary.problems.join('\n')}</div>
           )}
-          <button className="primary" style={{ marginTop: 10 }} onClick={onExport}>
-            Download repository (.zip)
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+            <button className="primary" onClick={onExport}>
+              Download repository (.zip)
+            </button>
+            <button className="ghostbtn" onClick={onExportLog}>
+              Export log
+            </button>
+            {showReport && (
+              <button
+                className="ghostbtn"
+                onClick={() => { setReportOpen(true); setReportMsg(null); setReportConsent(false); }}
+              >
+                Report a problem
+              </button>
+            )}
+          </div>
           <div style={{ marginTop: 14 }}>
             <div className="cardhead"><b>Continue this project</b></div>
             <p className="dim small" style={{ margin: '0 0 6px' }}>
@@ -749,7 +945,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                   <div key={`${ep.id}-${i}`} className={`logrow tone-${t1Tone(e)}`}>
                     <span className="logts">{relTime(epStart, e.ts)}</span>
                     <span className="loglabel">
-                      {e.featureId ? `${e.featureId} · ` : ''}{e.message}
+                      {e.featureId ? `${e.featureId} · ` : ''}{displayPipelineMessage(e.message)}
                     </span>
                   </div>
                 )) : (
@@ -764,30 +960,86 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
       </details>
 
       {/* Run metrics — time, cycles, tokens, bugs; live during the run. */}
-      {t1?.metrics && (
+      {t1?.metrics && (() => {
+        const m = t1.metrics!;
+        const elapsedS = t1.running
+          ? Math.max(0, Math.floor((Date.now() - new Date(startTs).getTime()) / 1000))
+          : Math.max(0, Math.floor((m.elapsedMs ?? 0) / 1000));
+        const permBatches = m.permBatches ?? m.permutationDraws ?? 0;
+        const permCandidates = m.permCandidates ?? 0;
+        const permImproved = m.permImproved ?? m.permutationWins ?? 0;
+        const showPerm = permBatches > 0 || permCandidates > 0 || permImproved > 0;
+        const ppf = m.passesPerFeature ?? {};
+        const ppfEntries = Object.entries(ppf);
+        const hasPerCall = m.maxIn != null || m.maxOut != null || m.avgIn != null || m.avgOut != null;
+        // SET 24b — shared grid (same facet catalogue as Admin's lifetime view).
+        const runSnap = runSnapshot({
+          metrics: m as unknown as Record<string, unknown>,
+          problems: t1.summary?.problems?.length ?? null,
+          error: t1.error ?? null,
+          result: t1.hasResult ? {} : undefined,
+          cost: t1.cost ? { usdTotal: t1.cost.usdTotal } : null,
+          mode: t1.mode,
+        });
+        const runGrid = buildRunMetricsGrid(runSnap);
+        return (
         <div className="card" style={{ marginBottom: 14 }}>
           <div className="cardhead">
-            <b>Run metrics</b>{t1.metrics.live ? <span className="spin" style={{ marginLeft: 6 }}>· live</span> : null}
-            {t1.metrics.model ? <span className="deps">{t1.metrics.model}</span> : null}
+            <b>Run metrics</b>{m.live ? <span className="spin" style={{ marginLeft: 6 }}>· live</span> : null}
+            {m.model ? <span className="deps">{m.model}</span> : null}
           </div>
-          <div className="meta" style={{ fontSize: 12, gap: 14, marginBottom: 8 }}>
-            <span><b className="ok">{Math.round((t1.metrics.elapsedMs ?? 0) / 1000)}s</b> elapsed</span>
-            <span><b className="ok">{t1.metrics.passesTotal ?? 0}</b> cycles</span>
-            <span><b className="ok">{t1.metrics.bugsPatched ?? 0}</b>/{t1.metrics.bugsObserved ?? 0} bugs patched</span>
-            {(t1.metrics.bugsRemaining ?? 0) > 0 && <span><b className="bad">{t1.metrics.bugsRemaining}</b> remaining</span>}
-            <span><b className="ok">{t1.metrics.llmCalls ?? 0}</b> LLM calls</span>
-            <span><b className="ok">{((t1.metrics.tokensIn ?? 0) + (t1.metrics.tokensOut ?? 0)).toLocaleString()}</b> tokens
-              <span className="dim"> ({(t1.metrics.tokensIn ?? 0).toLocaleString()} in / {(t1.metrics.tokensOut ?? 0).toLocaleString()} out)</span></span>
-            {(t1.metrics.mechanicalFixes ?? 0) > 0 && (
-              <span><b className="ok">{t1.metrics.mechanicalFixes}</b> substrate fixes <span className="dim">(0 tokens)</span></span>
+          <MetricsGridTable
+            rows={runGrid}
+            columns={['latest', 'avg', 'max']}
+            labels={{ latest: 'This run', avg: 'Avg', max: 'Max' }}
+          />
+          <div className="meta" style={{ fontSize: 12, gap: 14, marginBottom: 8, marginTop: 10 }}>
+            <span><b className="ok">{formatHms(elapsedS)}</b> elapsed</span>
+            <span><b className="ok">{cycles}</b> cycles</span>
+            <span><b className="ok">{m.bugsPatched ?? 0}</b>/{m.bugsObserved ?? 0} bugs patched</span>
+            {(m.bugsRemaining ?? 0) > 0 && <span><b className="bad">{m.bugsRemaining}</b> remaining</span>}
+            <span><b className="ok">{m.llmCalls ?? 0}</b> LLM calls</span>
+            <span><b className="ok">{((m.tokensIn ?? 0) + (m.tokensOut ?? 0)).toLocaleString()}</b> tokens
+              <span className="dim"> ({(m.tokensIn ?? 0).toLocaleString()} in / {(m.tokensOut ?? 0).toLocaleString()} out)</span></span>
+            {hasPerCall && (
+              <span className="dim" title="Per LLM call">
+                per-call max {(m.maxIn ?? 0).toLocaleString()} in / {(m.maxOut ?? 0).toLocaleString()} out
+                {' '}· avg {(m.avgIn ?? 0).toLocaleString()} in / {(m.avgOut ?? 0).toLocaleString()} out
+              </span>
             )}
-            <span className="dim">{t1.metrics.repairDraws ?? 0} repairs · {t1.metrics.freshDraws ?? 0} fresh draws · {t1.metrics.irSurgeries ?? 0} IR surgeries</span>
+            {(m.mechanicalFixes ?? 0) > 0 && (
+              <span><b className="ok">{m.mechanicalFixes}</b> substrate fixes <span className="dim">(0 tok)</span></span>
+            )}
+            {(m.templatedCases ?? 0) > 0 && (
+              <span><b className="ok">{m.templatedCases}</b> templated cases</span>
+            )}
+            {showPerm && (
+              <span title="Permutation candidates also count in their stage's call/token totals">
+                <b className="ok">{permBatches}</b> perm batches
+                {' · '}<b className="ok">{permCandidates}</b> candidates
+                {' · '}<b className="ok">{permImproved}</b> improved
+                <span className="dim"> (candidates counted in stage totals)</span>
+              </span>
+            )}
+            {m.cladeRatio && (
+              <span className="dim">clades {m.cladeRatio}</span>
+            )}
+            {(m.irGenAttempts ?? 0) > 0 && (
+              <span className="dim">{m.irGenAttempts} IR gen attempts</span>
+            )}
+            <span className="dim">
+              {m.repairDraws ?? 0} repairs ·{' '}
+              <span title="Entropy-reset draws only (initial builds are build stage)">
+                {m.freshDraws ?? 0} fresh draws
+              </span>
+              {' · '}{m.irSurgeries ?? 0} IR surgeries
+            </span>
           </div>
-          {(t1.metrics.agents ?? (t1.metrics.perStage ? [{
-            id: 'operator', label: t1.metrics.model || 'operator',
-            calls: t1.metrics.llmCalls ?? 0,
-            tokensIn: t1.metrics.tokensIn ?? 0, tokensOut: t1.metrics.tokensOut ?? 0,
-            perStage: t1.metrics.perStage,
+          {(m.agents ?? (m.perStage ? [{
+            id: 'operator', label: m.model || 'operator',
+            calls: m.llmCalls ?? 0,
+            tokensIn: m.tokensIn ?? 0, tokensOut: m.tokensOut ?? 0,
+            perStage: m.perStage,
           }] : [])).map(a => (
             <div key={a.id} style={{ border: '1px solid var(--ok)', borderRadius: 8, padding: '8px 12px', marginTop: 8 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
@@ -810,13 +1062,91 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                   ))}
                 </tbody>
               </table>
+              <StageTokensChart perStage={a.perStage} />
             </div>
           ))}
-          {t1.metrics.passesPerFeature && Object.keys(t1.metrics.passesPerFeature).length > 0 && (
-            <p className="dim small" style={{ margin: '8px 0 0' }}>
-              cycles per feature: {Object.entries(t1.metrics.passesPerFeature).map(([f, n]) => `${f}:${n}`).join(' · ')}
-            </p>
+          {ppfEntries.length > 0 && (
+            <div className="runchart-row" style={{ marginTop: 10 }}>
+              <table className="authtable" style={{ fontSize: 12, maxWidth: 280 }}>
+                <thead>
+                  <tr>
+                    <td className="dim">Feature</td>
+                    <td className="dim">Cycles</td>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ppfEntries.map(([f, n]) => (
+                    <tr key={f}>
+                      <td><code>{f}</code></td>
+                      <td>{n}</td>
+                    </tr>
+                  ))}
+                  <tr>
+                    <td><b>Total</b></td>
+                    <td><b className="ok">{cycles}</b></td>
+                  </tr>
+                </tbody>
+              </table>
+              <CyclesPerFeatureChart passesPerFeature={ppf} />
+            </div>
           )}
+          <div className="runchart-block runchart-block-wide" style={{ marginTop: 12 }}>
+            <div className="runchart-head">Token burn</div>
+            <TokenBurnTimeline events={events} startTs={startTs} />
+          </div>
+          {/* SET 9 / 12 — Cost block (hidden when pricing feed unavailable). */}
+          {t1.cost && (t1.metrics.tokensIn != null || t1.metrics.tokensOut != null) && (
+            <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 10 }}>
+              <div className="cardhead"><b>Cost</b> <span className="dim small">estimated</span></div>
+              <p className="small" style={{ margin: '4px 0 8px' }}>
+                This run:{' '}
+                <b className="ok">{t1.cost.label}</b>
+                {t1.cost.kind === 'estimated' && t1.cost.usdIn != null && (
+                  <span className="dim"> ({fmtUsd(t1.cost.usdIn)} in / {fmtUsd(t1.cost.usdOut)} out)</span>
+                )}
+                {t1.cost.kind === 'local' && (
+                  <span className="dim"> — excludes electricity</span>
+                )}
+              </p>
+              {t1.cost.comparative.length > 0 && (
+                <>
+                  <p className="dim small" style={{ margin: '0 0 4px' }}>This run would have cost…</p>
+                  <table className="authtable" style={{ fontSize: 12 }}>
+                    <thead>
+                      <tr>
+                        <td className="dim">family</td>
+                        <td className="dim">model</td>
+                        <td className="dim">total</td>
+                        <td className="dim">in / out</td>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {t1.cost.comparative.map(row => (
+                        <tr key={row.id}>
+                          <td>{row.label}</td>
+                          <td><code style={{ fontSize: 11 }}>{row.id}</code></td>
+                          <td>{fmtUsd(row.usdTotal)}</td>
+                          <td className="dim">{fmtUsd(row.usdIn)} / {fmtUsd(row.usdOut)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
+              <p className="dim small" style={{ margin: '8px 0 0' }}>
+                {t1.cost.provenance}
+                {' '}· excludes prompt-caching/batch discounts
+              </p>
+            </div>
+          )}
+        </div>
+        );
+      })()}
+
+      {t1?.counterfactual && (
+        <div className="card" style={{ marginBottom: 14, borderColor: 'var(--frost)' }}>
+          <div className="cardhead"><b>Substrate counterfactual</b> <span className="dim small">dry-run · 0 tokens</span></div>
+          <p className="small" style={{ margin: '6px 0 0' }}>{t1.counterfactual.summary}</p>
         </div>
       )}
 
@@ -844,6 +1174,94 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
           </div>
         </details>
       )}
+
+      {reportOpen && (() => {
+        const payload = bugPayload();
+        if (!payload) return null;
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Report a problem"
+            style={{
+              position: 'fixed', inset: 0, zIndex: 80,
+              background: 'rgba(0,0,0,0.55)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              padding: 16,
+            }}
+            onClick={e => { if (e.target === e.currentTarget && !reportBusy) setReportOpen(false); }}
+          >
+            <div className="card" style={{ maxWidth: 640, width: '100%', maxHeight: '90vh', overflow: 'auto' }}>
+              <div className="cardhead">
+                <b>Report a problem</b>
+                <button type="button" className="ghostbtn" disabled={reportBusy} onClick={() => setReportOpen(false)}>Close</button>
+              </div>
+              <p className="dim small" style={{ margin: '0 0 10px' }}>
+                Nothing is sent until you check the box and click Submit. See{' '}
+                <a href="/privacy.html#bug-reports" target="_blank" rel="noreferrer">privacy · bug reports</a>.
+              </p>
+              <div className="cardhead"><b>Versions</b></div>
+              <pre className="small" style={{ whiteSpace: 'pre-wrap', margin: '0 0 10px' }}>
+                {JSON.stringify(payload.versions, null, 2)}
+              </pre>
+              <div className="cardhead"><b>Prompt</b></div>
+              <pre className="small" style={{ whiteSpace: 'pre-wrap', maxHeight: 160, overflow: 'auto', margin: '0 0 10px' }}>
+                {payload.prompt || '(empty)'}
+              </pre>
+              <div className="cardhead"><b>Events ({payload.events.length})</b></div>
+              <pre className="small" style={{ whiteSpace: 'pre-wrap', maxHeight: 180, overflow: 'auto', margin: '0 0 10px' }}>
+                {JSON.stringify(payload.events, null, 2)}
+              </pre>
+              <div className="cardhead"><b>Problems</b></div>
+              <pre className="small" style={{ whiteSpace: 'pre-wrap', margin: '0 0 10px' }}>
+                {payload.problems.length ? payload.problems.join('\n') : '(none)'}
+              </pre>
+              <div className="cardhead"><b>Metrics</b></div>
+              <pre className="small" style={{ whiteSpace: 'pre-wrap', maxHeight: 140, overflow: 'auto', margin: '0 0 10px' }}>
+                {JSON.stringify(payload.metrics, null, 2)}
+              </pre>
+              <label className="small" style={{ display: 'block', marginBottom: 8 }}>
+                Contact (optional)
+                <input
+                  type="text"
+                  value={reportContact}
+                  onChange={e => setReportContact(e.target.value)}
+                  disabled={reportBusy}
+                  placeholder="email or handle"
+                  style={{ display: 'block', width: '100%', marginTop: 4 }}
+                />
+              </label>
+              <label className="small" style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginBottom: 10 }}>
+                <input
+                  type="checkbox"
+                  checked={reportConsent}
+                  disabled={reportBusy}
+                  onChange={e => setReportConsent(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span>
+                  I understand my prompt and this run&apos;s full log will be sent to the RHA maintainer,
+                  used only to patch RHA, per the privacy policy.
+                </span>
+              </label>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  className="primary"
+                  disabled={!reportConsent || reportBusy}
+                  onClick={() => void submitBugReport()}
+                >
+                  {reportBusy ? 'Submitting…' : 'Submit report'}
+                </button>
+                {reportMsg && (
+                  <span className="small" style={{ color: reportMsg.startsWith('Report submitted') ? 'var(--ok)' : 'var(--bad)' }}>
+                    {reportMsg}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <div style={{ display: 'flex', gap: 8 }}>
         <button className="ghostbtn" onClick={onClose}>Back</button>
@@ -895,6 +1313,29 @@ function cmpSemver(a: string, b: string): number {
   return 0;
 }
 
+/** SET 24e — sidebar disposition labels, tone-mapped to the design system. */
+const WEBRUN_DISPOSITION_LABEL: Record<RunOutcome, string> = {
+  successful: 'clean',
+  partial: 'partial',
+  failed: 'failed',
+  cancelled: 'cancelled',
+};
+const WEBRUN_DISPOSITION_VAR: Record<RunOutcome, string> = {
+  successful: 'var(--ok)',
+  partial: 'var(--warn)',
+  failed: 'var(--bad)',
+  cancelled: 'var(--dim)',
+};
+
+/** SET 24e — day + date + time, e.g. "Sat 7/26/2026 · 8:02 AM". */
+function fmtWebRunTs(iso: string): string {
+  const d = new Date(iso);
+  const day = d.toLocaleDateString(undefined, { weekday: 'short' });
+  const date = d.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric', year: 'numeric' });
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return `${day} ${date} · ${time}`;
+}
+
 export function App() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -912,6 +1353,8 @@ export function App() {
   const [extRt, setExtRt] = useState<ExtRuntime | null>(null);
   const [t1, setT1] = useState<Tier1Status | null>(null);
   const [t1Open, setT1Open] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [runMode, setRunMode] = useState<'rha' | 'vanilla'>('rha');
   const [webRuns, setWebRuns] = useState<{
     id: string; ts: string; title: string; problems: number | null;
     error?: string | null; prompt?: string | null; projectId?: string | null;
@@ -1018,7 +1461,10 @@ export function App() {
 
   // A run is active (started from the site OR the popup): open the live view.
   useEffect(() => {
-    if (extRt?.running) setT1Open(true);
+    if (extRt?.running) {
+      setAdminOpen(false);
+      setT1Open(true);
+    }
   }, [extRt?.running]);
 
   // Live event feed while a web-runtime compile is on screen.
@@ -1107,9 +1553,13 @@ export function App() {
     if (!meta && extRt?.active && extRt.unlocked) {
       setBusy(true);
       try {
-        await extSendMessage({ action: 'tier1:run', payload: { prompt } });
+        await extSendMessage({
+          action: 'tier1:run',
+          payload: { prompt, mode: runMode },
+        });
         setPrompt('');
         setT1(null);
+        setAdminOpen(false);
         setT1Open(true);
       } catch (e) {
         alert(e instanceof Error ? e.message : String(e));
@@ -1133,6 +1583,8 @@ export function App() {
   };
 
   const showExtBanner = !extBannerDismissed && (extStatus === 'absent' || extStatus === 'outdated');
+  // SET 23b — app build version vs engine /api/meta version (stale client missing fields).
+  const appBundleStale = !!(meta?.version && meta.version !== APP_VERSION);
   const brandInner = (
     <>
       <img className="brandmark" src="/logo.svg" alt="RHA Wrapper" width="42" height="42" />
@@ -1178,6 +1630,14 @@ export function App() {
               )}
             </span>
             <button type="button" className="extbanner-x" aria-label="Dismiss" onClick={() => setExtBannerDismissed(true)}>×</button>
+          </div>
+        )}
+        {appBundleStale && (
+          <div className="extbanner" role="status">
+            <span>
+              App bundle is stale (UI {APP_VERSION}, engine {meta?.version}) — hard-reload this page
+              {meta?.canonical ? ' after npm run build:web' : ''}.
+            </span>
           </div>
         )}
         {meta?.mock && (
@@ -1236,6 +1696,19 @@ export function App() {
         <button type="button" className="ghostbtn ctrlbtn" onClick={() => setControlOpen(true)}>
           Control Panel
         </button>
+        {!meta && extRt?.active && (
+          <label
+            className="autochk"
+            title="One prompt → one model call producing implementation + the model's own tests. No plan, gates, convergence, or harness contract."
+          >
+            <input
+              type="checkbox"
+              checked={runMode === 'vanilla'}
+              onChange={e => setRunMode(e.target.checked ? 'vanilla' : 'rha')}
+            />
+            Vanilla (single draw — no scaffolding, no repair)
+          </label>
+        )}
         <label className="autochk" title="No hard stops: input gate, IR approval and build approval become recorded ledger decisions; escalations ride to the final report for post-hoc authentication.">
           <input type="checkbox" checked={autopilot} onChange={e => setAutopilot(e.target.checked)} />
           ⚡ Unsupervised E2E — no approval gates
@@ -1273,12 +1746,29 @@ export function App() {
         {(webRuns.length > 0 || extRt?.running) && (
           <div className="webruns">
             <h3 className="sechead" style={{ margin: '10px 0 4px' }}>Web runs</h3>
+            {webRuns.length > 0 && (() => {
+              const counts: Record<RunOutcome, number> = { successful: 0, partial: 0, failed: 0, cancelled: 0 };
+              for (const r of webRuns) counts[classifyRunOutcome(r)] += 1;
+              return (
+                <p className="dim small" style={{ margin: '0 0 6px' }}>
+                  {webRuns.length} run{webRuns.length === 1 ? '' : 's'}
+                  {' — '}
+                  <span style={{ color: WEBRUN_DISPOSITION_VAR.successful }}>{counts.successful} clean</span>
+                  {' · '}
+                  <span style={{ color: WEBRUN_DISPOSITION_VAR.partial }}>{counts.partial} partial</span>
+                  {' · '}
+                  <span style={{ color: WEBRUN_DISPOSITION_VAR.failed }}>{counts.failed} failed</span>
+                  {' · '}
+                  <span style={{ color: WEBRUN_DISPOSITION_VAR.cancelled }}>{counts.cancelled} cancelled</span>
+                </p>
+              );
+            })()}
             {extRt?.running && (
               <button
                 type="button"
                 className="ghostbtn"
                 style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 4, fontSize: 12 }}
-                onClick={() => setT1Open(true)}
+                onClick={() => { setAdminOpen(false); setT1Open(true); }}
               >
                 ⟳ compiling now…
                 <span style={{ color: 'var(--dim)', marginLeft: 6 }}>click to watch</span>
@@ -1307,13 +1797,16 @@ export function App() {
                         title={r.prompt || ''}
                         style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 3, fontSize: 12 }}
                         onClick={() => void extSendMessage({ action: 'tier1:open', runId: r.id })
-                          .then(() => { setT1(null); setT1Open(true); })
+                          .then(() => { setT1(null); setAdminOpen(false); setT1Open(true); })
                           .catch(e => alert(e instanceof Error ? e.message : String(e)))}
                       >
                         #{i + 1} {(r.prompt || r.title).slice(0, 34)}{(r.prompt || r.title).length > 34 ? '…' : ''}
                         <span style={{ color: 'var(--dim)', marginLeft: 6 }}>
-                          {new Date(r.ts).toLocaleTimeString()}
-                          {r.error ? ' · failed' : r.problems ? ` · ${r.problems} problems` : ' · clean'}
+                          {fmtWebRunTs(r.ts)}
+                          {' · '}
+                          <span style={{ color: WEBRUN_DISPOSITION_VAR[classifyRunOutcome(r)] }}>
+                            {WEBRUN_DISPOSITION_LABEL[classifyRunOutcome(r)]}
+                          </span>
                         </span>
                       </button>
                     ))}
@@ -1329,8 +1822,14 @@ export function App() {
           <span>·</span>
           <a href={privacyHref} {...(external ? { target: '_blank', rel: 'noreferrer' } : {})}>privacy</a>
           <span>·</span>
-          {/* Hosted: admin lives on the user's local engine, not on Pages. */}
-          <a href={`${API_BASE}/admin`}>admin</a>
+          <a
+            href="#admin"
+            onClick={e => {
+              e.preventDefault();
+              setAdminOpen(true);
+              setT1Open(false);
+            }}
+          >admin</a>
           <span>·</span>
           <a href="https://polyformproject.org/licenses/shield/1.0.0" target="_blank" rel="noreferrer">PolyForm Shield 1.0.0</a>
           {meta?.version ? (
@@ -1341,7 +1840,14 @@ export function App() {
         </div>
       </aside>
       <main className="main">
-        {t1Open ? (
+        {adminOpen ? (
+          <AdminView
+            extSendMessage={extSendMessage}
+            extPresent={extStatus === 'present' || extStatus === 'outdated'}
+            engineAdminHref={`${API_BASE || 'http://localhost:4100'}/admin`}
+            onClose={() => setAdminOpen(false)}
+          />
+        ) : t1Open ? (
           <Tier1View
             t1={t1}
             epochs={(() => {
@@ -1387,10 +1893,12 @@ export function App() {
               alert(e instanceof Error ? e.message : String(e)))}
             onContinue={text => void extSendMessage({
               action: 'tier1:run',
-              payload: { prompt: text, continueFrom: t1?.id },
+              payload: { prompt: text, continueFrom: t1?.id, mode: runMode },
             }).then(() => setT1(null))
               .catch(e => alert(e instanceof Error ? e.message : String(e)))}
             onCancel={() => void extSendMessage({ action: 'tier1:cancel' }).catch(e =>
+              alert(e instanceof Error ? e.message : String(e)))}
+            onResume={() => void extSendMessage({ action: 'tier1:resume' }).catch(e =>
               alert(e instanceof Error ? e.message : String(e)))}
             onClose={() => setT1Open(false)}
           />
@@ -1656,7 +2164,9 @@ function JobList({ jobs, activeId, onSelect, onChanged }: {
                   void api(`/api/jobs/${j.id}`, { method: 'PATCH', body: JSON.stringify({ pinned: !j.pinned }) }).then(() => onChanged());
                 }}
               >📌</button>
-              <em className={'phase p-' + j.phase}>{phaseLabel(j.phase)}</em>
+              <em className={'phase p-' + j.phase}>
+                {gateChip(j.phase) ?? phaseLabel(j.phase)}
+              </em>
               <span className="jobts">{fmtTime(j.createdAt)}</span>
               <button
                 className="jobdel"
@@ -1798,6 +2308,14 @@ function phaseLabel(p: string): string {
     complete: 'complete', failed: 'failed', interrupted: 'interrupted — resume',
     'insufficient-input': 'input insufficient — revise',
   } as Record<string, string>)[p] ?? p;
+}
+
+/** SET 23a — parked gates must be unmissable (not quiet phase text). */
+function gateChip(phase: string): string | null {
+  if (phase === 'awaiting-ir-approval') return '⏸ needs approval — IR contract';
+  if (phase === 'awaiting-build-approval') return '⏸ needs approval — build';
+  if (phase === 'insufficient-input') return '⏸ needs input — revise prompt';
+  return null;
 }
 
 function JobView({ job, onChange }: { job: Job; onChange: () => Promise<void> }) {

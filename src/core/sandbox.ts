@@ -41,9 +41,15 @@ export function scaffoldWorkspace(dir: string, title: string): void {
       2,
     ) + '\n',
   );
+  // Collect EVERY suite under tests/ regardless of how the model named the
+  // file. tests/ contains only frozen suites (one per feature, no helpers), so
+  // `*.ts` is exact — and it does not depend on the model obeying the
+  // `<id>-<slug>.test.ts` naming instruction. A narrower glob (e.g.
+  // `*.test.ts`) silently collects ZERO files when a weak model writes
+  // `foo-test.ts`, and the run then "passes" with 0 tests executed.
   fs.writeFileSync(
     path.join(dir, 'vitest.config.ts'),
-    `import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { include: ['tests/**/*.test.ts'], watch: false } });\n`,
+    `import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { include: ['tests/**/*.ts'], watch: false } });\n`,
   );
   fs.writeFileSync(path.join(dir, '.env.example'), '');
   fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n');
@@ -61,6 +67,8 @@ export interface VitestRun {
   ok: boolean;
   passed: number;
   failed: number;
+  /** Number of test files vitest collected (json.testResults.length). */
+  collected: number;
   durationMs: number;
   failures: { file: string; name: string; message: string }[];
   raw: string;
@@ -93,7 +101,7 @@ export function runVitest(dir: string, testFiles?: string[]): VitestRun {
   }
   if (!json) {
     return {
-      ok: false, passed: 0, failed: 1, durationMs,
+      ok: false, passed: 0, failed: 1, collected: 0, durationMs,
       failures: [{ file: '(runner)', name: 'vitest', message: (res.stderr || res.stdout || 'vitest failed to produce output').slice(0, 4000) }],
       raw: (res.stderr || '') + (res.stdout || ''),
     };
@@ -101,6 +109,7 @@ export function runVitest(dir: string, testFiles?: string[]): VitestRun {
   const failures: VitestRun['failures'] = [];
   let passed = 0;
   let failed = 0;
+  const collected = Array.isArray(json.testResults) ? json.testResults.length : 0;
   for (const tr of json.testResults ?? []) {
     for (const a of tr.assertionResults ?? []) {
       if (a.status === 'passed') passed++;
@@ -123,7 +132,7 @@ export function runVitest(dir: string, testFiles?: string[]): VitestRun {
       });
     }
   }
-  return { ok: failed === 0 && passed > 0, passed, failed, durationMs, failures, raw: '' };
+  return { ok: failed === 0 && passed > 0, passed, failed, collected, durationMs, failures, raw: '' };
 }
 
 export function toFeatureResult(featureId: string, run: VitestRun): FeatureTestResult {

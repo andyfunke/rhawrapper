@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Supervisor</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Supervisor</h1>
+<p>The Supervisor is the optional larger model — a <b>delegate</b>, not a parallel worker. The philosophy: delegate maximally to the cheap Operator; the Supervisor exists so a hybrid stack ships every time. Forcing the small model to do everything is bravado; hybrid is how RHA is used when you actually ship.</p>
+<h2>Behavior toggles (combinable)</h2>
+<p><b>Resolves Test Suite IR then hands off</b> — the Supervisor runs the front-end (feature enumeration, probing, encoding, suite construction, stub fixes), freezes the contract, and hands build + repair to the Operator. High-leverage reasoning on the strong model, high-volume traversal on the cheap one. <b>Resolves ALL Operator failures</b> — steps in on any failed recheck. <b>Resolves ONLY Operator escalations</b> — engages when the Operator stalls or exhausts its budget. "All failures" is a superset of "escalations only"; enabling both is fine — all-failures wins.</p>
+<h2>Bounded like everything else</h2>
+<p>A Supervisor repair receives the node's full ledger lineage and more effort — but the <em>same write boundary</em>. More reasoning, never more write scope: escalation is not a regeneration backdoor. If the Supervisor also stalls, the node surfaces to the human, recorded in the ledger.</p>
+<p>Badge color: <b>tritium frost blue</b>, above the Operator in the hierarchy. Requires at least one Operator.</p>
+</body></html>

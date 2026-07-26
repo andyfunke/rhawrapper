@@ -1,0 +1,53 @@
+{
+  "templates": [
+    {
+      "id": "smoke-binary-number",
+      "family": "determinism",
+      "branch": "algebraic",
+      "paramCount": 2,
+      "paramTypes": [
+        "number",
+        "number"
+      ],
+      "returnType": "number",
+      "license": "export",
+      "body": "expect(typeof SYM(1, 2)).toBe('number');\nexpect(Number.isFinite(SYM(1, 2))).toBe(true);"
+    },
+    {
+      "id": "smoke-unary-string",
+      "family": "determinism",
+      "branch": "algebraic",
+      "paramCount": 1,
+      "paramTypes": [
+        "string"
+      ],
+      "returnType": "string",
+      "license": "export",
+      "body": "expect(typeof SYM('x')).toBe('string');"
+    },
+    {
+      "id": "rejects-empty-string",
+      "family": "rejects-empty",
+      "branch": "contract",
+      "paramCount": 1,
+      "paramTypes": [
+        "string"
+      ],
+      "returnType": "string",
+      "license": "empty",
+      "body": "expect(() => SYM('')).toThrow();"
+    },
+    {
+      "id": "roundtrip-string",
+      "family": "roundtrip",
+      "branch": "algebraic",
+      "paramCount": 1,
+      "paramTypes": [
+        "string"
+      ],
+      "returnType": "string",
+      "license": "roundtrip",
+      "body": "expect(SYM('  ab  ')).toBe('ab');\nexpect(SYM('ab')).toBe('ab');"
+    }
+  ]
+}

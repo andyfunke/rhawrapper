@@ -1,0 +1,16 @@
+# Cloudflare Pages — rha.software
+# Deploy from repo root: `npx wrangler pages deploy` (uses pages_build_output_dir).
+# Functions live at repo-root `functions/` (adjacent to web/dist, not inside it).
+#
+# After creating the KV namespace, replace PLACEHOLDER_REPLACE_AFTER_CREATE:
+#   npx wrangler kv namespace create BUG_REPORTS
+# Then bind the printed id below, and set the owner retrieval secret:
+#   npx wrangler pages secret put BUG_REPORT_TOKEN
+
+name = "rha-software"
+pages_build_output_dir = "web/dist"
+compatibility_date = "2026-07-01"
+
+[[kv_namespaces]]
+binding = "BUG_REPORTS"
+id = "301dfb405d624ddb898e228b7676b06f"

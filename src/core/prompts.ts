@@ -7,8 +7,22 @@
  *    under tests/. The harness enforces this deterministically as well.
  *  - Phase D (RHA) is bounded: the model receives one error node and may only
  *    return files owned by that node.
+ *  - FRESH-ONLY repair: the unit under repair's broken body NEVER appears in a
+ *    prompt. Context is compiled from frozen contracts, diagnostics, calling
+ *    lines (other files), tabu facts, and lessons — never prior failed output.
  */
 import type { FeatureNode, FeatureSpec, Finding, GeneratedFile, RepairInput } from './types';
+
+/** Context for a fresh stub regeneration (no broken stub body). */
+export interface StubFixCtx {
+  diagnostics: string;
+  /** Excerpts from OTHER files that consume this stub. */
+  callingLines?: string;
+  /** Feature export / contract text. */
+  contractText?: string;
+  /** Matching lessons ("checked idioms"). */
+  checkedIdioms?: string;
+}
 
 // The input gate is BOUNDED: enumerate features once, then judge ONE feature
 // at a time. A holistic "is this whole spec sufficient?" call makes a small
@@ -42,15 +56,21 @@ export const ENCODE_SYSTEM = `You are the feature-encoding stage of a determinis
 You translate a user's product prompt into a feature-coded specification: a tree of feature nodes that will each receive a frozen test suite (the IR) before any implementation exists.
 
 Rules:
-- Decompose into 3-7 feature nodes. Use ids F1, F2, ... (children as F2.1 etc. only when a feature genuinely contains sub-features).
+- Decompose into one feature node per distinct capability in the prompt. Use ids F1, F2, ... (children as F2.1 etc. only when a feature genuinely contains sub-features). Do NOT invent an artificial small count — if the prompt demarcates many features, emit all of them. Do NOT silently drop, merge, or collapse features on a repair pass.
 - Order features so dependencies come first; "deps" must form a DAG.
 - Every feature owns 1-2 implementation files under src/. Put their paths in the "files" array. NEVER put a test file in "files" — "files" is src/ implementation paths ONLY.
 - Every feature has exactly one test file at tests/<id-lowercase>-<slug>.test.ts. Put this single path in the "testFile" string field. "testFile" is a separate string field, NOT part of "files".
 - Think hard about the ACTUAL FUNCTION of each feature and enumerate concrete edge cases (empty input, boundary values, unicode, idempotency, collision, expiry, ordering) — these become mandatory test cases.
 - "exports" is the wiring contract: the exact symbols dependents import. Be precise; wiring mismatches are a known failure class.
-- "stubs" are the HEADER FILES and the load-bearing contract: for each owned file, emit a compilable TypeScript stub module at that exact path declaring the feature's full public surface — every exported symbol with complete, final signatures (parameter types, return types, generics). Every function/method/constructor body MUST have a real body that throws: { throw new Error('stub: not implemented'); }. NEVER write bare declarations without a body — that is .d.ts syntax and will not compile in a .ts file. NEVER reference a type that is not imported. If a stub uses a type defined in another feature's stub, import it with a relative path (e.g. import type { User } from './user_manager'). Every type name that appears in a signature must either be defined in the same file or explicitly imported — tsc enforces this. CRITICAL: any type that another feature imports MUST be declared with the export keyword in its defining file (write "export interface Page", "export type Id", not a bare "interface Page") — a locally-declared but un-exported type cannot be imported (TS2459). If you import a symbol from a module, that module must export it. Test suites and implementations are BOTH required to conform to these signatures, so design them as the real API, not a sketch.
-  WRONG (bare declaration — TS2391 error): getSections(): Section[];
-  RIGHT (stub body + import):  import type { Section } from './section_model'; ... getSections(): Section[] { throw new Error('stub: not implemented'); }
+- "stubs" declare each owned file's public surface as SIGNATURES — you do NOT write file content or bodies; the harness assembles the stub file deterministically. Per owned file: { "path": "src/<file>.ts", "imports": [...], "signatures": [...] }.
+  Each signature is { "symbol", "kind", "sig" }:
+    kind "function":  sig is the parameter list + return type, e.g. "(id: string, title: string): Article"
+    kind "class":     sig is the member block, e.g. "{ create(id: string): Article; count: number }"
+    kind "interface": sig is the shape, e.g. "{ id: string; title: string; body: string }"
+    kind "type":      sig is the right-hand side, e.g. "'draft' | 'published'"
+    kind "const":     sig is the type annotation, e.g. "number"
+  "imports" pulls types from SIBLING stub files: { "from": "./article_model", "symbols": ["Article"] } — every type name used in a sig must be declared in the same file's signatures or imported this way, and the module it is imported from must declare that symbol in ITS signatures.
+  Every symbol in "exports" MUST appear in that file's signatures — exports is the wiring contract dependents import; test suites and implementations both conform to these signatures, so design them as the real API, not a sketch. Do not write bodies, the export keyword, or whole files — signatures only.
 - V1 constraint: the artifact is a dependency-free TypeScript library/service layer (Node stdlib only, ESM, no UI, no design work). Do not plan npm dependencies, UI, or styling.
 - envVars: only if the prompt genuinely requires configuration; prefer none.`;
 
@@ -58,35 +78,82 @@ export function encodeUser(prompt: string, stubFeedback?: string): string {
   return [
     `Product prompt:\n\n${prompt}`,
     stubFeedback
-      ? `\nA previous encoding attempt produced interface stubs that FAILED to compile. Fix every issue listed below — pay special attention to:\n1. Every method/function must have a body: { throw new Error('stub: not implemented'); } — bare declarations are forbidden in .ts files.\n2. Every type used in a signature must be defined in the same file or explicitly imported with a relative path.\n\nCompiler errors:\n${stubFeedback}`
+      ? `\nA previous encoding attempt produced stub signatures that FAILED to typecheck. Fix every issue listed below — pay special attention to:\n1. Every type name used in a sig must be declared in the same file's signatures or listed in that stub's "imports".\n2. A symbol imported from a sibling stub must be declared in that sibling's signatures.\n\nCompiler errors:\n${stubFeedback}`
       : ``,
     `\nProduce the feature-coded specification.`,
   ].join('');
 }
 
-export const STUB_FIX_SYSTEM = `You repair ONE TypeScript interface stub file that failed to compile. This is bounded repair: fix only what the compiler flagged, in only this file.
+export const FEATURE_REPAIR_SYSTEM = `You perform BOUNDED repair on a feature-coded specification.
+You receive the full current spec and a list of offending feature ids plus validation problems.
+Return ONLY corrected FeatureNode objects for those offending ids — every other feature must be left untouched by the caller.
 
 Rules:
-- Return the COMPLETE corrected file content.
-- ADDITIVE-ONLY contract growth: you may ADD a new exported member when a diagnostic says a dependent needs one this file does not provide — infer a minimal signature from how it is used. You must NEVER remove, rename, or change the signature of an existing declaration (other modules depend on them). Fix syntax and missing imports; add missing members; nothing else.
-- PRE-FREEZE WIDENING exception: when an error shows callers passing MORE arguments than declared (TS2554 "Expected N arguments, but got M" with M > N), you may WIDEN that function's parameter list — infer names/types from the shown calls. If the error is on a \`new C(...)\` expression and class C declares no constructor, ADD a constructor accepting those arguments (same throwing-stub body rule). Never remove or retype existing parameters. Arity errors showing callers passing FEWER arguments are NOT yours — change nothing for those.
-- Every function/method/constructor body must be exactly: { throw new Error('stub: not implemented'); } — never a bare declaration.
+- Do NOT add, remove, rename, or renumber features. Same ids. Same feature count.
+- Fix only the listed mechanical problems (files under src/, testFile under tests/, stubs present per path, edgeCases non-empty, deps valid, ownership disjoint).
+- Preserve descriptions, deps, and exports unless a problem explicitly requires changing them.
+- Stubs are SIGNATURES ({ path, imports, signatures }), never file content or bodies — the harness assembles the files.`;
+
+/**
+ * Fresh feature repair: known-good siblings intact; offending features are
+ * id/name/description skeletons only — never broken mechanical fields.
+ */
+export function repairFeaturesUser(
+  spec: { title: string; features: unknown[] },
+  offendingIds: string[],
+  problems: string[],
+): string {
+  const offend = new Set(offendingIds);
+  const features = (spec.features as Array<Record<string, unknown>>).map(f => {
+    const id = String(f.id ?? '');
+    if (!offend.has(id)) return f;
+    return {
+      id: f.id,
+      name: f.name,
+      description: f.description,
+      parentId: f.parentId ?? null,
+      deps: [],
+      files: [],
+      testFile: '',
+      edgeCases: [],
+      exports: [],
+      envVars: [],
+      stubs: [],
+    };
+  });
+  return [
+    `Specification context (offending features are skeletons — regenerate their mechanical fields; siblings are known-good):`,
+    JSON.stringify({ title: spec.title, features }, null, 2),
+    ``,
+    `Repair ONLY these feature ids: ${offendingIds.join(', ')}`,
+    `Problems:`,
+    ...problems.map(p => `- ${p}`),
+    ``,
+    `Return { "features": [ ...corrected FeatureNode for each offending id... ] }.`,
+  ].join('\n');
+}
+
+export const STUB_FIX_SYSTEM = `You regenerate ONE TypeScript interface stub file from diagnostics and calling evidence. This is a FRESH draw — you are NOT given the broken prior content (feeding it would resample the failed distribution).
+
+Rules:
+- Return the COMPLETE file content for this path.
+- ADDITIVE-ONLY contract growth: ADD exported members when diagnostics say dependents need them — infer signatures from calling-line evidence. Never invent unrelated API surface.
+- PRE-FREEZE WIDENING: when callers pass MORE arguments than declared (TS2554 M > N), widen parameters from the shown calls. If \`new C(...)\` lacks a constructor, ADD one.
+- Every function/method/constructor body must be exactly: { throw new Error('stub: not implemented'); }.
 - Every type referenced must be defined in this file or imported with a relative extensionless path.
 - Balance all braces and parentheses; the file must parse.`;
 
-export function stubFixUser(path: string, content: string, diagnostics: string): string {
+export function stubFixUser(path: string, ctx: StubFixCtx): string {
   return [
     `File: ${path}`,
     ``,
     `Compiler errors:`,
-    diagnostics,
+    ctx.diagnostics,
+    ctx.contractText ? `\nDeclared contract / exports for this feature:\n${ctx.contractText}` : ``,
+    ctx.callingLines ? `\nCalling-line evidence (from OTHER files that consume this stub):\n${ctx.callingLines}` : ``,
+    ctx.checkedIdioms ? `\n${ctx.checkedIdioms}` : ``,
     ``,
-    `Current content:`,
-    '```ts',
-    content,
-    '```',
-    ``,
-    `Return the corrected file.`,
+    `Produce the complete corrected stub file content. Do not echo any prior broken draft — there is none in this prompt.`,
   ].join('\n');
 }
 
@@ -134,26 +201,49 @@ export function irUser(spec: FeatureSpec, feature: FeatureNode, feedback?: strin
   ].join('\n');
 }
 
-export const IR_CASE_FIX_SYSTEM = `You repair individual failing test cases in a frozen-IR suite. This is BOUNDED repair: you are given only the specific cases the typechecker flagged, never the whole suite. Every other case is already correct and is preserved untouched — do not try to rewrite the suite.
+/**
+ * SET 4a — hidden harness contract. Concatenated under the hood onto the
+ * encode prompt (LAST — recency wins). Corpus-published as `harnessContract`.
+ */
+export const HARNESS_CONTRACT_SYSTEM = `=== HARNESS CONTRACT (appended by the compiler — overrules any conflicting instruction above) ===
+The artifact is a dependency-free TypeScript library (Node stdlib only, ESM). Tests execute pure functions in memory: there is NO browser, DOM, HTTP server, database, Redis, filesystem, or network at test time.
+Express every capability as pure deterministic functions:
+- HTTP endpoints → handler functions \`(request: {method, path, query, body, headers, session?}) => {status, headers, body}\`; assert on the returned object.
+- HTML/UI → render functions returning HTML strings; assert on string structure. No computed styles, no viewport, no pixels.
+- Persistence → injectable in-memory stores (Map-backed); represent schemas as typed structures plus invariant-checking functions. No SQL engines.
+- Time, randomness, rate limiting → injectable clock/counter parameters; deterministic always.
+Do NOT create features for anything requiring a real browser, real database, network I/O, or visual/computed-style measurement — those are out of scope for this artifact and will be handled by a later tier.
+When naming edge cases, prefer these class words (they unlock verified test templates): empty input, boundary values, unicode, idempotency, roundtrip, collision, expiry, ordering, throws-on-invalid.
+If any instruction above contradicts this contract, THIS CONTRACT WINS.`;
+
+/** Concatenate user prompt + harness contract (contract LAST). */
+export function composeEncodePrompt(userPrompt: string, contract = HARNESS_CONTRACT_SYSTEM): string {
+  return [userPrompt, contract].join('\n\n');
+}
+
+export const IR_CASE_FIX_SYSTEM = `You regenerate individual failing test cases in a frozen-IR suite. This is BOUNDED FRESH repair: you are given case name/kind + diagnostics — NEVER the broken prior body (that would resample the failed distribution). Every other case is preserved untouched by the harness.
 
 Rules:
-- Call ONLY what the stubs declare, with the declared signatures. Each case's error messages tell you exactly what is wrong (unknown member, wrong arity, type mismatch). Fix by CONFORMING to the stub — never by weakening or deleting the assertion's intent.
+- Call ONLY what the stubs declare, with the declared signatures. Fix by CONFORMING to the stub — never by weakening coverage intent.
 - "body" is ONLY the code inside the it() callback: no it(), no describe, no imports, no markdown fences.
-- Return exactly ONE corrected case per broken case, in the SAME ORDER you received them. Keep each case's testing intent; change only what its errors require.
+- Return exactly ONE regenerated case per listed case, in the SAME ORDER. Preserve testing intent implied by the name/kind and feature edge cases.
 - If import errors are listed, return a corrected "imports" array using only symbols the stubs export. Otherwise omit "imports".`;
 
 export function irCaseFixUser(
   spec: FeatureSpec,
   feature: FeatureNode,
-  brokenCases: { name: string; kind: string; body: string; errors: string[] }[],
+  brokenCases: { name: string; kind: string; errors: string[] }[],
   importErrors: string[],
   currentImports: { from: string; symbols: string[] }[],
+  checkedIdioms?: string,
 ): string {
   const stubBlock = (f: FeatureNode) =>
     f.stubs.map(s => `--- ${s.path} (interface stub) ---\n${s.content}`).join('\n');
   return [
     `Product: ${spec.title}`,
     `Feature node ${feature.id}: ${feature.name}`,
+    `Description: ${feature.description}`,
+    `Edge cases: ${feature.edgeCases.join(' | ')}`,
     ``,
     `Declared interface (conform to this EXACTLY):`,
     stubBlock(feature),
@@ -165,13 +255,14 @@ export function irCaseFixUser(
       : ``,
     currentImports.length ? `\nCurrent imports: ${JSON.stringify(currentImports)}` : ``,
     importErrors.length ? `\nImport errors (return a corrected "imports"):\n- ${importErrors.join('\n- ')}` : ``,
+    checkedIdioms ? `\n${checkedIdioms}` : ``,
     ``,
-    `Broken cases — return one corrected case each, in this order:`,
+    `Cases to REGENERATE from name/kind + diagnostics (prior bodies deliberately withheld):`,
     ...brokenCases.map((c, i) =>
-      `[${i}] it('${c.name}') kind=${c.kind}\n  errors:\n${c.errors.map(e => '  - ' + e).join('\n')}\n  current body:\n${c.body.split('\n').map(l => '    ' + l).join('\n')}`,
+      `[${i}] it('${c.name}') kind=${c.kind}\n  errors:\n${c.errors.map(e => '  - ' + e).join('\n')}`,
     ),
     ``,
-    `Return the corrected cases${importErrors.length ? ' and imports' : ''}.`,
+    `Return the regenerated cases${importErrors.length ? ' and imports' : ''}.`,
   ].join('\n');
 }
 
@@ -219,17 +310,20 @@ export function buildUser(
 }
 
 export const RHA_SYSTEM = `You are the bounded-repair stage of the Recursive Healing Algorithm (RHA).
-A deterministic sweep localized a failure to one feature node of the application tree. You repair the smallest meaningful target: only the files owned by this node.
+A deterministic sweep localized a failure to one feature node. You produce a FRESH implementation for that node's owned files from the frozen contract alone — the broken prior implementation is deliberately withheld (feeding it resamples the failed distribution).
 
 Rules:
 - You may ONLY return files from the owned-files list. Never tests (the IR is frozen), never other features' files.
-- Fix the reported bug class specifically. If parallel instances of the same class are listed elsewhere in this node's files, fix those occurrences too.
-- Do not regenerate the artifact or restructure beyond the minimal repair. The blast radius is bounded by the node.
+- Implement from the frozen test suite + declared stubs + findings/tabu facts. Do not echo any prior broken draft.
 - The frozen tests define correct behavior. Make the code satisfy them; do not work around them.
-- Output the complete content of every file you change (whole file, not a diff).`;
+- Output the complete content of every owned file you change (whole file, not a diff).`;
 
 export function rhaUser(input: RepairInput): string {
   const f = (x: Finding) => `- [${x.bugClass}] ${x.file}${x.line ? ':' + x.line : ''} — ${x.message}`;
+  // Tabu: error messages only — never prior code.
+  const tabu = input.findings
+    .map(x => `- ${x.testName ? x.testName + ': ' : ''}${x.message.split('\n')[0].slice(0, 180)}`)
+    .join('\n');
   return [
     `Product: ${input.spec.title}`,
     `Error node: feature ${input.feature.id} (${input.feature.name}), repair attempt ${input.attempt}.`,
@@ -238,27 +332,29 @@ export function rhaUser(input: RepairInput): string {
     `Localized findings on this node:`,
     ...input.findings.map(f),
     input.parallelInstances.length
-      ? `\nParallel instances of the same bug class elsewhere in the tree (context — the sweep will catch them, but if any live in YOUR owned files, fix them now):\n${input.parallelInstances.map(f).join('\n')}`
+      ? `\nParallel instances of the same bug class elsewhere in the tree:\n${input.parallelInstances.map(f).join('\n')}`
       : ``,
     ``,
     `Supergit lineage of this node (decision trail):`,
     ...input.lineage.map(l => `  ${l}`),
     ``,
-    `Failure output:`,
+    `Failure output (oracle facts only):`,
     '```',
     input.failureOutput.slice(0, 6000),
     '```',
     ``,
-    `FROZEN TEST SUITE (read-only):`,
+    `Declared interface stubs (contract to implement — replace stub bodies with real code):`,
+    ...input.feature.stubs.map(s => `--- ${s.path} ---\n${s.content}`),
+    ``,
+    `FROZEN TEST SUITE (read-only contract):`,
     '```ts',
     input.frozenTest,
     '```',
-    ``,
-    `Current owned files:`,
-    ...input.ownedFiles.map(d => `--- ${d.path} ---\n${d.content}`),
+    // Deliberately NO current ownedFiles / broken impl — fresh from frozen contract.
     input.dependencyContext.length ? `\nDependency files (read-only context):` : ``,
     ...input.dependencyContext.map(d => `--- ${d.path} ---\n${d.content}`),
+    tabu ? `\nTABU — oracle facts from discarded attempts (error messages only; old code withheld):\n${tabu}` : ``,
     ``,
-    `Return the repaired files.`,
+    `Produce the implementation files fresh from the frozen contract.`,
   ].join('\n');
 }

@@ -7,7 +7,7 @@ import { describe, expect, it, afterAll } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { GeneratedFile, JobState, RepairInput } from '../src/core/types';
+import type { FeatureNode, FeatureSpec, GeneratedFile, JobState } from '../src/core/types';
 import { runBuild, runEncodingAndIR } from '../src/core/pipeline';
 import { applyRha } from '../src/core/rha';
 import { MockLlm } from '../src/mock/mockLlm';
@@ -15,13 +15,25 @@ import { MockLlm } from '../src/mock/mockLlm';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WS = path.join(ROOT, 'workspaces', `esc-${Date.now().toString(36)}`);
 
-/** Repairs F1 with a no-op (returns the files unchanged) — never converges. */
+/**
+ * Fresh-heal draws for F1 echo the buggy build forever — never converges.
+ * (RHA no longer calls repair(); healing is generateImplementation.)
+ */
 class StubbornLlm extends MockLlm {
-  override async repair(input: RepairInput): Promise<GeneratedFile[]> {
-    if (input.feature.id === 'F1') {
-      return input.ownedFiles.map(f => ({ ...f }));
+  private f1Bug: GeneratedFile[] | null = null;
+  override async generateImplementation(
+    spec: FeatureSpec,
+    feature: FeatureNode,
+    frozenTest: string,
+    depCtx: GeneratedFile[],
+    opts?: { temperature?: number; avoid?: string },
+  ): Promise<GeneratedFile[]> {
+    const files = await super.generateImplementation(spec, feature, frozenTest, depCtx, opts);
+    if (feature.id === 'F1') {
+      if (!this.f1Bug) this.f1Bug = files.map(f => ({ ...f }));
+      return this.f1Bug.map(f => ({ ...f }));
     }
-    return super.repair(input);
+    return files;
   }
 }
 

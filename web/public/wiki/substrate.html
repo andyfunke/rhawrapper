@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — The supergit substrate</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>The supergit substrate</h1>
+<p>Each job's workspace is a real git repository carrying an append-only decision ledger — the system's only memory, and the reason stateless invocations can compose into a coherent build.</p>
+<h2>What it holds</h2>
+<p><code>.supergit/ledger.csv</code> — append-only typed rows (<code>genesis, decision, spec, test, code, result, error, repair, edge, lesson</code>), each with a monotone step index, a tree parent, and a backward cause link. Forward dependency pointers are dedicated <code>edge</code> rows — appended when discovered, never mutating earlier rows. <code>graph.json</code> is the derived, deterministically rebuildable materialization RHA traverses. <code>spec.json</code> and <code>ir-manifest.json</code> carry the feature coding and the freeze hashes. Every artifact mutation commits with <code>Supergit-Node / Supergit-Step / Supergit-Type</code> trailers, synchronizing code position with ledger position in both directions.</p>
+<h2>Read, not just written</h2>
+<p>The substrate is consulted during repair, not merely recorded: repair context is compiled from it, and <b>lessons</b> — documented resolutions of a bug-class idiom — are checked before any new model invocation, so an idiom resolved once is applied mechanically to every later same-shape instance, in this run and future runs.</p>
+<p>Because the substrate travels with the artifact (see <a href="/wiki/deploy-sync.html">deploy sync</a>), a synced folder is a portable project: any later session re-attaches and continues the same provenance chain. An artifact without its substrate is dead to the pipeline.</p>
+</body></html>

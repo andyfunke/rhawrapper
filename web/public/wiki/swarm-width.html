@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Swarm width (1–8)</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Swarm width (1–8)</h1>
+<p>On a stall, the system takes N fresh drafts of the stuck unit from the frozen contract alone — no broken code in context — across a temperature ladder, and keeps whichever the verifier scores best. Width is N.</p>
+<h2>Choosing a width</h2>
+<p>Width 1 is no decorrelation: the retry cannot escape the anchor. Cost is linear in width; returns diminish past ~3–4 as draws start landing in the same modes. A weak or free local model affords 5–8; a strong metered model wants 2–3. The diagnostic is run-to-run variance: if drafts differ a lot, the answer is in the model's distribution — widen; if every draft is the same wrong answer, no width will help — let it escalate.</p>
+</body></html>

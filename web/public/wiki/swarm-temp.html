@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Warmth / temperature ceiling</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Warmth / temperature ceiling</h1>
+<p>Temperature in RHA Wrapper is an <b>internal decorrelation device</b>, not a creativity dial. Primary generation runs deterministic on purpose — determinism is the product thesis. Where temperature enters is retries and swarms: successive fresh draws walk a ladder up to this ceiling, so each draw samples a different basin instead of re-warming the last one.</p>
+<p>The ceiling (0.2–1.0) scales that ladder. Lower it for models that degrade at high temperature; raise it when draws keep converging to the same wrong answer and you need wider exploration. Per-agent in Advanced Mode — the right ceiling for a 2B Operator is usually wrong for a Supervisor.</p>
+</body></html>

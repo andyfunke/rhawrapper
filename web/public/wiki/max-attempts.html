@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Max attempts (per node)</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Max attempts (per node)</h1>
+<p>The per-node repair budget inside RHA proper — how many bounded repair episodes a single feature node may consume across the run before escalating. Distinct from <a href="/wiki/max-passes.html">max passes</a> (attempts inside one gate loop) and <a href="/wiki/max-episodes.html">max episodes</a> (whole-tree sweeps). A node that heals resets its budget; a node that exhausts it escalates with its full ledger trail attached.</p>
+</body></html>

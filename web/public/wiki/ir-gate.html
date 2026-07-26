@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Cross-suite IR gate</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Cross-suite IR gate</h1>
+<p>Before anything freezes, all suites and all interface stubs must typecheck <em>together</em>. A suite that calls beyond a declared interface fails here — at gate 1 — instead of surfacing after build as an unhealable integration failure.</p>
+<p>Repair at this gate follows the serial resolver: findings group by bug-class idiom; the dominant class (a suite importing a member the contract doesn't declare — the classic cross-module lie) is resolved once — pre-freeze, the contract may <em>grow additively</em> to meet its callers — then the documented lesson applies mechanically to every remaining same-shape instance. A contract that cannot grow to satisfy its callers escalates its owning feature; the rest of the run continues.</p>
+</body></html>

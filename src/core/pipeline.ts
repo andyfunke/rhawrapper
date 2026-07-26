@@ -20,6 +20,7 @@ import ts from 'typescript';
 import type {
   FeatureNode,
   FeatureProbe,
+  EscalationRecord,
   FeatureSpec,
   GeneratedFile,
   IRManifest,
@@ -29,7 +30,14 @@ import type {
   PromptAssessment,
 } from './types';
 import { converge } from './bounded';
-import { deterministicFix, formatForRepair, routeTarget } from './diagnostics';
+import {
+  classKeyOf,
+  classifyTsc,
+  deterministicFix,
+  formatForRepair,
+  namedMember,
+  routeTarget,
+} from './diagnostics';
 import { assembleTestFile, assembleWithMap } from './irScaffold';
 import type { IRParts } from './irScaffold';
 import { Substrate } from './substrate';
@@ -38,9 +46,16 @@ import type { TscDiagnostic } from './sandbox';
 
 export type Emit = (kind: string, data?: Record<string, unknown>) => void;
 
+import { getConfig, swarmTemperatures, temperatureLadder } from './config';
+import { raiseSev1 } from './alerts';
+import { isRoutingLlm, partitionFeatureIds } from './roleRouter';
+import { ownerMap } from './workQueue';
+import { resolveSerial, type FindingGroup } from './resolver';
+import { appendLesson, checkedIdiomsText, loadLessons } from './lessons';
+
 /** Max concurrent LLM calls during fan-out phases. */
 export function concurrency(): number {
-  const n = Number(process.env.RHA_CONCURRENCY || 4);
+  const n = getConfig().concurrency;
   return Number.isInteger(n) && n > 0 ? n : 4;
 }
 
@@ -68,67 +83,40 @@ export async function mapLimit<T, R>(
 }
 
 // ---------------------------------------------------------------------------
-// Feature-tree utilities
+// Feature-tree utilities + structural gates: pure implementations live in
+// specGates.ts (shared with the Tier 1 browser runner); re-exported here so
+// existing consumers keep importing from pipeline.
 // ---------------------------------------------------------------------------
 
-export function topoOrder(features: FeatureNode[]): FeatureNode[] {
-  const byId = new Map(features.map(f => [f.id, f]));
-  const seen = new Set<string>();
-  const out: FeatureNode[] = [];
-  const visit = (f: FeatureNode, stack: Set<string>) => {
-    if (seen.has(f.id)) return;
-    if (stack.has(f.id)) throw new Error(`dependency cycle involving ${f.id}`);
-    stack.add(f.id);
-    for (const d of f.deps) {
-      const dep = byId.get(d);
-      if (!dep) throw new Error(`${f.id} depends on unknown feature ${d}`);
-      visit(dep, stack);
-    }
-    stack.delete(f.id);
-    seen.add(f.id);
-    out.push(f);
-  };
-  for (const f of features) visit(f, new Set());
-  return out;
-}
-
-/** Dependency depth: 0 for leaves, 1 + max(dep depths) otherwise. */
-export function depthOf(features: FeatureNode[]): Map<string, number> {
-  const byId = new Map(features.map(f => [f.id, f]));
-  const memo = new Map<string, number>();
-  const depth = (id: string): number => {
-    if (memo.has(id)) return memo.get(id)!;
-    const f = byId.get(id)!;
-    const d = f.deps.length === 0 ? 0 : 1 + Math.max(...f.deps.map(depth));
-    memo.set(id, d);
-    return d;
-  };
-  for (const f of features) depth(f.id);
-  return memo;
-}
-
-/** Features that directly depend on `id` — the parent-recheck set. */
-export function dependentsOf(id: string, features: FeatureNode[]): FeatureNode[] {
-  return features.filter(f => f.deps.includes(id));
-}
-
-function normalizePath(p: string): string {
-  return p.replace(/\\/g, '/').replace(/^\.\//, '');
-}
-
-/**
- * Collapse duplicate stub paths into one entry (concatenated content).
- * Invariant: ONE stub entry per path — see T2 / validateSpec duplicate check.
- */
-export function mergeStubsByPath(stubs: GeneratedFile[]): GeneratedFile[] {
-  const byPath = new Map<string, GeneratedFile>();
-  for (const s of stubs) {
-    const p = normalizePath(s.path);
-    const prev = byPath.get(p);
-    byPath.set(p, prev ? { path: s.path, content: `${prev.content.trimEnd()}\n\n${s.content}` } : s);
-  }
-  return [...byPath.values()];
-}
+import {
+  boundaryViolations,
+  depthOf,
+  extractCases,
+  isSpecCollapse,
+  mergeStubsByPath,
+  normalizePath,
+  offendingFeatureIds,
+  preSanitizeSpec,
+  resolveDependencyIds,
+  specThinFeatures,
+  topoOrder,
+  validateSpec,
+  validateSuiteShape,
+} from './specGates';
+export {
+  boundaryViolations,
+  dependentsOf,
+  depthOf,
+  extractCases,
+  isSpecCollapse,
+  mergeStubsByPath,
+  offendingFeatureIds,
+  preSanitizeSpec,
+  resolveDependencyIds,
+  specThinFeatures,
+  topoOrder,
+  validateSpec,
+} from './specGates';
 
 /** Resolve an IR import module to a workspace stub path (`src/foo.ts`). */
 function stubPathFromImport(from: string): string {
@@ -142,25 +130,6 @@ function findStubExact(stubs: GeneratedFile[], p: string): GeneratedFile | undef
   const matches = stubs.filter(s => normalizePath(s.path) === key);
   if (matches.length > 1) throw new Error(`stub invariant violated: ${matches.length} stubs for ${key}`);
   return matches[0];
-}
-
-/**
- * Deterministic write-boundary enforcement: a generation/repair step for a
- * feature may only produce files that feature owns, and never anything under
- * tests/ (the IR is frozen). Returns the list of violations.
- */
-export function boundaryViolations(files: GeneratedFile[], feature: FeatureNode): string[] {
-  const owned = new Set(feature.files.map(normalizePath));
-  const violations: string[] = [];
-  for (const f of files) {
-    const p = normalizePath(f.path);
-    if (p.startsWith('tests/') || p.includes('/tests/')) {
-      violations.push(`${p}: writes into the frozen IR (tests/)`);
-    } else if (!owned.has(p)) {
-      violations.push(`${p}: outside the ownership boundary of ${feature.id} (${[...owned].join(', ')})`);
-    }
-  }
-  return violations;
 }
 
 export function readFiles(dir: string, rels: string[]): GeneratedFile[] {
@@ -180,16 +149,28 @@ export function writeFiles(dir: string, files: GeneratedFile[]): void {
   }
 }
 
-/** LLM stub repair with before/after lengths — makes no-op widenings visible in one event. */
+/** LLM stub repair — fresh-only (broken body never sent). */
 async function applyFixStub(
   llm: LlmClient,
   emit: Emit,
   stub: GeneratedFile,
   diagnostics: string,
+  opts?: {
+    temperature?: number;
+    avoid?: string;
+    callingLines?: string;
+    contractText?: string;
+    checkedIdioms?: string;
+  },
 ): Promise<boolean> {
   const before = stub.content;
   const beforeLen = before.length;
-  const next = await llm.fixStub(stub.path, stub.content, diagnostics);
+  const next = await llm.fixStub(stub.path, {
+    diagnostics,
+    callingLines: opts?.callingLines,
+    contractText: opts?.contractText,
+    checkedIdioms: opts?.checkedIdioms ?? (opts?.avoid || undefined),
+  }, { temperature: opts?.temperature });
   emit('fixStub', {
     path: stub.path,
     beforeLen,
@@ -200,59 +181,103 @@ async function applyFixStub(
   return next !== before;
 }
 
-// ---------------------------------------------------------------------------
-// Spec validation (Phase A gate)
-// ---------------------------------------------------------------------------
+/**
+ * Spec for entropy-reset feature repair: known-good siblings stay intact;
+ * offending features are reduced to id/name/description so the model never
+ * re-anchors on the broken mechanical fields.
+ */
+export function specForFreshFeatureRepair(spec: FeatureSpec, offendingIds: string[]): FeatureSpec {
+  const offend = new Set(offendingIds);
+  return {
+    title: spec.title,
+    prompt: spec.prompt,
+    features: spec.features.map(f => {
+      if (!offend.has(f.id)) return f;
+      return {
+        id: f.id,
+        name: f.name,
+        description: f.description,
+        parentId: f.parentId,
+        deps: [],
+        files: [],
+        testFile: '',
+        edgeCases: [],
+        exports: [],
+        envVars: [],
+        stubs: [],
+      };
+    }),
+  };
+}
 
-export function validateSpec(spec: FeatureSpec): string[] {
-  const problems: string[] = [];
-  const ids = new Set<string>();
-  for (const f of spec.features) {
-    if (ids.has(f.id)) problems.push(`duplicate feature id ${f.id}`);
-    ids.add(f.id);
-  }
-  for (const f of spec.features) {
-    for (const d of f.deps) if (!ids.has(d)) problems.push(`${f.id} depends on unknown ${d}`);
-    if (f.files.length === 0) problems.push(`${f.id} owns no implementation files`);
-    for (const file of f.files) {
-      if (!normalizePath(file).startsWith('src/')) problems.push(`${f.id}: file ${file} must live under src/`);
-    }
-    if (!normalizePath(f.testFile).startsWith('tests/')) problems.push(`${f.id}: test file must live under tests/`);
-    if (f.edgeCases.length === 0) problems.push(`${f.id} has no edge cases — the IR would be thin`);
-    // header files: every owned file needs a stub at that exact path
-    const stubPaths = new Set(f.stubs.map(s => normalizePath(s.path)));
-    for (const file of f.files) {
-      if (!stubPaths.has(normalizePath(file))) problems.push(`${f.id}: no interface stub for owned file ${file}`);
-    }
-    for (const s of f.stubs) {
-      if (!f.files.map(normalizePath).includes(normalizePath(s.path))) {
-        problems.push(`${f.id}: stub ${s.path} is not an owned file`);
+/** Cascade-exclude a feature and every dependent that cannot stand without it. */
+/**
+ * tsc's own "Did you mean 'X'?" suggestion (TS2551/2552/2820). The frozen
+ * contract is truth — when the compiler names the conforming identifier, the
+ * rename is mechanical. The oracle always knew this (did-you-mean-rename,
+ * mechanical); test files were just exempt from the row. Zero tokens.
+ */
+export function extractRename(message: string): { wrong: string; right: string } | null {
+  // In every suggestion-bearing shape (2551/2552/2820) the FIRST quoted token
+  // is the offending identifier and the "Did you mean" token is the fix.
+  const sug = /Did you mean '([^']+)'\?/.exec(message);
+  const first = /'([^']+)'/.exec(message);
+  if (!sug || !first || first[1] === sug[1]) return null;
+  return { wrong: first[1], right: sug[1] };
+}
+
+export function cascadeExcludeFeatures(ids: Iterable<string>, features: FeatureNode[]): Set<string> {
+  const drop = new Set(ids);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const f of features) {
+      if (!drop.has(f.id) && f.deps.some(d => drop.has(d))) {
+        drop.add(f.id);
+        changed = true;
       }
     }
-    const seenStubPaths = new Set<string>();
-    for (const s of f.stubs) {
-      const p = normalizePath(s.path);
-      if (seenStubPaths.has(p)) {
-        problems.push(`${f.id}: duplicate stub for ${p} — ONE file must have ONE stub entry; merge all of the file's types/classes into a single stub content, each type imported or defined in-file`);
-      }
-      seenStubPaths.add(p);
+  }
+  return drop;
+}
+
+/**
+ * Whole-spec structural stall: ownership overlap / cycles / duplicate ids that
+ * implicate most features (or cannot be localized). Localized mechanical
+ * defects escalate per-feature instead of killing the job.
+ */
+export function isWholeSpecStructuralStall(
+  problems: string[],
+  offendingIds: string[],
+  featureCount: number,
+): boolean {
+  if (!problems.length) return false;
+  const structural = /owned by both|cycle|duplicate feature id/i;
+  const hasStructural = problems.some(p => structural.test(p));
+  if (!offendingIds.length) return true;
+  if (!hasStructural) return false;
+  return featureCount > 0 && offendingIds.length / featureCount > 0.5;
+}
+
+function mergeRepairedFeatures(
+  spec: FeatureSpec,
+  offending: string[],
+  repaired: FeatureNode[],
+): FeatureSpec | null {
+  const priorCount = spec.features.length;
+  const priorById = new Map(spec.features.map(f => [f.id, f]));
+  for (const f of repaired) {
+    if (priorById.has(f.id) && offending.includes(f.id)) {
+      priorById.set(f.id, f);
     }
   }
-  // ownership must be disjoint
-  const owner = new Map<string, string>();
-  for (const f of spec.features) {
-    for (const file of f.files) {
-      const p = normalizePath(file);
-      if (owner.has(p)) problems.push(`file ${p} owned by both ${owner.get(p)} and ${f.id}`);
-      owner.set(p, f.id);
-    }
-  }
-  try {
-    topoOrder(spec.features);
-  } catch (e) {
-    problems.push((e as Error).message);
-  }
-  return problems;
+  const next: FeatureSpec = {
+    ...spec,
+    features: spec.features.map(f => priorById.get(f.id)!),
+  };
+  preSanitizeSpec(next);
+  if (next.features.length < priorCount) return null;
+  return next;
 }
 
 // ---------------------------------------------------------------------------
@@ -260,10 +285,7 @@ export function validateSpec(spec: FeatureSpec): string[] {
 // ---------------------------------------------------------------------------
 
 export function validateTestFile(content: string): string[] {
-  const problems: string[] = [];
-  if (!/from ['"]vitest['"]/.test(content)) problems.push('does not import from vitest');
-  if (!/\bdescribe\s*\(/.test(content)) problems.push('has no describe block');
-  if (!/\bit\s*\(/.test(content)) problems.push('has no test cases');
+  const problems: string[] = [...validateSuiteShape(content)];
   const out = ts.transpileModule(content, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
     reportDiagnostics: true,
@@ -272,18 +294,6 @@ export function validateTestFile(content: string): string[] {
     problems.push(`syntax: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`);
   }
   return problems;
-}
-
-export function extractCases(featureId: string, content: string): IRTestCase[] {
-  const cases: IRTestCase[] = [];
-  const re = /\bit\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(content)) !== null) {
-    const name = m[2];
-    const kind = name.startsWith('edge:') ? 'edge' : name.startsWith('integration:') ? 'integration' : 'behavior';
-    cases.push({ featureId, name, kind });
-  }
-  return cases;
 }
 
 // ---------------------------------------------------------------------------
@@ -298,6 +308,7 @@ export async function runEncodingAndIR(
 ): Promise<{ substrate: Substrate }> {
   job.phase = 'encoding';
   emit('phase', { phase: job.phase });
+  loadLessons(); // standing taxonomy from prior runs
 
   fs.mkdirSync(job.workspaceDir, { recursive: true });
   scaffoldWorkspace(job.workspaceDir, job.title || 'artifact');
@@ -328,16 +339,24 @@ export async function runEncodingAndIR(
   // — proceeding on operator authentication, recorded in the ledger. Since
   // the whole artifact is authenticated downstream anyway, the operator's
   // spot-check is the economical final say.
+  /** Floor for Part P collapse guard: enumerated count when the gate ran. */
+  let enumeratedFloor: number | null = null;
   if (opts.skipGate) {
+    const by = opts.overrideBy ?? 'human';
     const ov = substrate.recordNode({
       type: 'decision',
       status: 'info',
-      summary: opts.overrideBy === 'autopilot'
+      summary: by === 'autopilot'
         ? 'input gate: AUTOPILOT override — unsupervised E2E, recorded for post-hoc human authentication'
         : 'input gate: human operator override — proceeding past the gate on manual authentication',
     });
-    substrate.commit(ov, 'input gate: human override (operator authenticated)');
-    emit('gate-override', {});
+    substrate.commit(
+      ov,
+      by === 'autopilot'
+        ? 'input gate: autopilot override (unsupervised)'
+        : 'input gate: human override (operator authenticated)',
+    );
+    emit('gate-override', { by });
     job.promptAssessment = null;
   } else {
   const PROBES = Number(process.env.RHA_GATE_PROBES || 3);
@@ -367,6 +386,10 @@ export async function runEncodingAndIR(
     return true;
   });
   emit('prompt-gate-enum', { features: candidates.length, enumerated: rawCandidates.length });
+  if (candidates.length === 0) {
+    raiseSev1(job, 'zero-features', 'enumeration produced 0 features', { enumerated: rawCandidates.length }, emit);
+  }
+  enumeratedFloor = candidates.length;
 
   const prior = new Map(
     (job.promptAssessment?.verdicts ?? [])
@@ -390,8 +413,11 @@ export async function runEncodingAndIR(
     const enriched = { name: c.name, scope: `Product context: ${productCtx}\n\nFeature: ${c.name}\nText: ${c.scope}` };
     let clearProbe: FeatureProbe | null = null;
     let lastProbe: FeatureProbe | null = null;
+    // Decorrelate probe retries: identical draws at one temperature turn
+    // occasional stochastic misfires into false "intent unclear".
+    const probeTemps = temperatureLadder();
     for (let t = 0; t < PROBES && !clearProbe; t++) {
-      const p = await llm.probeFeature(enriched);
+      const p = await llm.probeFeature(enriched, { temperature: probeTemps[t % probeTemps.length] });
       lastProbe = p;
       if (isAssertion(p.assertion)) clearProbe = p;
     }
@@ -460,37 +486,228 @@ export async function runEncodingAndIR(
   });
 
   let spec = await llm.encodeFeatures(job.prompt);
-  // Sanitize: test paths must never appear in files[] (model sometimes adds them).
-  const sanitizeSpec = (s: FeatureSpec) => {
-    for (const f of s.features) {
-      f.files = f.files.filter(p => !normalizePath(p).startsWith('tests/'));
-    }
-  };
-  sanitizeSpec(spec);
+  // Part P2: pre-sanitize BEFORE the first validate — mechanical fixes never
+  // trigger a re-encode. Part P3: the gate never calls encodeFeatures again.
+  preSanitizeSpec(spec);
+  // Part P1 floor: never accept fewer features than enumerated (or, on
+  // skipGate, than this first encode produced).
+  const collapseFloor = Math.max(enumeratedFloor ?? 0, spec.features.length);
+  if (enumeratedFloor != null && isSpecCollapse(enumeratedFloor, spec.features.length)) {
+    raiseSev1(
+      job,
+      'spec-collapse',
+      `spec gate collapse: ${enumeratedFloor}→${spec.features.length} features (first encode)`,
+      { from: enumeratedFloor, to: spec.features.length },
+      emit,
+    );
+  }
 
-  // Spec gate: the bounded unit here is unavoidably the whole spec (one JSON
-  // generation), so the ceiling is tighter — but iteration is still driven by
-  // feedback and stopped by stall, not an arbitrary single retry.
+  // Early per-feature escalations (spec/stub gates) — merged into irEscalations.
+  const earlyEscalations: EscalationRecord[] = [];
+  const specTemps = temperatureLadder();
+
+  const tryAdoptRepairedSpec = (
+    next: FeatureSpec | null,
+    pass: number,
+    priorCount: number,
+  ): boolean => {
+    if (!next) {
+      emit('encoding-retry', {
+        reason: 'spec-collapse-rejected',
+        pass,
+        from: priorCount,
+        to: priorCount,
+        floor: collapseFloor,
+      });
+      return false;
+    }
+    if (isSpecCollapse(collapseFloor, next.features.length) || next.features.length < priorCount) {
+      emit('encoding-retry', {
+        reason: 'spec-collapse-rejected',
+        pass,
+        from: priorCount,
+        to: next.features.length,
+        floor: collapseFloor,
+      });
+      return false;
+    }
+    spec = next;
+    return true;
+  };
+
   const specOutcome = await converge<string>({
-    measure: () => validateSpec(spec),
+    measure: () => {
+      preSanitizeSpec(spec);
+      return validateSpec(spec);
+    },
     signature: ps => ps.join('|'),
-    maxPasses: 5,
+    // Ceiling is generous; the real stop is stall + failed entropy reset.
+    maxPasses: getConfig().maxPasses,
+    progressStall: getConfig().progressStall,
     repair: async (ps, pass) => {
-      emit('encoding-retry', { reason: 'spec-validation', pass, findings: ps.length });
-      spec = await llm.encodeFeatures(
-        job.prompt,
-        `Spec validation failed:\n- ${ps.join('\n- ')}\n\nKey rule: "files" must ONLY contain src/ paths. Test file path goes ONLY in "testFile".`,
-      );
-      sanitizeSpec(spec);
+      const offending = offendingFeatureIds(ps, spec.features.map(f => f.id));
+      emit('encoding-retry', {
+        reason: 'spec-validation',
+        pass,
+        findings: ps.length,
+        features: offending,
+        mode: 'per-feature',
+        temperature: specTemps[(pass - 1) % specTemps.length] ?? null,
+      });
+      if (!offending.length) {
+        // Nothing to target — leave the spec alone (no whole-spec regen).
+        return;
+      }
+      const priorCount = spec.features.length;
+      let repaired: FeatureNode[];
+      try {
+        repaired = await llm.repairFeatures(spec, offending, ps, {
+          temperature: specTemps[(pass - 1) % specTemps.length],
+        });
+      } catch (e) {
+        emit('encoding-retry', {
+          reason: 'spec-repair-failed',
+          pass,
+          error: e instanceof Error ? e.message : String(e),
+        });
+        return; // keep prior — converge counts as no-progress
+      }
+      tryAdoptRepairedSpec(mergeRepairedFeatures(spec, offending, repaired), pass, priorCount);
+    },
+    onStall: async (ps, pass) => {
+      const offending = offendingFeatureIds(ps, spec.features.map(f => f.id));
+      if (!offending.length) return false;
+      const baseline = ps.length;
+      const width = Math.max(1, getConfig().swarmWidth);
+      const TEMPS = swarmTemperatures();
+      const clean = specForFreshFeatureRepair(spec, offending);
+      emit('spec-fresh-take', { features: offending, width, baseline, pass });
+      const draws = await mapLimit(Array.from({ length: width }, (_, i) => i), concurrency(), (i: number) =>
+        llm.repairFeatures(clean, offending, ps, { temperature: TEMPS[i % TEMPS.length] }));
+      let best: FeatureSpec | null = null;
+      let bestErrors = baseline;
+      const priorCount = spec.features.length;
+      for (const repaired of draws) {
+        const trial = mergeRepairedFeatures(spec, offending, repaired);
+        if (!trial) continue;
+        if (isSpecCollapse(collapseFloor, trial.features.length) || trial.features.length < priorCount) continue;
+        const errs = validateSpec(trial);
+        if (errs.length < bestErrors) {
+          bestErrors = errs.length;
+          best = trial;
+        }
+        if (errs.length === 0) break;
+      }
+      if (best && bestErrors < baseline) {
+        spec = best;
+        emit('spec-fresh-take-kept', { features: offending, baseline, now: bestErrors });
+        return true;
+      }
+      return false;
     },
   });
-  if (specOutcome.errors.length) {
-    throw new Error(
-      `spec gate ${specOutcome.stalled ? 'stalled' : 'hit the pass ceiling'} after ${specOutcome.passes} attempt(s) — escalating:\n- ${specOutcome.errors.join('\n- ')}`,
+  if (isSpecCollapse(collapseFloor, spec.features.length)) {
+    raiseSev1(
+      job,
+      'spec-collapse',
+      `spec gate collapse: ${collapseFloor}→${spec.features.length} features`,
+      { from: collapseFloor, to: spec.features.length, passes: specOutcome.passes },
+      emit,
     );
+  }
+  if (specOutcome.errors.length) {
+    const offending = offendingFeatureIds(specOutcome.errors, spec.features.map(f => f.id));
+    if (isWholeSpecStructuralStall(specOutcome.errors, offending, spec.features.length)) {
+      throw new Error(
+        `spec gate ${specOutcome.stalled ? 'stalled' : 'hit the pass ceiling'} after ${specOutcome.passes} attempt(s) — whole-spec structural failure:\n- ${specOutcome.errors.join('\n- ')}`,
+      );
+    }
+    // LOCALIZE: escalate only the offending features (and dependents), continue.
+    // With edge-case demotion and deterministic dep resolution, everything that
+    // survives to here is contract/structural — the cascade is legitimate by
+    // construction. But provenance stays honest: seeds carry their own
+    // diagnostics; dependents are labeled COLLATERAL, never defects.
+    const seeds = new Set(offending);
+    const drop = cascadeExcludeFeatures(offending.length ? offending : [], spec.features);
+    if (!drop.size) {
+      throw new Error(
+        `spec gate ${specOutcome.stalled ? 'stalled' : 'hit the pass ceiling'} after ${specOutcome.passes} attempt(s) — escalating:\n- ${specOutcome.errors.join('\n- ')}`,
+      );
+    }
+    // Proportionality alarm BEFORE excluding: a cascade consuming ≥ the SEV1
+    // fraction of the artifact is an algorithm-level event — halt loudly with
+    // honest accounting (offenders vs collateral), don't quietly amputate.
+    const cascadeFrac = drop.size / Math.max(1, spec.features.length);
+    if (cascadeFrac >= getConfig().sev1IrFraction && drop.size > seeds.size) {
+      raiseSev1(
+        job,
+        'spec-cascade',
+        `spec cascade: ${seeds.size} offender(s) would exclude ${drop.size}/${spec.features.length} features (${drop.size - seeds.size} collateral, no defect of their own)`,
+        {
+          offenders: [...seeds],
+          collateral: [...drop].filter(id => !seeds.has(id)),
+          errors: specOutcome.errors,
+        },
+        emit,
+      );
+    }
+    for (const f of spec.features.filter(x => drop.has(x.id))) {
+      const isSeed = seeds.has(f.id);
+      const via = isSeed ? undefined : f.deps.find(d => drop.has(d)) ?? [...seeds][0];
+      earlyEscalations.push({
+        featureId: f.id,
+        featureName: f.name,
+        gate: 'spec',
+        collateralOf: via,
+        diagnostics: isSeed
+          ? specOutcome.errors.filter(e => e.includes(f.id))
+          : [`excluded as a dependent of ${via} — no defect of its own`],
+      });
+      emit('spec-escalated', {
+        featureId: f.id,
+        findings: isSeed ? specOutcome.errors.filter(e => e.includes(f.id)).length : 0,
+        collateralOf: via ?? null,
+      });
+      const escNode = substrate.recordNode({
+        type: 'decision',
+        featureId: f.id,
+        status: 'fail',
+        summary: isSeed
+          ? `spec escalated: ${f.id} could not pass validateSpec — excluded, run continues`
+          : `spec cascade: ${f.id} excluded as dependent of ${via} — no defect of its own`,
+      });
+      substrate.commit(escNode, `spec(${f.id}): ${isSeed ? 'escalated' : `collateral of ${via}`} — excluded from run`);
+    }
+    spec = {
+      ...spec,
+      features: spec.features
+        .filter(f => !drop.has(f.id))
+        .map(f => ({ ...f, deps: f.deps.filter(d => !drop.has(d)) })),
+    };
+    preSanitizeSpec(spec);
+    const residual = validateSpec(spec);
+    if (residual.length) {
+      throw new Error(
+        `spec gate residual after per-feature escalation:\n- ${residual.join('\n- ')}`,
+      );
+    }
+    if (!spec.features.length) {
+      throw new Error('every feature escalated at the spec gate — nothing left to build');
+    }
   }
   job.spec = spec;
   job.title = spec.title;
+
+  // Thin-IR warning (demoted from a gate-blocking error): record, never block.
+  const thin = specThinFeatures(spec);
+  if (thin.length) {
+    emit('spec-warning', { kind: 'thin-ir', features: thin });
+    substrate.recordNode({
+      type: 'decision',
+      status: 'info',
+      summary: `thin IR warning: ${thin.join(', ')} declare no edge cases — suites will be behavior-only`,
+    });
+  }
 
   // spec nodes + forward dependency pointers
   const specNode = new Map<string, string>();
@@ -533,54 +750,157 @@ export async function runEncodingAndIR(
   }
   for (const f of spec.features) writeFiles(job.workspaceDir, f.stubs);
   const findStub = (p: string) => findStubExact(spec.features.flatMap(f => f.stubs), p);
-  // The diagnostic oracle drives repair (see core/diagnostics.ts): each error
-  // is quicksorted into a cell that knows WHERE it is fixed (route), WHETHER
-  // it is mechanical (deterministicFix, zero tokens), and the class-scoped
-  // HINT that bounds the LLM otherwise. TS2459 is now one row of that table,
-  // not a special case bolted onto this loop.
-  const stubOutcome = await converge<TscDiagnostic>({
+  const stubDepth = depthOf(spec.features);
+  const ownerOfStub = (file: string) =>
+    spec.features.find(f => f.stubs.some(s => normalizePath(s.path) === normalizePath(file)));
+
+  const groupTsc = (errs: TscDiagnostic[]): FindingGroup<TscDiagnostic>[] => {
+    const m = new Map<string, FindingGroup<TscDiagnostic>>();
+    for (const d of errs) {
+      const ck = classKeyOf(d);
+      const target = routeTarget(d).file;
+      if (!m.has(ck)) {
+        m.set(ck, {
+          classKey: { key: ck, bugClass: classifyTsc(d), target, member: namedMember(d) },
+          findings: [],
+        });
+      }
+      m.get(ck)!.findings.push(d);
+    }
+    return [...m.values()];
+  };
+
+  // Serial substrate-mediated stub resolution (ONE group at a time).
+  const stubOutcome = await resolveSerial<TscDiagnostic>({
     measure: () => runTsc(job.workspaceDir),
-    signature: ds => ds.map(d => `${normalizePath(d.file)}:${d.line}:${d.code}`).sort().join('|'),
-    repair: async (ds, pass) => {
-      // 1) Deterministic pass: apply every fix the compiler already told us,
-      //    no LLM. A file touched here is left for the next converge iteration
-      //    to re-measure, so an LLM edit can't clobber a mechanical one.
-      const fixedFiles = new Set<string>();
-      for (const d of ds) {
-        const target = routeTarget(d).file;
-        const stub = findStub(target);
-        if (!stub) continue;
-        const next = deterministicFix(d, stub.content);
-        if (next && next !== stub.content) {
-          stub.content = next;
-          writeFiles(job.workspaceDir, [stub]);
-          fixedFiles.add(normalizePath(target));
+    group: groupTsc,
+    depthOf: (target) => {
+      const o = ownerOfStub(target);
+      return o ? (stubDepth.get(o.id) ?? 0) : 0;
+    },
+    applyLessons: (groups) => {
+      let applied = false;
+      for (const g of groups) {
+        for (const d of g.findings) {
+          const stub = findStub(g.classKey.target);
+          if (!stub) continue;
+          const next = deterministicFix(d, stub.content);
+          if (next && next !== stub.content) {
+            stub.content = next;
+            writeFiles(job.workspaceDir, [stub]);
+            applied = true;
+          }
         }
       }
-
-      // 2) Route the rest to their fix site and LLM-repair with scoped hints.
-      const byFile = new Map<string, TscDiagnostic[]>();
-      for (const d of ds) {
-        const target = routeTarget(d).file;
-        if (fixedFiles.has(normalizePath(target))) continue;
-        if (!byFile.has(target)) byFile.set(target, []);
-        byFile.get(target)!.push(d);
-      }
-      emit('stub-repair', { pass, files: [...byFile.keys()], findings: ds.length, deterministic: fixedFiles.size });
-      for (const [file, diags] of byFile) {
-        const stub = findStub(file);
-        if (!stub) continue;
-        await applyFixStub(llm, emit, stub, diags.map(formatForRepair).join('\n'));
-        writeFiles(job.workspaceDir, [stub]);
-      }
+      return applied;
     },
+    repairFresh: async (g, temperature) => {
+      const stub = findStub(g.classKey.target);
+      if (!stub) return;
+      const owner = ownerOfStub(g.classKey.target);
+      const idioms = checkedIdiomsText([g.classKey.key, g.classKey.bugClass]);
+      emit('stub-repair', {
+        pass: 0,
+        files: [g.classKey.target],
+        findings: g.findings.length,
+        deterministic: 0,
+        temperature: temperature ?? null,
+      });
+      await applyFixStub(llm, emit, stub, g.findings.map(formatForRepair).join('\n'), {
+        temperature,
+        checkedIdioms: idioms || undefined,
+        contractText: owner
+          ? `exports: ${owner.exports.map(e => e.symbol).join(', ')}\nfiles: ${owner.files.join(', ')}`
+          : undefined,
+      });
+      writeFiles(job.workspaceDir, [stub]);
+    },
+    scopedRemaining: async (g) => {
+      const all = runTsc(job.workspaceDir);
+      return all.filter(d => classKeyOf(d) === g.classKey.key);
+    },
+    onLesson: async (g) => {
+      const member = g.classKey.member ?? undefined;
+      const idiom = `${g.classKey.bugClass}: ${member ? `member ${member} ` : ''}on ${g.classKey.target}`;
+      const resolution = member
+        ? `additive widen, signature inferred from calling lines / diagnostics`
+        : `fresh stub regeneration from diagnostics`;
+      const rec = {
+        classKey: g.classKey.key,
+        idiom,
+        resolution,
+        member,
+        target: g.classKey.target,
+        signature: member
+          ? `export function ${member}(..._args: unknown[]): never { throw new Error('stub: not implemented'); }`
+          : undefined,
+        ts: new Date().toISOString(),
+      };
+      appendLesson(rec);
+      const n = substrate.recordNode({
+        type: 'lesson',
+        featureId: ownerOfStub(g.classKey.target)?.id ?? null,
+        bugClass: g.classKey.bugClass,
+        status: 'pass',
+        summary: `lesson: ${idiom} → ${resolution}`,
+      });
+      substrate.commit(n, `lesson: ${g.classKey.key}`);
+      emit('lesson', { classKey: g.classKey.key, idiom });
+    },
+    escalateFeature: async (featureId, g) => {
+      const f = spec.features.find(x => x.id === featureId);
+      if (!f) return;
+      const drop = cascadeExcludeFeatures([featureId], spec.features);
+      for (const id of drop) {
+        const feat = spec.features.find(x => x.id === id);
+        if (!feat) continue;
+        const isSeed = id === featureId;
+        const via = isSeed ? undefined : feat.deps.find(d => drop.has(d)) ?? featureId;
+        earlyEscalations.push({
+          featureId: feat.id,
+          featureName: feat.name,
+          gate: 'stub',
+          collateralOf: via,
+          diagnostics: isSeed
+            ? g.findings.map(d => `${d.file}:${d.line} TS${d.code}: ${d.message}`)
+            : [`excluded as a dependent of ${via} — no defect of its own`],
+        });
+        emit('stub-escalated', { featureId: feat.id, findings: isSeed ? g.findings.length : 0, collateralOf: via ?? null });
+        const escNode = substrate.recordNode({
+          type: 'decision',
+          featureId: feat.id,
+          status: 'fail',
+          summary: isSeed
+            ? `stub escalated: ${feat.id} — excluded, run continues`
+            : `stub cascade: ${feat.id} excluded as dependent of ${via} — no defect of its own`,
+        });
+        substrate.commit(escNode, `stub(${feat.id}): ${isSeed ? 'escalated' : `collateral of ${via}`}`);
+        for (const s of feat.stubs) {
+          try { fs.rmSync(path.join(job.workspaceDir, s.path), { force: true }); } catch { /* ignore */ }
+        }
+      }
+      spec = {
+        ...spec,
+        features: spec.features
+          .filter(x => !drop.has(x.id))
+          .map(x => ({ ...x, deps: x.deps.filter(d => !drop.has(d)) })),
+      };
+    },
+    owningFeature: (target) => ownerOfStub(target)?.id ?? null,
   });
+  if (stubOutcome.errors.length && !spec.features.length) {
+    throw new Error('every feature escalated at the stub gate — nothing left to build');
+  }
   if (stubOutcome.errors.length) {
-    throw new Error(
-      `stub gate ${stubOutcome.stalled ? 'stalled (no progress)' : 'hit the pass ceiling'} after ${stubOutcome.passes} bounded pass(es) — escalating:\n- ${stubOutcome.errors
-        .map(d => `${d.file}:${d.line} TS${d.code}: ${d.message}`)
-        .join('\n- ')}`,
-    );
+    // Residual after per-feature escalation — structural failure
+    const residual = runTsc(job.workspaceDir);
+    if (residual.length) {
+      throw new Error(
+        `stub gate residual after serial resolution:\n- ${residual
+          .map(d => `${d.file}:${d.line} TS${d.code}: ${d.message}`)
+          .join('\n- ')}`,
+      );
+    }
   }
   const stubNode = substrate.recordNode({
     type: 'decision',
@@ -604,7 +924,10 @@ export async function runEncodingAndIR(
   // Features whose IR cannot be made to converge escalate individually — the
   // rest of the run proceeds. Suites are independent given the frozen stubs,
   // so one unfixable feature no longer kills the whole job.
-  const irEscalations: { featureId: string; featureName: string; diagnostics: string[] }[] = [];
+  const irEscalations: EscalationRecord[] = [
+    ...earlyEscalations,
+  ];
+  const irTemps = temperatureLadder();
 
   // Suites are independent by construction (strict input isolation: each is
   // derived from the spec alone), so generation fans out. Only the network
@@ -619,14 +942,50 @@ export async function runEncodingAndIR(
     const irOutcome = await converge<string>({
       measure: () => validateTestFile(content),
       signature: ps => ps.join('|'),
+      maxPasses: getConfig().maxPasses,
+      progressStall: getConfig().progressStall,
       repair: async (ps, pass) => {
-        emit('ir-repair', { featureId: f.id, pass, findings: ps.length });
-        const r = await llm.generateTests(spec, f, `Deterministic gate findings on the previous attempt:\n- ${ps.join('\n- ')}`);
+        const temp = irTemps[(pass - 1) % irTemps.length];
+        emit('ir-repair', { featureId: f.id, pass, findings: ps.length, temperature: temp ?? null });
+        const r = await llm.generateTests(
+          spec,
+          f,
+          `Deterministic gate findings on the previous attempt:\n- ${ps.join('\n- ')}`,
+          { temperature: temp },
+        );
         content = r.content;
         parts = r.parts;
       },
+      onStall: async (ps, pass) => {
+        // One fresh-draw pass: no feedback, higher temp — before escalating.
+        const TEMPS = swarmTemperatures();
+        const temp = TEMPS[TEMPS.length - 1];
+        const baseline = ps.length;
+        emit('ir-fresh-take', { featureId: f.id, width: 1, baseline, pass, mode: 'per-feature' });
+        const snap = { content, parts };
+        const r = await llm.generateTests(spec, f, undefined, { temperature: temp });
+        const now = validateTestFile(r.content).length;
+        if (now < baseline) {
+          content = r.content;
+          parts = r.parts;
+          emit('ir-fresh-take-kept', { featureId: f.id, baseline, now });
+          return true;
+        }
+        content = snap.content;
+        parts = snap.parts;
+        return false;
+      },
     });
     if (irOutcome.errors.length) {
+      if (irOutcome.errors.some(e => /has no test cases/i.test(e))) {
+        raiseSev1(
+          job,
+          'no-test-cases',
+          `suite for ${f.id} (${f.name}) has no test cases`,
+          { featureId: f.id, feature: f.name, diagnostics: irOutcome.errors },
+          emit,
+        );
+      }
       emit('ir-escalated', { featureId: f.id, findings: irOutcome.errors.length });
       return { f, escalated: irOutcome.errors };
     }
@@ -635,7 +994,7 @@ export async function runEncodingAndIR(
   });
   const generated: GenOk[] = [];
   for (const r of genResults) {
-    if ('escalated' in r) irEscalations.push({ featureId: r.f.id, featureName: r.f.name, diagnostics: r.escalated });
+    if ('escalated' in r) irEscalations.push({ featureId: r.f.id, featureName: r.f.name, gate: 'ir', diagnostics: r.escalated });
     else generated.push(r);
   }
 
@@ -660,10 +1019,18 @@ export async function runEncodingAndIR(
   // Per-suite escalation loop: run the bounded gate; if it cannot clear,
   // escalate the WORST surviving suite and re-run on the rest with a fresh
   // budget. Removing one hopeless suite lets the independent others converge.
-  // Stub-file dead basins (NO-OP patch or syntax-hard revert) are benched for
-  // the rest of this gate so a corrupted widening cannot thrash forever.
+  // Serial resolver doctrine: one class-group at a time; no exhaustedStubs bench.
   const SYNTAX_CODES = new Set([1002, 1003, 1005, 1109, 1128, 1131, 1155, 1183, 1434]);
-  const exhaustedStubs = new Set<string>(); // stub path -> fixStub was a NO-OP or got reverted; stop patching it this gate
+  // Contract-first scheduling state: fingerprint of the stubs that residual
+  // findings route to. While that fingerprint keeps changing, the contract is
+  // still growing and NO suite may burn escalation budget (the F11 casualty
+  // class: excluded in 20s while routes.ts was still being widened, then the
+  // contract quadrupled). Quiescence (unchanged across 2 rounds with routed
+  // findings persisting) = the contract genuinely cannot grow → escalate the
+  // stub's OWNER, never innocent suites.
+  let lastStubFp = '';
+  let stubQuiet = 0;
+  let gateRounds = 0;
   // eslint-disable-next-line no-constant-condition
   while (true) {
     const gateOutcome = await converge<TscDiagnostic>({
@@ -672,13 +1039,45 @@ export async function runEncodingAndIR(
     metric: ds => ds.length,
     repair: async (ds, pass) => {
       const touchedThisPass = new Set<string>();
-      const byFile = new Map<string, TscDiagnostic[]>();
+      // SERIAL: lessons/deterministic first, then ONE upstream-most class group.
+      let lessonHit = false;
       for (const d of ds) {
+        const target = routeTarget(d).file;
+        const stub = findStubExact(spec.features.flatMap(f => f.stubs), target);
+        if (!stub) continue;
+        const next = deterministicFix(d, stub.content);
+        if (next && next !== stub.content) {
+          stub.content = next;
+          writeFiles(job.workspaceDir, [stub]);
+          lessonHit = true;
+        }
+      }
+      if (lessonHit) return;
+
+      const groups = new Map<string, TscDiagnostic[]>();
+      for (const d of ds) {
+        const ck = classKeyOf(d);
+        if (!groups.has(ck)) groups.set(ck, []);
+        groups.get(ck)!.push(d);
+      }
+      const depthMap = depthOf(spec.features);
+      const ranked = [...groups.entries()].sort((a, b) => {
+        const ta = routeTarget(a[1][0]).file;
+        const tb = routeTarget(b[1][0]).file;
+        const oa = spec.features.find(f => f.stubs.some(s => normalizePath(s.path) === normalizePath(ta)) || normalizePath(f.testFile) === normalizePath(ta));
+        const ob = spec.features.find(f => f.stubs.some(s => normalizePath(s.path) === normalizePath(tb)) || normalizePath(f.testFile) === normalizePath(tb));
+        const da = oa ? (depthMap.get(oa.id) ?? 0) : 99;
+        const db = ob ? (depthMap.get(ob.id) ?? 0) : 99;
+        return da - db || a[0].localeCompare(b[0]);
+      });
+      const pick = ranked[0]?.[1] ?? ds;
+      const byFile = new Map<string, TscDiagnostic[]>();
+      for (const d of pick) {
         const key = normalizePath(d.file);
         if (!byFile.has(key)) byFile.set(key, []);
         byFile.get(key)!.push(d);
       }
-      emit('consistency-gate', { pass: false, findings: ds.length, files: [...byFile.keys()], repairPass: pass });
+      emit('consistency-gate', { pass: false, findings: ds.length, files: [...byFile.keys()], repairPass: pass, serialGroup: ranked[0]?.[0] ?? null });
 
       // Snapshot each failing test file for the ratchet, then per-case repair.
       const snapshots = new Map<string, { parts: IRParts | undefined; content: string }>();
@@ -705,6 +1104,11 @@ export async function runEncodingAndIR(
         // names its definer module; TS2304 (bare name) belongs to THIS
         // feature's own stubs — the suite calls something nobody exports.
         const missing = diags.filter(d => d.code === 2305 || d.code === 2304);
+        // BATCH per target stub: one widening call carries EVERY missing member
+        // plus each one's calling evidence. One-diagnostic-at-a-time widening
+        // (193→209→287→…, eleven calls) is the trickle that lost the F11 race —
+        // the contract must reach the suites' full demand in one draw.
+        const widenByStub = new Map<string, { stub: GeneratedFile; evidence: string[] }>();
         for (const d of missing) {
           const targetPath = d.code === 2305 ? routeTarget(d).file : null;
           const stubs = targetPath
@@ -712,21 +1116,24 @@ export async function runEncodingAndIR(
             : entry.f.stubs;
           for (const stub of stubs) {
             const p = normalizePath(stub.path);
-            if (exhaustedStubs.has(p) || touchedThisPass.has(p)) continue;
-            stubSnapshots.set(p, stub.content); // T4 ratchet
-            const changed = await applyFixStub(
-              llm,
-              emit,
-              stub,
-              `A dependent TEST suite needs a member this contract does not provide — ADD it (pre-freeze, additive-only):\n`
-              + fmtDiag(d)
-              + `\n\nUsage context (calling lines only, suite ${entry.f.testFile}):\n`
-              + excerptAround(entry.content, d.line),
+            if (!widenByStub.has(p)) widenByStub.set(p, { stub, evidence: [] });
+            widenByStub.get(p)!.evidence.push(
+              fmtDiag(d) + `\nCalling lines (suite ${entry.f.testFile}):\n` + excerptAround(entry.content, d.line),
             );
-            touchedThisPass.add(p);
-            if (!changed) exhaustedStubs.add(p);
-            writeFiles(job.workspaceDir, [stub]);
           }
+        }
+        for (const [p, { stub, evidence }] of widenByStub) {
+          if (touchedThisPass.has(p)) continue;
+          stubSnapshots.set(p, stub.content); // T4 ratchet
+          await applyFixStub(
+            llm,
+            emit,
+            stub,
+            `Dependent TEST suites need ${evidence.length} member(s) this contract does not provide — ADD ALL of them (pre-freeze, additive-only):\n\n`
+            + evidence.join('\n\n'),
+          );
+          touchedThisPass.add(p);
+          writeFiles(job.workspaceDir, [stub]);
         }
 
         // Arity: only "got MORE than declared" is contract-side (TS2554 with
@@ -750,7 +1157,7 @@ export async function runEncodingAndIR(
           if (!target) emit('stub-repair', { pass, files: ['<unresolved arity target>'], findings: arity.length, deterministic: 0 });
           for (const stub of stubs) {
             const p = normalizePath(stub.path);
-            if (exhaustedStubs.has(p) || touchedThisPass.has(p)) continue;
+            if (touchedThisPass.has(p)) continue;
             stubSnapshots.set(p, stub.content); // for P2c
             const changed = await applyFixStub(
               llm,
@@ -762,15 +1169,48 @@ export async function runEncodingAndIR(
               + `\n\nCalling lines (suite ${entry.f.testFile}):\n` + excerptAround(entry.content, arity[0].line),
             );
             touchedThisPass.add(p);
-            if (!changed) exhaustedStubs.add(p);
             writeFiles(job.workspaceDir, [stub]);
           }
           // do NOT continue past the file's other errors — fall through on testSide
         }
 
         const contractOwned = new Set([...missing, ...arity].map(fmtDiag));
-        const testSide = diags.filter(d => !contractOwned.has(fmtDiag(d)));
+        let testSide = diags.filter(d => !contractOwned.has(fmtDiag(d)));
         if (!testSide.length) continue; // everything routed to stubs
+
+        // Mechanical renames FIRST (zero tokens): TS2551/2552/2820 carry the
+        // fix in the message. Apply to the owning case body (or the import
+        // block) and drop the diagnostic — no draw, no escalation budget.
+        // F1 once died on `RouteMap` vs `routeMap` with 3 LLM draws; this row
+        // makes that class extinct for suites, as it already was for stubs.
+        const renamable = testSide
+          .map(d => ({ d, r: [2551, 2552, 2820].includes(d.code) ? extractRename(d.message) : null }))
+          .filter((x): x is { d: TscDiagnostic; r: { wrong: string; right: string } } => !!x.r);
+        if (renamable.length) {
+          const preMap = assembleWithMap(entry.f, entry.parts.imports, entry.parts.cases);
+          const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          for (const { d, r } of renamable) {
+            const re = new RegExp(`\\b${esc(r.wrong)}\\b`, 'g');
+            const cr = preMap.caseRanges.find(x => d.line >= x.start && d.line <= x.end);
+            if (cr) {
+              const c = entry.parts.cases[cr.index];
+              entry.parts.cases[cr.index] = { ...c, body: c.body.replace(re, r.right) };
+            } else {
+              entry.parts.imports = entry.parts.imports.map(im => ({
+                ...im,
+                symbols: im.symbols.map(s => (s === r.wrong ? r.right : s)),
+              }));
+            }
+          }
+          const renamed = assembleTestFile(entry.f, entry.parts.imports, entry.parts.cases);
+          if (!validateTestFile(renamed).length) {
+            entry.content = renamed;
+            writeFiles(job.workspaceDir, [{ path: entry.f.testFile, content: renamed }]);
+          }
+          const dropped = new Set(renamable.map(x => fmtDiag(x.d)));
+          testSide = testSide.filter(d => !dropped.has(fmtDiag(d)));
+          if (!testSide.length) continue; // renames may be the whole story — re-measure next pass
+        }
 
         // Map each remaining diagnostic line to the case (or import block) that owns it.
         const map = assembleWithMap(entry.f, entry.parts.imports, entry.parts.cases);
@@ -791,18 +1231,28 @@ export async function runEncodingAndIR(
         const brokenCases = brokenIdx.map(i => ({
           name: entry.parts!.cases[i].name,
           kind: entry.parts!.cases[i].kind,
-          body: entry.parts!.cases[i].body,
           errors: caseErrors.get(i)!,
         }));
         // Swarm best-of-N (verify, don't vote): fire RHA_SWARM_WIDTH candidates
         // and keep the first whose reassembly clears the cheap deterministic
         // verifier (validateTestFile). Width 1 = single call, identical to
         // before. Wider helps a weak model; a stronger model needs width ~1.
-        const swarmWidth = Math.max(1, Number(process.env.RHA_SWARM_WIDTH || 1));
-        const candidates = swarmWidth === 1
-          ? [await llm.fixTestCases(spec, entry.f, brokenCases, importErrors, entry.parts.imports)]
-          : await mapLimit(Array.from({ length: swarmWidth }, (_, i) => i), concurrency(), () =>
-              llm.fixTestCases(spec, entry.f, brokenCases, importErrors, entry.parts!.imports));
+        // Walk temperatures up the ladder across passes (and across swarm slots)
+        // so retries are decorrelated.
+        const swarmWidth = Math.max(1, getConfig().swarmWidth);
+        const caseTemps = temperatureLadder();
+        const candidates = await mapLimit(
+          Array.from({ length: swarmWidth }, (_, i) => i),
+          concurrency(),
+          (i: number) => llm.fixTestCases(
+            spec,
+            entry.f,
+            brokenCases,
+            importErrors,
+            entry.parts!.imports,
+            { temperature: caseTemps[(pass - 1 + i) % caseTemps.length] },
+          ),
+        );
         let fix = candidates[0];
         for (const cand of candidates) {
           const trialCases = entry.parts!.cases.slice();
@@ -848,10 +1298,9 @@ export async function runEncodingAndIR(
           if (next && next !== stub.content) { stub.content = next; handled = true; }
         }
         if (handled) { writeFiles(job.workspaceDir, [stub]); continue; }
-        if (exhaustedStubs.has(key) || touchedThisPass.has(key)) continue;
+        if (touchedThisPass.has(key)) continue;
         const changed = await applyFixStub(llm, emit, stub, diags.map(formatForRepair).join('\n'));
         touchedThisPass.add(key);
-        if (!changed) exhaustedStubs.add(key);
         writeFiles(job.workspaceDir, [stub]);
       }
 
@@ -887,13 +1336,38 @@ export async function runEncodingAndIR(
         if (afterSyntax.has(p) || grew) {
           stub.content = content;             // restore last-parseable contract
           writeFiles(job.workspaceDir, [stub]);
-          exhaustedStubs.add(p);
         }
       }
       stubSnapshots.clear();
     },
     });
     if (!gateOutcome.errors.length) break; // survivors all typecheck against the stubs
+
+    if (++gateRounds > 60) {
+      throw new Error(`cross-suite gate: round cap (60) exceeded with ${gateOutcome.errors.length} residual finding(s)`);
+    }
+    // CONTRACT-FIRST: findings the oracle routes into src/ belong to stubs.
+    // While their target stubs are still changing, take another widening round
+    // — suite escalation is frozen until the contract stops moving.
+    const contractRouted = gateOutcome.errors.filter(d => routeTarget(d).file.startsWith('src/'));
+    let contractStuck = false;
+    if (contractRouted.length) {
+      const allStubs = spec.features.flatMap(f => f.stubs);
+      const fp = [...new Set(contractRouted.map(d => routeTarget(d).file))].sort()
+        .map(p => `${p}:${sha256(findStubExact(allStubs, p)?.content ?? '')}`)
+        .join('|');
+      if (fp !== lastStubFp) {
+        lastStubFp = fp;
+        stubQuiet = 0;
+        continue; // contract still moving — widen more, no suite burns budget
+      }
+      stubQuiet++;
+      if (stubQuiet < 2) continue;
+      contractStuck = true; // quiescent + still failing: the contract cannot grow
+    } else {
+      lastStubFp = '';
+      stubQuiet = 0;
+    }
 
     const byFile = new Map<string, TscDiagnostic[]>();
     for (const d of gateOutcome.errors) {
@@ -917,13 +1391,18 @@ export async function runEncodingAndIR(
         worst = entry; worstDiags = arr; worstDepth = dep;
       }
     }
-    if (!worst) {
-      // Residual errors live in STUB files — no suite owns them. DROP the owning
-      // feature(s) like an IR escalation; do not sink the healthy features.
+    // A stuck contract escalates its OWNING feature (the stub-owner path
+    // below), never a suite that was only blocked by it.
+    if (!worst || contractStuck) {
+      // Residual errors belong to CONTRACT files (reported there, or routed
+      // there by the oracle when the contract went quiescent). DROP the
+      // owning feature(s) — the party whose contract cannot be satisfied —
+      // never the suites that were only blocked by it.
+      const ownerOfPath = (p: string) =>
+        spec.features.find(f => f.stubs.some(s => normalizePath(s.path) === normalizePath(p)));
       const owners = new Set<string>();
       for (const d of gateOutcome.errors) {
-        const p = normalizePath(d.file);
-        const owner = spec.features.find(f => f.stubs.some(s => normalizePath(s.path) === p));
+        const owner = ownerOfPath(d.file) ?? (contractStuck ? ownerOfPath(routeTarget(d).file) : undefined);
         if (owner) owners.add(owner.id);
       }
       if (!owners.size) {
@@ -935,30 +1414,38 @@ export async function runEncodingAndIR(
         if (gi < 0) continue;
         const g = generated[gi];
         const fdiags = gateOutcome.errors.filter(d =>
-          spec.features.find(f => f.stubs.some(s => normalizePath(s.path) === normalizePath(d.file)))?.id === fid);
-        irEscalations.push({ featureId: g.f.id, featureName: g.f.name, diagnostics: fdiags.map(fmtDiag) });
-        emit('ir-escalated', { featureId: g.f.id, findings: fdiags.length });
+          (ownerOfPath(d.file) ?? (contractStuck ? ownerOfPath(routeTarget(d).file) : undefined))?.id === fid);
+        irEscalations.push({
+          featureId: g.f.id,
+          featureName: g.f.name,
+          gate: 'stub',
+          diagnostics: fdiags.map(fmtDiag),
+        });
+        emit('ir-escalated', { featureId: g.f.id, findings: fdiags.length, gate: 'stub' });
         const escNode = substrate.recordNode({
           type: 'decision',
           featureId: g.f.id,
           status: 'fail',
-          summary: `IR escalated: ${g.f.id} suite could not typecheck against the stubs (${fdiags.length} findings) — excluded from freeze, run continues`,
+          summary: `stub escalated: ${g.f.id}'s contract could not grow to satisfy its callers (${fdiags.length} findings) — excluded, run continues`,
         });
-        substrate.commit(escNode, `ir(${g.f.id}): escalated — suite not frozen`);
+        substrate.commit(escNode, `stub(${g.f.id}): contract quiescent + failing — excluded`);
         try { fs.rmSync(path.join(job.workspaceDir, g.f.testFile), { force: true }); } catch { /* ignore */ }
         // Drop the residual stub files too — otherwise the next measure still
         // sees stub-level errors, re-enters !worst, and finds no suite left to
         // drop (infinite continue / hard throw). Dependents that imported them
         // surface as suite-side missing-module errors and escalate normally.
         for (const d of fdiags) {
-          const p = normalizePath(d.file);
-          if (!p.startsWith('src/')) continue;
-          try { fs.rmSync(path.join(job.workspaceDir, p), { force: true }); } catch { /* ignore */ }
+          for (const p of [normalizePath(d.file), normalizePath(routeTarget(d).file)]) {
+            if (!p.startsWith('src/')) continue;
+            try { fs.rmSync(path.join(job.workspaceDir, p), { force: true }); } catch { /* ignore */ }
+          }
         }
         testFileToEntry.delete(normalizePath(g.f.testFile));
         generated.splice(gi, 1);
         dropped++;
       }
+      lastStubFp = '';
+      stubQuiet = 0; // contract set changed — fresh quiescence window
       if (!dropped) {
         throw new Error(
           `cross-suite gate: residual stub errors for already-escalated features:\n- ${gateOutcome.errors.map(fmtDiag).join('\n- ')}`,
@@ -976,7 +1463,7 @@ export async function runEncodingAndIR(
     // Grinding one basin ⇒ branch. Only escalate if fresh draws can't beat it.
     {
       const wkey = normalizePath(worst.f.testFile);
-      const width = Math.max(1, Number(process.env.RHA_SWARM_WIDTH || 3));
+      const width = Math.max(1, getConfig().swarmWidth);
       const suiteFindings = () => runTsc(job.workspaceDir).filter(x => normalizePath(x.file) === wkey).length;
       const baseline = worstDiags.length;
       const snapContent = worst.content;
@@ -984,7 +1471,7 @@ export async function runEncodingAndIR(
       emit('ir-fresh-take', { featureId: worst.f.id, width, baseline });
       // Temperature ladder: decorrelate the fresh draws so they don't all
       // sample the wrong basin the anchored suite was stuck in.
-      const IR_TEMPS = [0.5, 0.8, 1.0];
+      const IR_TEMPS = swarmTemperatures();
       const draws = await mapLimit(Array.from({ length: width }, (_, i) => i), concurrency(), (i: number) =>
         llm.generateTests(spec, worst!.f, undefined, { temperature: IR_TEMPS[i % IR_TEMPS.length] }));
       let bestContent: string | null = null;
@@ -1009,8 +1496,8 @@ export async function runEncodingAndIR(
       writeFiles(job.workspaceDir, [{ path: worst.f.testFile, content: snapContent }]);
     }
 
-    irEscalations.push({ featureId: worst.f.id, featureName: worst.f.name, diagnostics: worstDiags.map(fmtDiag) });
-    emit('ir-escalated', { featureId: worst.f.id, findings: worstDiags.length });
+    irEscalations.push({ featureId: worst.f.id, featureName: worst.f.name, gate: 'ir', diagnostics: worstDiags.map(fmtDiag) });
+    emit('ir-escalated', { featureId: worst.f.id, findings: worstDiags.length, gate: 'ir' });
     const escNode = substrate.recordNode({
       type: 'decision',
       featureId: worst.f.id,
@@ -1069,6 +1556,31 @@ export async function runEncodingAndIR(
   };
   job.manifest = manifest;
   job.irEscalations = irEscalations;
+  if (cases.length === 0) {
+    raiseSev1(
+      job,
+      'zero-ir-cases',
+      'IR produced 0 cases across all surviving features',
+      { survivors: survivors.length, escalated: irEscalations.length },
+      emit,
+    );
+  }
+  // Honest flood accounting: count only TRUE IR/stub-gate escalations against
+  // the population that actually reached this phase. Spec-gate exclusions have
+  // their own alarm (spec-cascade) and collateral is never a defect — counting
+  // either here once inflated 4 real failures into "25/15 flood".
+  const trueIr = irEscalations.filter(e => (e.gate ?? 'ir') !== 'spec' && !e.collateralOf);
+  const totalFeatures = Math.max(1, spec.features.length);
+  const frac = getConfig().sev1IrFraction;
+  if (trueIr.length / totalFeatures >= frac && frac < 1) {
+    raiseSev1(
+      job,
+      'ir-escalation-flood',
+      `IR escalations ${trueIr.length}/${totalFeatures} ≥ fraction ${frac} (${irEscalations.length - trueIr.length} spec/collateral exclusions counted separately)`,
+      { escalated: trueIr.length, total: totalFeatures, fraction: frac, specOrCollateral: irEscalations.length - trueIr.length },
+      emit,
+    );
+  }
   fs.writeFileSync(
     path.join(job.workspaceDir, '.supergit', 'ir-manifest.json'),
     JSON.stringify(manifest, null, 2),
@@ -1144,6 +1656,19 @@ export async function runBuild(
     (levels[d] ??= []).push(f);
   }
 
+  // N5: when RoutingLlm has two operators, assign each feature to a partition
+  // owner so the two never serialize on each other's work.
+  const dual = isRoutingLlm(llm) && llm.operatorAt(1) !== llm.operatorAt(0);
+  const owners = dual
+    ? ownerMap(...partitionFeatureIds(spec.features))
+    : null;
+  if (dual && owners) {
+    emit('workqueue-partition', {
+      a: [...owners.entries()].filter(([, o]) => o === 0).map(([id]) => id),
+      b: [...owners.entries()].filter(([, o]) => o === 1).map(([id]) => id),
+    });
+  }
+
   for (const level of levels) {
     if (!level) continue;
     verifyFreeze(job.workspaceDir, manifest);
@@ -1152,12 +1677,15 @@ export async function runBuild(
       const frozenTest = fs.readFileSync(path.join(job.workspaceDir, f.testFile), 'utf8');
       const depFiles = f.deps.flatMap(d => spec.features.find(x => x.id === d)!.files);
       const depContext = readFiles(job.workspaceDir, depFiles);
+      const builder = dual && owners
+        ? (isRoutingLlm(llm) ? llm.operatorAt(owners.get(f.id) ?? 0) : llm)
+        : llm;
 
-      emit('build-feature', { featureId: f.id, name: f.name });
-      let files = await llm.generateImplementation(spec, f, frozenTest, depContext);
+      emit('build-feature', { featureId: f.id, name: f.name, operator: owners?.get(f.id) ?? 0 });
+      let files = await builder.generateImplementation(spec, f, frozenTest, depContext);
       let violations = boundaryViolations(files, f);
       if (violations.length) {
-        files = await llm.generateImplementation(spec, f, frozenTest, depContext);
+        files = await builder.generateImplementation(spec, f, frozenTest, depContext);
         violations = boundaryViolations(files, f);
         if (violations.length) {
           throw new Error(`build for ${f.id} violated the write boundary:\n- ${violations.join('\n- ')}`);
@@ -1184,6 +1712,16 @@ export async function runBuild(
 
     // real-time authentication against the frozen corpus
     const run = runVitest(job.workspaceDir, [f.testFile]);
+    const declared = (job.manifest?.cases ?? []).filter(c => c.featureId === f.id).length;
+    if (declared > 0 && run.passed + run.failed === 0) {
+      raiseSev1(
+        job,
+        'zero-executed',
+        `${f.testFile}: declares ${declared} cases but 0 executed (collection mismatch)`,
+        { featureId: f.id, testFile: f.testFile, declared, collected: run.collected },
+        emit,
+      );
+    }
     const result = toFeatureResult(f.id, run);
     job.buildResults.push(result);
     substrate.recordNode({

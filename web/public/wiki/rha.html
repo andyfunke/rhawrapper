@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — RHA — the Recursive Healing Algorithm</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>RHA — the Recursive Healing Algorithm</h1>
+<p>RHA is the verification backend: failure-triggered, bounded, tree-recursive repair over the artifact, guided by a standing taxonomy of mechanical AI bug classes and the frozen test corpus.</p>
+<h2>One episode</h2>
+<p>Sweep the whole artifact — deterministic detectors (imports, symbols, types, wiring contracts, stubs, env) plus the entire frozen suite. Every finding binds to a feature node through the ownership index (<b>localization</b>); same-class findings elsewhere in the tree ride into the repair context (<b>generalization</b>). Pick the <em>upstream-most failing node</em> — the smallest meaningful target, since healing it may clear everything downstream — and apply a bounded repair: the model may only return files that node owns, enforced deterministically, not by prompt discipline. Re-run the node's own check, then its dependents' checks, read from the forward dependency pointers. A failure surfacing at a dependent becomes its own error node and its own bounded repair: the recursion is bidirectional and moves through the software like a diagnostic tree.</p>
+<h2>When repair stalls</h2>
+<p>Identical finding signatures, or a best-count that stops improving, mean the tries are correlated. Per the <a href="/wiki/doctrine.html">invocation doctrine</a>, RHA then takes an <b>entropy reset</b>: fresh draws from the frozen contract alone — no broken code in context — across a temperature ladder, keeping whichever the verifier scores best. Still stuck, the node escalates: to the <a href="/wiki/supervisor.html">Supervisor</a> if one is configured, then to the human, recorded in the ledger. Escalation never falls back to whole-artifact regeneration; no code path exists that can write outside one node's ownership boundary.</p>
+<p>Budgets: <a href="/wiki/max-passes.html">max passes</a> bound depth per node, <a href="/wiki/max-episodes.html">max episodes</a> bound sweeps across the tree; both are backstops — the stall detectors are the real control.</p>
+</body></html>

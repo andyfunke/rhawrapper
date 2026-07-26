@@ -27,6 +27,7 @@ import {
   ENCODE_SYSTEM,
   FEATURE_ENUM_SYSTEM,
   FEATURE_PROBE_SYSTEM,
+  FEATURE_REPAIR_SYSTEM,
   IR_CASE_FIX_SYSTEM,
   IR_SYSTEM,
   RHA_SYSTEM,
@@ -37,48 +38,117 @@ import {
   featureProbeUser,
   irCaseFixUser,
   irUser,
+  repairFeaturesUser,
   rhaUser,
   stubFixUser,
 } from './prompts';
+import { STUB_WIRE_SCHEMA, assembleSpecStubs } from './stubScaffold';
+import type { WireFeature } from './stubScaffold';
 import { assembleTestFile } from './irScaffold';
 import type { IRCaseGen, IRImport, IRParts } from './irScaffold';
+import { probeHostStatus, resolveActiveModel } from './lmsModels';
+import type { HostStatus } from './lmsModels';
+import {
+  connectionLostMessage,
+  createDegradationState,
+  createTokenCeilingState,
+  formatElapsedShort,
+  observeThroughput,
+  observeTokenSpend,
+  quietProbeMessage,
+  recoveredAfterMessage,
+  tokensPerSec,
+  type ProviderEventSink,
+  type TokenCeilingState,
+} from './providerWatch';
 
-const BASE_URL = (process.env.LOCAL_LLM_URL || 'http://localhost:1234/v1').replace(/\/$/, '');
-// Commercial providers (OpenAI, Gemini's OpenAI endpoint, OpenRouter) are just
-// this same client + a bearer key + an explicit model. Local servers need
-// neither. One client, N providers — no per-provider code.
-const API_KEY = process.env.LLM_API_KEY || '';
-const MODEL_OVERRIDE = process.env.LOCAL_LLM_MODEL || '';
-const authHeaders = (): Record<string, string> => (API_KEY ? { Authorization: `Bearer ${API_KEY}` } : {});
-const REQUEST_TIMEOUT_MS = Number(process.env.LOCAL_LLM_TIMEOUT_MS || 240_000);
-const MAX_RETRIES = Math.max(1, Number(process.env.LOCAL_LLM_RETRIES || 4));
+// Module-level env reads must survive browser bundling (no `process` global
+// in the extension service worker) — a bare `process.env` here kills the
+// whole worker at import time.
+const MODULE_ENV: Record<string, string | undefined> =
+  typeof process !== 'undefined' ? process.env : {};
+const REQUEST_TIMEOUT_MS = Number(MODULE_ENV.LOCAL_LLM_TIMEOUT_MS || 240_000);
+const MAX_RETRIES = Math.max(1, Number(MODULE_ENV.LOCAL_LLM_RETRIES || 4));
+/** Quiet threshold before probing host status (matches offscreen heartbeat). */
+const QUIET_PROBE_MS = Number(MODULE_ENV.LOCAL_LLM_QUIET_MS || 90_000);
+const MAX_DESYNC_REISSUES = 2;
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+export interface LocalLlmOpts {
+  baseURL?: string;
+  apiKey?: string;
+  model?: string;
+  /** SET 22 — provider lifecycle events (desync / retry / degraded / pause). */
+  onProviderEvent?: ProviderEventSink;
+  /** Cooperative cancel — never triggered by watchdog. */
+  isCancelled?: () => boolean;
+  /** SET 22d — token-ceiling pause gate (host sets true; Resume clears). */
+  isPaused?: () => boolean;
+  /** Called when the client pauses issuance (runaway token burn). */
+  onPause?: () => void;
+  /** Wait until resume or cancel while paused. */
+  awaitResume?: () => Promise<void>;
+  /** Override host probe (tests). */
+  probeHost?: () => Promise<HostStatus>;
+  /** Token ceiling multiplier (default 3× high-water estimate). */
+  tokenCeilingMultiplier?: number;
+  /** Explicit high-water token estimate (tests / config). */
+  tokenHighWaterEstimate?: number;
+  /** Quiet probe interval ms (default 90s). */
+  quietProbeMs?: number;
+}
+
+type FetchResult = { res: Response; retries: number };
 
 /**
  * Resilient fetch: a local model server under load drops sockets, reloads
  * models, or hangs — one bare `fetch failed` must not nuke a 20-minute run.
  * Retries transient transport errors and 502/503/504 with exponential backoff,
  * and bounds each attempt with a timeout so a hung server can't stall forever.
+ * SET 22b — every retry emits a visible provider event.
  */
-async function resilientFetch(url: string, init: RequestInit): Promise<Response> {
+async function resilientFetch(
+  url: string,
+  init: RequestInit,
+  onEvent?: ProviderEventSink,
+  externalSignal?: AbortSignal,
+): Promise<FetchResult> {
   let lastErr = '';
+  let retries = 0;
+  let lostAt: number | null = null;
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    if (externalSignal?.aborted) {
+      throw new Error('local LLM call aborted (desync reissue)');
+    }
     const ctrl = new AbortController();
+    const onAbort = () => ctrl.abort();
+    externalSignal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
     try {
       const res = await fetch(url, { ...init, signal: ctrl.signal });
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onAbort);
       if (res.status >= 502 && res.status <= 504 && attempt < MAX_RETRIES) {
         lastErr = `HTTP ${res.status}`;
       } else {
-        return res;
+        if (lostAt != null) {
+          onEvent?.(recoveredAfterMessage(Date.now() - lostAt));
+        }
+        return { res, retries };
       }
     } catch (e) {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onAbort);
+      if (externalSignal?.aborted) {
+        throw new Error('local LLM call aborted (desync reissue)');
+      }
       lastErr = e instanceof Error ? (e.name === 'AbortError' ? `timeout after ${REQUEST_TIMEOUT_MS}ms` : e.message) : String(e);
       if (attempt >= MAX_RETRIES) break;
     }
+    retries += 1;
+    if (lostAt == null) lostAt = Date.now();
+    onEvent?.(connectionLostMessage(attempt, MAX_RETRIES));
     const wait = Math.min(8000, 500 * 2 ** attempt);
     console.warn(`[localLlm] ${url} attempt ${attempt}/${MAX_RETRIES} failed (${lastErr}); retrying in ${wait}ms`);
     await sleep(wait);
@@ -86,20 +156,153 @@ async function resilientFetch(url: string, init: RequestInit): Promise<Response>
   throw new Error(`local LLM unreachable after ${MAX_RETRIES} attempts: ${lastErr}`);
 }
 
-async function resolveModel(): Promise<string> {
-  if (MODEL_OVERRIDE) return MODEL_OVERRIDE; // commercial providers: name the model explicitly
-  const res = await resilientFetch(`${BASE_URL}/models`, { headers: authHeaders() });
-  if (!res.ok) throw new Error(`Local LLM /models ${res.status}`);
-  const json = await res.json() as { data: { id: string }[] };
-  const first = json.data?.[0]?.id;
-  if (!first) throw new Error('No model loaded in local LLM server');
-  return first;
-}
-
 export class LocalLlmClient implements LlmClient {
-  private modelPromise: Promise<string> = resolveModel();
+  private baseURL: string;
+  private apiKey: string;
+  private modelOverride: string;
+  private modelPromise: Promise<string>;
+  private onProviderEvent?: ProviderEventSink;
+  private isCancelled?: () => boolean;
+  private isPaused?: () => boolean;
+  private onPause?: () => void;
+  private awaitResume?: () => Promise<void>;
+  private probeHost: () => Promise<HostStatus>;
+  private quietProbeMs: number;
+  private degradation = createDegradationState();
+  private ceiling: TokenCeilingState;
+  /** Problems surfaced by provider watch (warn-severity). */
+  readonly providerProblems: string[] = [];
 
-  constructor(private onUsage?: UsageSink, private onDebug?: DebugSink) {}
+  constructor(
+    private onUsage?: UsageSink,
+    private onDebug?: DebugSink,
+    opts?: LocalLlmOpts,
+  ) {
+    // Commercial providers (OpenAI, Gemini OpenAI-compat, OpenRouter) are this
+    // same client + bearer key + explicit model. Local servers need neither.
+    // env is absent in the browser (Tier 1 extension bundle).
+    const env: Record<string, string | undefined> =
+      typeof process !== 'undefined' ? process.env : {};
+    this.baseURL = (opts?.baseURL || env.LOCAL_LLM_URL || 'http://localhost:1234/v1').replace(/\/$/, '');
+    this.apiKey = opts?.apiKey ?? env.LLM_API_KEY ?? '';
+    this.modelOverride = opts?.model ?? env.LOCAL_LLM_MODEL ?? '';
+    this.modelPromise = this.resolveModel();
+    this.onProviderEvent = opts?.onProviderEvent;
+    this.isCancelled = opts?.isCancelled;
+    this.isPaused = opts?.isPaused;
+    this.onPause = opts?.onPause;
+    this.awaitResume = opts?.awaitResume;
+    this.probeHost = opts?.probeHost
+      ?? (() => probeHostStatus(this.baseURL, this.apiKey || undefined));
+    this.quietProbeMs = opts?.quietProbeMs ?? QUIET_PROBE_MS;
+    this.ceiling = createTokenCeilingState({
+      multiplier: opts?.tokenCeilingMultiplier,
+      estimate: opts?.tokenHighWaterEstimate,
+    });
+  }
+
+  private authHeaders(): Record<string, string> {
+    return this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {};
+  }
+
+  private emit(msg: string) {
+    this.onProviderEvent?.(msg);
+  }
+
+  private async resolveModel(): Promise<string> {
+    // Explicit vault override = hard pin (user's deliberate choice).
+    if (this.modelOverride) return this.modelOverride;
+    // Otherwise FOLLOW THE LOADED MODEL — the user's load button in LM Studio
+    // is the control surface. Never list order (silent swaps), never a
+    // hardcoded id (control stolen). Resolved per job; recorded per call.
+    const active = await resolveActiveModel(this.baseURL, this.apiKey || undefined);
+    if (!active) {
+      throw new Error(
+        `no model loaded on ${this.baseURL} — load one in LM Studio (RHA follows the loaded model), or set an explicit model override in Provider Vault`,
+      );
+    }
+    return active.id;
+  }
+
+  /** SET 22d — wait while paused; Cancel is the only kill switch. */
+  private async waitIfPaused(): Promise<void> {
+    while (this.isPaused?.()) {
+      if (this.isCancelled?.()) throw new Error('cancelled by user');
+      if (this.awaitResume) await this.awaitResume();
+      else await sleep(500);
+    }
+  }
+
+  /**
+   * Single attempt of the HTTP call, with quiet-threshold host probe.
+   * On desync (host idle while we await), aborts and returns 'desync' so the
+   * caller can reissue. Never cancels the job.
+   */
+  private async attemptFetch(
+    body: unknown,
+    _reissue: number,
+  ): Promise<{ kind: 'ok'; res: Response; retries: number } | { kind: 'desync'; quietMs: number }> {
+    const ctrl = new AbortController();
+    const started = Date.now();
+    let lastQuietMsg = '';
+    let desyncTriggered = false;
+    const runProbe = () => {
+      void (async () => {
+        if (ctrl.signal.aborted) return;
+        const quietMs = Date.now() - started;
+        if (quietMs < this.quietProbeMs) return;
+        let status: HostStatus = 'unreachable';
+        try {
+          status = await this.probeHost();
+        } catch {
+          status = 'unreachable';
+        }
+        const msg = quietProbeMessage(status, quietMs);
+        if (msg !== lastQuietMsg) {
+          lastQuietMsg = msg;
+          this.emit(msg);
+        }
+        if (status === 'idle') {
+          desyncTriggered = true;
+          ctrl.abort();
+        }
+        // busy / unreachable: honest wait; never cancel.
+      })();
+    };
+    const firstProbe = setTimeout(runProbe, this.quietProbeMs);
+    const probeTimer = setInterval(
+      runProbe,
+      Math.min(30_000, Math.max(500, this.quietProbeMs)),
+    );
+    const clearProbes = () => {
+      clearTimeout(firstProbe);
+      clearInterval(probeTimer);
+    };
+
+    try {
+      const { res, retries } = await resilientFetch(
+        `${this.baseURL}/chat/completions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...this.authHeaders() },
+          body: JSON.stringify(body),
+        },
+        this.onProviderEvent,
+        ctrl.signal,
+      );
+      clearProbes();
+      return { kind: 'ok', res, retries };
+    } catch (e) {
+      clearProbes();
+      const quietMs = Date.now() - started;
+      if (desyncTriggered || (ctrl.signal.aborted && quietMs >= this.quietProbeMs)) {
+        return { kind: 'desync', quietMs };
+      }
+      throw e;
+    } finally {
+      clearProbes();
+    }
+  }
 
   private async call<T>(
     op: LlmCallRecord['op'],
@@ -109,6 +312,9 @@ export class LocalLlmClient implements LlmClient {
     schema: object,
     temperature?: number,
   ): Promise<T> {
+    await this.waitIfPaused();
+    if (this.isCancelled?.()) throw new Error('cancelled by user');
+
     const model = await this.modelPromise;
     const started = Date.now();
 
@@ -127,18 +333,35 @@ export class LocalLlmClient implements LlmClient {
       ...(temperature != null ? { temperature } : {}),
     };
 
-    const res = await resilientFetch(`${BASE_URL}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders() },
-      body: JSON.stringify(body),
-    });
+    let retries = 0;
+    let reissues = 0;
+    let res: Response | null = null;
 
-    if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      throw new Error(`Local LLM ${res.status}: ${txt.slice(0, 300)}`);
+    for (;;) {
+      await this.waitIfPaused();
+      if (this.isCancelled?.()) throw new Error('cancelled by user');
+      const attempt = await this.attemptFetch(body, reissues);
+      if (attempt.kind === 'ok') {
+        res = attempt.res;
+        retries += attempt.retries;
+        break;
+      }
+      // Desync: host idle with call in-flight — reissue identical call ≤2 times.
+      reissues += 1;
+      if (reissues > MAX_DESYNC_REISSUES) {
+        throw new Error(
+          `provider desync persisted after ${MAX_DESYNC_REISSUES} reissues (${formatElapsedShort(attempt.quietMs)})`,
+        );
+      }
+      // Message already emitted by probe; continue with identical body.
     }
 
-    const json = await res.json() as {
+    if (!res!.ok) {
+      const txt = await res!.text().catch(() => '');
+      throw new Error(`Local LLM ${res!.status}: ${txt.slice(0, 300)}`);
+    }
+
+    const json = await res!.json() as {
       model?: string;
       choices: Array<{ message: { content: string } }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -147,66 +370,114 @@ export class LocalLlmClient implements LlmClient {
     const content = json.choices?.[0]?.message?.content;
     if (!content) throw new Error('Local LLM returned empty content');
 
+    const ms = Date.now() - started;
+    const inputTokens = json.usage?.prompt_tokens ?? 0;
+    const outputTokens = json.usage?.completion_tokens ?? 0;
+    const tps = tokensPerSec(inputTokens, outputTokens, ms);
+
+    const deg = observeThroughput(this.degradation, tps);
+    if (deg) {
+      this.emit(deg);
+      if (deg.startsWith('provider degraded:')) {
+        this.providerProblems.push(deg);
+      }
+    }
+
+    const spend = observeTokenSpend(this.ceiling, inputTokens + outputTokens);
+    if (spend.message) this.emit(spend.message);
+    if (spend.pause) {
+      this.onPause?.();
+      // Do not throw — next call will waitIfPaused. State stays intact.
+    }
+
     this.onUsage?.({
       ts: new Date().toISOString(),
       op,
       featureId,
       model: json.model ?? model,
-      ms: Date.now() - started,
-      inputTokens: json.usage?.prompt_tokens ?? 0,
-      outputTokens: json.usage?.completion_tokens ?? 0,
+      ms,
+      inputTokens,
+      outputTokens,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+      tokensPerSec: Math.round(tps * 10) / 10,
+      retries,
+      reissues,
     });
     this.onDebug?.({
       ts: new Date().toISOString(), op, featureId, model: json.model ?? model,
-      temperature: temperature ?? null, ms: Date.now() - started,
-      inputTokens: json.usage?.prompt_tokens ?? 0, outputTokens: json.usage?.completion_tokens ?? 0,
+      temperature: temperature ?? null, ms,
+      inputTokens, outputTokens,
       system, user, schemaName: op, responseRaw: content,
     });
 
     return JSON.parse(content) as T;
   }
 
-  async enumerateFeatures(prompt: string): Promise<FeatureCandidate[]> {
+  async enumerateFeatures(prompt: string, opts?: DrawOpts): Promise<FeatureCandidate[]> {
     const out = await this.call<{ features: FeatureCandidate[] }>(
       'encode',
       null,
       FEATURE_ENUM_SYSTEM,
       featureEnumUser(prompt),
       FEATURE_ENUM_SCHEMA,
+      opts?.temperature,
     );
     return out.features;
   }
 
-  async probeFeature(candidate: FeatureCandidate): Promise<FeatureProbe> {
+  async probeFeature(candidate: FeatureCandidate, opts?: DrawOpts): Promise<FeatureProbe> {
     return this.call<FeatureProbe>(
       'encode',
       null,
       FEATURE_PROBE_SYSTEM,
       featureProbeUser(candidate.name, candidate.scope),
       FEATURE_PROBE_SCHEMA,
+      opts?.temperature,
     );
   }
 
-  async encodeFeatures(prompt: string, stubFeedback?: string): Promise<FeatureSpec> {
-    const out = await this.call<{ title: string; features: FeatureNode[] }>(
+  async encodeFeatures(prompt: string, stubFeedback?: string, opts?: DrawOpts): Promise<FeatureSpec> {
+    const out = await this.call<{ title: string; features: WireFeature[] }>(
       'encode',
       null,
       ENCODE_SYSTEM,
       encodeUser(prompt, stubFeedback),
       FEATURE_SCHEMA,
+      opts?.temperature,
     );
-    return { title: out.title, prompt, features: out.features };
+    return { title: out.title, prompt, features: assembleSpecStubs(out.features) };
   }
 
-  async fixStub(path: string, content: string, diagnostics: string): Promise<string> {
+  async repairFeatures(
+    spec: FeatureSpec,
+    offendingIds: string[],
+    problems: string[],
+    opts?: DrawOpts,
+  ): Promise<FeatureNode[]> {
+    const out = await this.call<{ features: WireFeature[] }>(
+      'encode',
+      null,
+      FEATURE_REPAIR_SYSTEM,
+      repairFeaturesUser(spec, offendingIds, problems),
+      FEATURE_REPAIR_SCHEMA,
+      opts?.temperature,
+    );
+    return assembleSpecStubs(out.features ?? []);
+  }
+
+  async fixStub(
+    path: string,
+    ctx: { diagnostics: string; callingLines?: string; contractText?: string; checkedIdioms?: string },
+    opts?: DrawOpts,
+  ): Promise<string> {
     const out = await this.call<{ content: string }>(
       'fixStub',
       null,
       STUB_FIX_SYSTEM,
-      stubFixUser(path, content, diagnostics),
+      stubFixUser(path, ctx),
       STUB_CONTENT_SCHEMA,
+      opts?.temperature,
     );
     return out.content;
   }
@@ -227,16 +498,18 @@ export class LocalLlmClient implements LlmClient {
   async fixTestCases(
     spec: FeatureSpec,
     feature: FeatureNode,
-    brokenCases: { name: string; kind: IRCaseGen['kind']; body: string; errors: string[] }[],
+    brokenCases: { name: string; kind: IRCaseGen['kind']; errors: string[] }[],
     importErrors: string[],
     currentImports: IRImport[],
+    opts?: DrawOpts,
   ): Promise<{ imports?: IRImport[]; cases: IRCaseGen[] }> {
     const out = await this.call<{ imports?: IRImport[]; cases: IRCaseGen[] }>(
       'ir',
       feature.id,
       IR_CASE_FIX_SYSTEM,
-      irCaseFixUser(spec, feature, brokenCases, importErrors, currentImports),
+      irCaseFixUser(spec, feature, brokenCases, importErrors, currentImports, opts?.avoid),
       IR_PARTS_SCHEMA,
+      opts?.temperature,
     );
     return { imports: out.imports, cases: out.cases };
   }
@@ -259,15 +532,39 @@ export class LocalLlmClient implements LlmClient {
     return out.files;
   }
 
-  async repair(input: RepairInput): Promise<GeneratedFile[]> {
+  async repair(input: RepairInput, opts?: DrawOpts): Promise<GeneratedFile[]> {
     const out = await this.call<{ files: GeneratedFile[] }>(
       'repair',
       input.feature.id,
       RHA_SYSTEM,
       rhaUser(input),
       FILES_SCHEMA,
+      opts?.temperature,
     );
     return out.files;
+  }
+
+  /**
+   * SET 13 — single raw draw: implementation + the model's own tests.
+   * No harness contract is appended by the caller; op is bucketed as `vanilla`.
+   */
+  async vanillaDraw(prompt: string): Promise<{
+    title: string;
+    files: GeneratedFile[];
+    tests: GeneratedFile[];
+  }> {
+    const VANILLA_SYSTEM = [
+      'You are a coding assistant. Produce a complete TypeScript library from the user prompt.',
+      'Return JSON only. Include working implementation files AND your own vitest test files.',
+      'Do not omit tests. Prefer small, self-contained modules under src/ and tests/.',
+    ].join(' ');
+    return this.call(
+      'vanilla',
+      null,
+      VANILLA_SYSTEM,
+      prompt,
+      VANILLA_SCHEMA,
+    );
   }
 }
 
@@ -306,18 +603,20 @@ const FEATURE_SCHEMA = {
             },
           },
           envVars: { type: 'array', items: { type: 'string' } },
-          stubs: {
-            type: 'array',
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['path', 'content'],
-              properties: { path: { type: 'string' }, content: { type: 'string' } },
-            },
-          },
+          // Signatures, not content — harness-assembled (stubScaffold).
+          stubs: STUB_WIRE_SCHEMA,
         },
       },
     },
+  },
+};
+
+const FEATURE_REPAIR_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['features'],
+  properties: {
+    features: FEATURE_SCHEMA.properties.features,
   },
 };
 
@@ -403,5 +702,16 @@ const FILES_SCHEMA = {
         properties: { path: { type: 'string' }, content: { type: 'string' } },
       },
     },
+  },
+};
+
+const VANILLA_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['title', 'files', 'tests'],
+  properties: {
+    title: { type: 'string' },
+    files: FILES_SCHEMA.properties.files,
+    tests: FILES_SCHEMA.properties.files,
   },
 };

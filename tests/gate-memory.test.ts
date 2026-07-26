@@ -37,7 +37,8 @@ function baseClient(overrides: Partial<LlmClient> & Pick<LlmClient, 'enumerateFe
   const boom = async () => { throw new Error('unexpected LLM call'); };
   return {
     encodeFeatures: boom as LlmClient['encodeFeatures'],
-    fixStub: async (_p, c) => c,
+    repairFeatures: boom as LlmClient['repairFeatures'],
+    fixStub: async () => 'export {}\n',
     generateTests: boom as LlmClient['generateTests'],
     fixTestCases: boom as LlmClient['fixTestCases'],
     generateImplementation: boom as LlmClient['generateImplementation'],

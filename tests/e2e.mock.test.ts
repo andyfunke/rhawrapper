@@ -127,12 +127,13 @@ describe('full pipeline (mock llm)', () => {
     // a healed run escalates nothing, and every LLM call was metered. The
     // input gate is bounded: 1 enumerate + 3 per-feature probes (mock clears
     // each on the first draw) + 1 encodeFeatures = 5 encode-metered calls,
-    // then 4 ir + 4 build + 3 repair.
+    // then 4 ir + 4 initial build + 3 fresh-from-contract heal builds (no
+    // anchored repair() — doctrine: broken impl never in the prompt).
     expect(report.escalations).toEqual([]);
     expect(usage.map(u => u.op).sort()).toEqual(
-      ['build', 'build', 'build', 'build',
+      ['build', 'build', 'build', 'build', 'build', 'build', 'build',
        'encode', 'encode', 'encode', 'encode', 'encode',
-       'ir', 'ir', 'ir', 'ir', 'repair', 'repair', 'repair'],
+       'ir', 'ir', 'ir', 'ir'],
     );
   }, 240_000);
 });

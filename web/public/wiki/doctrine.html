@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — The invocation doctrine</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>The invocation doctrine</h1>
+<p>Every LLM call in RHA Wrapper is a <b>stateless fresh instance</b> — invoke, read the result, stop. There is no agent that iterates on its own work. What looks like a loop is a <em>series of independent invocations</em>, and the thing that persists between them is never the model's context window: it is the <a href="/wiki/substrate.html">supergit substrate</a>.</p>
+<p>Each invocation's context is <em>compiled</em> from the substrate: the frozen contract for the unit being worked, compiler diagnostics, calling-line evidence from the files that consume the unit, and documented prior resolutions (lessons). What is <b>never</b> included: the unit's own broken content, or any previous failed attempt. Feeding a model its failure re-samples the failed distribution — temperature notwithstanding, you are exploring the neighborhood of the mistake. This is why anchored retry plateaus while fresh draws converge.</p>
+<h2>Why this works</h2>
+<p>With per-try success probability <code>p</code>, independent tries approach certainty: at p=0.5, five tries reach ~97%. But the tries must actually be independent — decorrelated by fresh context and a <a href="/wiki/swarm-temp.html">temperature ladder</a>. A model shown its own broken output produces correlated tries, which is why naive retry loops grind (170→170→169) instead of converging. The system's stall detectors exist to catch exactly that correlation; the entropy reset restores independence.</p>
+<p>One bug at a time, fully resolved, documented as a lesson, generalized mechanically to every same-shape instance — that is the loop. Batching twenty shallow repairs per pass is the anti-pattern this doctrine replaces.</p>
+</body></html>

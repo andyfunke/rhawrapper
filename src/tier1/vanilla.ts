@@ -1,0 +1,254 @@
+/**
+ * SET 13 — Vanilla run mode: one raw model draw, no harness contract, no repair.
+ * Substrate counterfactual is dry-run only (zero extra LLM calls).
+ */
+import type { FeatureSpec, GeneratedFile, LlmClient } from '../core/types';
+import { applyTemplates } from './testgen';
+import { planSuite } from './planSuite';
+import { classifyFailure, mechanicalFix, scanCapabilities } from './substrate';
+import type { CapabilityHit } from './substrate';
+import type { SuiteRunner } from './testExec';
+import type { Tier1Event, Tier1Metrics, Tier1Result } from './runner';
+
+export type RunMode = 'vanilla' | 'rha' | 'referee';
+
+export interface VanillaArtifact {
+  title: string;
+  files: GeneratedFile[];
+  tests: GeneratedFile[];
+}
+
+export interface CounterfactualReport {
+  failuresTotal: number;
+  classified: number;
+  mechanicalWouldFix: number;
+  templatePrevented: number;
+  summary: string;
+}
+
+export interface VanillaResult extends Tier1Result {
+  mode: 'vanilla';
+  counterfactual: CounterfactualReport;
+  /** Referee cost bucket reserved for optional dual-grade mode (SET 13). */
+  refereeCostUsd?: number | null;
+}
+
+/**
+ * Clients that support a single structured vanilla draw implement this.
+ * LocalLlmClient does; MockLlm does for tests.
+ */
+export interface VanillaCapable {
+  vanillaDraw(prompt: string): Promise<VanillaArtifact>;
+}
+
+function isVanillaCapable(llm: LlmClient): llm is LlmClient & VanillaCapable {
+  return typeof (llm as LlmClient & VanillaCapable).vanillaDraw === 'function';
+}
+
+function emptyMetrics(partial?: Partial<Tier1Metrics>): Tier1Metrics {
+  return {
+    elapsedMs: 0,
+    passesTotal: 0,
+    passesPerFeature: {},
+    repairDraws: 0,
+    freshDraws: 0,
+    irSurgeries: 0,
+    irGenAttempts: 0,
+    mechanicalFixes: 0,
+    substrateAttempts: 0,
+    substrateFixes: 0,
+    substrateRefusals: 0,
+    substrateNoHandler: 0,
+    templatedCases: 0,
+    permutationDraws: 0,
+    permutationWins: 0,
+    permBatches: 0,
+    permCandidates: 0,
+    permImproved: 0,
+    superbufferDraws: 0,
+    superbufferWins: 0,
+    bugsObserved: 0,
+    bugsPatched: 0,
+    bugsRemaining: 0,
+    ...partial,
+  };
+}
+
+/** Build a minimal FeatureSpec so exportRepo / planSuite can inspect the artifact. */
+export function specFromVanilla(prompt: string, art: VanillaArtifact): FeatureSpec {
+  const impl = art.files.filter(f => !/\.test\.(ts|js)$/.test(f.path) && !f.path.startsWith('tests/'));
+  const tests = art.tests.length
+    ? art.tests
+    : art.files.filter(f => /\.test\.(ts|js)$/.test(f.path) || f.path.startsWith('tests/'));
+  const files = impl.length ? impl.map(f => f.path) : ['src/index.ts'];
+  const testFile = tests[0]?.path || 'tests/vanilla.test.ts';
+  return {
+    title: art.title || 'Vanilla artifact',
+    prompt,
+    features: [{
+      id: 'V1',
+      name: 'vanilla',
+      description: prompt.slice(0, 240) || 'vanilla single-draw implementation',
+      parentId: null,
+      deps: [],
+      files,
+      testFile,
+      edgeCases: [],
+      envVars: [],
+      exports: [],
+      stubs: files.map(path => ({
+        path,
+        content: impl.find(f => f.path === path)?.content ?? 'export {};\n',
+      })),
+    }],
+  };
+}
+
+/**
+ * Dry-run substrate over vanilla failures — classify + mechanical candidates
+ * + template/plan analysis WITHOUT mutating the artifact. Zero LLM calls.
+ */
+export function counterfactualSubstrate(opts: {
+  prompt: string;
+  spec: FeatureSpec;
+  files: GeneratedFile[];
+  tests: GeneratedFile[];
+  failures: { name: string; message: string }[];
+}): CounterfactualReport {
+  const { prompt, spec, files, tests, failures } = opts;
+  let classified = 0;
+  let mechanicalWouldFix = 0;
+  for (const f of failures) {
+    const c = classifyFailure(f.name, f.message);
+    classified++;
+    for (const suite of tests) {
+      if (mechanicalFix(c, files, suite, spec)) {
+        mechanicalWouldFix++;
+        break;
+      }
+    }
+  }
+  let templatePrevented = 0;
+  for (const feature of spec.features) {
+    try {
+      const plan = planSuite(spec, feature);
+      const edges = feature.edgeCases?.length
+        ? feature.edgeCases
+        : prompt.split(/\n/).map(l => l.trim()).filter(Boolean).slice(0, 8);
+      templatePrevented += applyTemplates(plan, edges).templated;
+    } catch {
+      /* sparse vanilla specs may not plan */
+    }
+  }
+  const summary =
+    `substrate would have: classified ${classified}/${failures.length}, ` +
+    `mechanically fixed ${mechanicalWouldFix}, template-prevented ${templatePrevented}`;
+  return {
+    failuresTotal: failures.length,
+    classified,
+    mechanicalWouldFix,
+    templatePrevented,
+    summary,
+  };
+}
+
+export async function runVanillaJob(opts: {
+  prompt: string;
+  llm: LlmClient;
+  runSuite?: SuiteRunner;
+  onEvent?: (e: Tier1Event) => void;
+  onMetrics?: (m: Tier1Metrics) => void;
+  isCancelled?: () => boolean;
+}): Promise<VanillaResult> {
+  const started = Date.now();
+  const log: Tier1Event[] = [];
+  const emit = (phase: Tier1Event['phase'], featureId: string | null, message: string) => {
+    const e: Tier1Event = { ts: new Date().toISOString(), phase, featureId, message };
+    log.push(e);
+    opts.onEvent?.(e);
+  };
+
+  if (!isVanillaCapable(opts.llm)) {
+    throw new Error('LLM client does not support vanillaDraw');
+  }
+
+  emit('build', null, 'vanilla: single draw (no scaffolding, no harness contract, no repair)');
+  if (opts.isCancelled?.()) throw new Error('cancelled by user');
+
+  const art = await opts.llm.vanillaDraw(opts.prompt);
+  emit('build', null, `vanilla draw complete — ${art.files.length} impl file(s), ${art.tests.length} test file(s)`);
+
+  const files = art.files.filter(f => !f.path.startsWith('tests/') && !/\.test\.(ts|js)$/.test(f.path));
+  const tests = art.tests.length
+    ? art.tests
+    : art.files.filter(f => f.path.startsWith('tests/') || /\.test\.(ts|js)$/.test(f.path));
+  const implFiles = files.length ? files : art.files.filter(f => !tests.includes(f));
+  const testFiles = tests.length ? tests : [];
+
+  const spec = specFromVanilla(opts.prompt, {
+    title: art.title,
+    files: implFiles,
+    tests: testFiles,
+  });
+  const deferred: CapabilityHit[] = scanCapabilities(opts.prompt);
+
+  const problems: string[] = [];
+  const allFailures: { name: string; message: string }[] = [];
+  let bugsObserved = 0;
+
+  if (!testFiles.length) {
+    problems.push('vanilla: model returned no tests');
+    emit('auth', null, 'vanilla: no tests to execute');
+  } else if (!opts.runSuite) {
+    problems.push('vanilla: no suite runner — tests not executed');
+  } else {
+    emit('auth', null, 'vanilla: executing model\'s own tests');
+    for (const suite of testFiles) {
+      if (opts.isCancelled?.()) throw new Error('cancelled by user');
+      const result = await opts.runSuite(implFiles, suite);
+      if (result.crashed) {
+        allFailures.push({ name: '__suite__', message: result.crashed });
+        problems.push(`vanilla suite crashed (${suite.path}): ${result.crashed}`);
+        bugsObserved++;
+      }
+      for (const f of result.failures ?? []) {
+        allFailures.push({ name: f.name, message: f.message });
+        problems.push(`${suite.path}: ${f.name}: ${f.message}`);
+        bugsObserved++;
+      }
+      emit('auth', 'V1', `${suite.path}: ${result.total - (result.failures?.length ?? 0)}/${result.total} passing`);
+    }
+  }
+
+  const counterfactual = counterfactualSubstrate({
+    prompt: opts.prompt,
+    spec,
+    files: implFiles,
+    tests: testFiles,
+    failures: allFailures,
+  });
+  emit('done', null, counterfactual.summary);
+
+  const metrics = emptyMetrics({
+    elapsedMs: Date.now() - started,
+    bugsObserved,
+    bugsPatched: 0,
+    bugsRemaining: bugsObserved,
+    freshDraws: 1,
+  });
+  opts.onMetrics?.(metrics);
+
+  return {
+    mode: 'vanilla',
+    spec,
+    files: implFiles,
+    frozenTests: testFiles,
+    problems,
+    metrics,
+    log,
+    provenance: [],
+    deferred,
+    counterfactual,
+    refereeCostUsd: null,
+  };
+}

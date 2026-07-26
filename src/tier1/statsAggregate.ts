@@ -1,0 +1,731 @@
+/**
+ * SET 19 — pure install-stats aggregation + 2D metrics grid + export serializers.
+ * Consumed by tests and the web Admin view; background.js mirrors the totals shape.
+ */
+
+import { formatHms } from './metricsHelpers';
+
+export type RunOutcome = 'successful' | 'partial' | 'failed' | 'cancelled';
+
+export interface RunRecordLike {
+  id?: string;
+  ts?: string;
+  mode?: string;
+  error?: string | null;
+  problems?: number | null;
+  result?: unknown;
+  metrics?: Record<string, unknown> | null;
+  cost?: { usdTotal?: number | null } | null;
+}
+
+export interface StatsTotals {
+  runs: { total: number; successful: number; partial: number; failed: number; cancelled: number };
+  byMode: Record<string, number>;
+  tokens: {
+    inSum: number; outSum: number; totalSum: number;
+    inMax: number; outMax: number; totalMax: number;
+    inMin: number | null; outMin: number | null; totalMin: number | null;
+    runsWithTokens: number;
+  };
+  perCall: {
+    avgInSum: number; avgOutSum: number;
+    maxInMax: number; maxOutMax: number;
+    maxInMin: number | null; maxOutMin: number | null;
+    avgInMin: number | null; avgOutMin: number | null;
+    avgInMax: number; avgOutMax: number;
+    runsWith: number;
+  };
+  cycles: { sum: number; max: number; min: number | null; runsWith: number };
+  irGen: { sum: number; max: number; min: number | null; runsWith: number };
+  substrate: {
+    fixes: number; attempts: number; refusals: number; noHandler: number;
+    mechanical: number; model: number; templated: number;
+    sbDraws: number; sbWins: number;
+  };
+  perm: { batches: number; candidates: number; improved: number };
+  surgeries: { irCase: number; crash: number };
+  duration: { sumMs: number; maxMs: number; minMs: number | null; runsWith: number };
+  cost: { sum: number; count: number; max: number; min: number | null };
+}
+
+export interface FacetCell {
+  latest: number | null;
+  avg: number | null;
+  min: number | null;
+  max: number | null;
+  lifetime: number | null;
+}
+
+export type GridTone = 'ok' | 'warn' | 'bad' | null;
+export type CellFormat = 'int' | 'float1' | 'usd' | 'hms' | 'ratio' | 'pct' | 'raw';
+
+export type MetricsGridRow =
+  | { kind: 'header'; category: string }
+  | {
+      kind: 'row';
+      category: string;
+      key: string;
+      label: string;
+      cells: FacetCell;
+      format: CellFormat;
+      tone?: GridTone;
+    };
+
+export interface InstallStatsSummary {
+  runs: StatsTotals['runs'];
+  byMode: Record<string, number>;
+  /** Facet map used by the 2D grid. */
+  facets: Record<string, FacetCell>;
+  /** Latest run vs priced average (±%). Null when either side missing. */
+  latestVsAvgPct: number | null;
+  /** Lifetime token totals for comparative pricing (Admin). */
+  lifetimeTokens: { in: number; out: number; total: number };
+  pricingAvailable: boolean;
+  latestTs: string | null;
+  latestId: string | null;
+  ringSize: number;
+  totalsRuns: number;
+}
+
+function num(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function numOrNull(v: unknown): number | null {
+  if (v == null) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function emptyStatsTotals(): StatsTotals {
+  return {
+    runs: { total: 0, successful: 0, partial: 0, failed: 0, cancelled: 0 },
+    byMode: { rha: 0, vanilla: 0, referee: 0 },
+    tokens: {
+      inSum: 0, outSum: 0, totalSum: 0,
+      inMax: 0, outMax: 0, totalMax: 0,
+      inMin: null, outMin: null, totalMin: null,
+      runsWithTokens: 0,
+    },
+    perCall: {
+      avgInSum: 0, avgOutSum: 0,
+      maxInMax: 0, maxOutMax: 0,
+      maxInMin: null, maxOutMin: null,
+      avgInMin: null, avgOutMin: null,
+      avgInMax: 0, avgOutMax: 0,
+      runsWith: 0,
+    },
+    cycles: { sum: 0, max: 0, min: null, runsWith: 0 },
+    irGen: { sum: 0, max: 0, min: null, runsWith: 0 },
+    substrate: {
+      fixes: 0, attempts: 0, refusals: 0, noHandler: 0,
+      mechanical: 0, model: 0, templated: 0,
+      sbDraws: 0, sbWins: 0,
+    },
+    perm: { batches: 0, candidates: 0, improved: 0 },
+    surgeries: { irCase: 0, crash: 0 },
+    duration: { sumMs: 0, maxMs: 0, minMs: null, runsWith: 0 },
+    cost: { sum: 0, count: 0, max: 0, min: null },
+  };
+}
+
+export function classifyRunOutcome(rec: RunRecordLike): RunOutcome {
+  const err = String(rec.error || '').toLowerCase();
+  if (err.includes('cancelled')) return 'cancelled';
+  if (rec.error) return 'failed';
+  const n = rec.problems;
+  if (n == null) return rec.result ? 'successful' : 'failed';
+  if (n === 0) return 'successful';
+  return 'partial';
+}
+
+function bumpMin(cur: number | null, v: number): number {
+  return cur == null ? v : Math.min(cur, v);
+}
+
+function cyclesFromMetrics(m: Record<string, unknown>): number {
+  const ppf = m.passesPerFeature;
+  if (ppf && typeof ppf === 'object' && Object.keys(ppf as object).length > 0) {
+    let sum = 0;
+    for (const n of Object.values(ppf as Record<string, unknown>)) sum += num(n);
+    return sum;
+  }
+  return num(m.passesTotal);
+}
+
+/** Extract a flat numeric snapshot of one run for Latest / ring stats. */
+export function runSnapshot(rec: RunRecordLike): Record<string, number | null> {
+  const m = (rec.metrics || {}) as Record<string, unknown>;
+  const tin = num(m.tokensIn);
+  const tout = num(m.tokensOut);
+  const outcome = classifyRunOutcome(rec);
+  const mode = rec.mode || 'rha';
+  const cost = typeof rec.cost?.usdTotal === 'number' && Number.isFinite(rec.cost.usdTotal)
+    ? rec.cost.usdTotal
+    : null;
+  const mech = num(m.mechanicalFixes);
+  const model = num(m.repairDraws);
+  const fixes = num(m.substrateFixes) || mech;
+  return {
+    runsTotal: 1,
+    runsClean: outcome === 'successful' ? 1 : 0,
+    runsPartial: outcome === 'partial' ? 1 : 0,
+    runsFailed: outcome === 'failed' ? 1 : 0,
+    runsCancelled: outcome === 'cancelled' ? 1 : 0,
+    modeRha: mode === 'rha' ? 1 : 0,
+    modeVanilla: mode === 'vanilla' ? 1 : 0,
+    modeReferee: mode === 'referee' ? 1 : 0,
+    tokensIn: tin,
+    tokensOut: tout,
+    tokensTotal: tin + tout,
+    perCallAvgIn: numOrNull(m.avgIn),
+    perCallMaxIn: numOrNull(m.maxIn),
+    perCallAvgOut: numOrNull(m.avgOut),
+    perCallMaxOut: numOrNull(m.maxOut),
+    cycles: cyclesFromMetrics(m),
+    irGenAttempts: num(m.irGenAttempts),
+    substrateFixes: fixes,
+    substrateAttempts: num(m.substrateAttempts),
+    substrateRefusals: num(m.substrateRefusals),
+    substrateNoHandler: num(m.substrateNoHandler),
+    mechModelRatio: model > 0 ? mech / model : (mech > 0 ? Infinity : null),
+    templatedCases: num(m.templatedCases),
+    superbufferDraws: num(m.superbufferDraws),
+    superbufferWins: num(m.superbufferWins),
+    permBatches: num(m.permBatches ?? m.permutationDraws),
+    permCandidates: num(m.permCandidates),
+    permImproved: num(m.permImproved ?? m.permutationWins),
+    surgeryIrCase: num(m.irSurgeries),
+    surgeryCrash: numOrNull(m.crashSurgeries) ?? null,
+    durationMs: numOrNull(m.elapsedMs),
+    costUsd: cost,
+  };
+}
+
+export function contributeRunToTotals(totals: StatsTotals, rec: RunRecordLike): StatsTotals {
+  const t = totals;
+  const outcome = classifyRunOutcome(rec);
+  t.runs.total += 1;
+  t.runs[outcome] = (t.runs[outcome] || 0) + 1;
+  const mode = rec.mode || 'rha';
+  t.byMode[mode] = (t.byMode[mode] || 0) + 1;
+
+  const m = (rec.metrics || {}) as Record<string, unknown>;
+  const tin = num(m.tokensIn);
+  const tout = num(m.tokensOut);
+  const ttot = tin + tout;
+  if (tin || tout || m.llmCalls) {
+    const tok = t.tokens;
+    tok.inSum += tin; tok.outSum += tout; tok.totalSum += ttot;
+    tok.inMax = Math.max(tok.inMax, tin);
+    tok.outMax = Math.max(tok.outMax, tout);
+    tok.totalMax = Math.max(tok.totalMax, ttot);
+    tok.inMin = bumpMin(tok.inMin, tin);
+    tok.outMin = bumpMin(tok.outMin, tout);
+    tok.totalMin = bumpMin(tok.totalMin, ttot);
+    tok.runsWithTokens += 1;
+  }
+
+  const avgIn = numOrNull(m.avgIn);
+  const avgOut = numOrNull(m.avgOut);
+  const maxIn = numOrNull(m.maxIn);
+  const maxOut = numOrNull(m.maxOut);
+  if (avgIn != null || avgOut != null || maxIn != null || maxOut != null) {
+    const pc = t.perCall;
+    if (avgIn != null) {
+      pc.avgInSum += avgIn;
+      pc.avgInMin = bumpMin(pc.avgInMin, avgIn);
+      pc.avgInMax = Math.max(pc.avgInMax, avgIn);
+    }
+    if (avgOut != null) {
+      pc.avgOutSum += avgOut;
+      pc.avgOutMin = bumpMin(pc.avgOutMin, avgOut);
+      pc.avgOutMax = Math.max(pc.avgOutMax, avgOut);
+    }
+    if (maxIn != null) {
+      pc.maxInMax = Math.max(pc.maxInMax, maxIn);
+      pc.maxInMin = bumpMin(pc.maxInMin, maxIn);
+    }
+    if (maxOut != null) {
+      pc.maxOutMax = Math.max(pc.maxOutMax, maxOut);
+      pc.maxOutMin = bumpMin(pc.maxOutMin, maxOut);
+    }
+    pc.runsWith += 1;
+  }
+
+  const cycles = cyclesFromMetrics(m);
+  if (cycles || m.elapsedMs != null) {
+    t.cycles.sum += cycles;
+    t.cycles.max = Math.max(t.cycles.max, cycles);
+    t.cycles.min = bumpMin(t.cycles.min, cycles);
+    t.cycles.runsWith += 1;
+  }
+
+  const irGen = num(m.irGenAttempts);
+  if (irGen || m.irGenAttempts != null) {
+    t.irGen.sum += irGen;
+    t.irGen.max = Math.max(t.irGen.max, irGen);
+    t.irGen.min = bumpMin(t.irGen.min, irGen);
+    t.irGen.runsWith += 1;
+  }
+
+  const mech = num(m.mechanicalFixes);
+  t.substrate.mechanical += mech;
+  t.substrate.model += num(m.repairDraws);
+  t.substrate.fixes += num(m.substrateFixes) || mech;
+  t.substrate.attempts += num(m.substrateAttempts);
+  t.substrate.refusals += num(m.substrateRefusals);
+  t.substrate.noHandler += num(m.substrateNoHandler);
+  t.substrate.templated += num(m.templatedCases);
+  t.substrate.sbDraws += num(m.superbufferDraws);
+  t.substrate.sbWins += num(m.superbufferWins);
+
+  t.perm.batches += num(m.permBatches ?? m.permutationDraws);
+  t.perm.candidates += num(m.permCandidates);
+  t.perm.improved += num(m.permImproved ?? m.permutationWins);
+
+  t.surgeries.irCase += num(m.irSurgeries);
+  t.surgeries.crash += num(m.crashSurgeries);
+
+  const elapsed = numOrNull(m.elapsedMs);
+  if (elapsed != null) {
+    t.duration.sumMs += elapsed;
+    t.duration.maxMs = Math.max(t.duration.maxMs, elapsed);
+    t.duration.minMs = bumpMin(t.duration.minMs, elapsed);
+    t.duration.runsWith += 1;
+  }
+
+  const cost = rec.cost?.usdTotal;
+  if (typeof cost === 'number' && Number.isFinite(cost)) {
+    t.cost.sum += cost;
+    t.cost.count += 1;
+    t.cost.max = Math.max(t.cost.max, cost);
+    t.cost.min = bumpMin(t.cost.min, cost);
+  }
+  return t;
+}
+
+function avg(sum: number, n: number): number | null {
+  return n > 0 ? sum / n : null;
+}
+
+function cell(
+  latest: number | null,
+  avgV: number | null,
+  minV: number | null,
+  maxV: number | null,
+  lifetime: number | null,
+): FacetCell {
+  return { latest, avg: avgV, min: minV, max: maxV, lifetime };
+}
+
+function pickLatest(records: RunRecordLike[]): RunRecordLike | null {
+  let best: RunRecordLike | null = null;
+  let bestTs = -Infinity;
+  for (const r of records) {
+    const t = r.ts ? Date.parse(r.ts) : NaN;
+    const n = Number.isFinite(t) ? t : -Infinity;
+    if (n >= bestTs) {
+      bestTs = n;
+      best = r;
+    }
+  }
+  return best;
+}
+
+/**
+ * Aggregate install stats from stored run records + optional lifetime totals
+ * (accumulator survives the 20-run ring eviction).
+ */
+export function aggregateInstallStats(
+  records: RunRecordLike[],
+  lifetimeTotals?: StatsTotals | null,
+  opts?: { pricingAvailable?: boolean },
+): InstallStatsSummary {
+  let fromRecords = emptyStatsTotals();
+  for (const rec of records) {
+    if (rec && typeof rec === 'object') fromRecords = contributeRunToTotals(fromRecords, rec);
+  }
+  const life = lifetimeTotals && (lifetimeTotals.runs?.total || 0) > (fromRecords.runs.total || 0)
+    ? lifetimeTotals
+    : fromRecords;
+
+  const latestRec = pickLatest(records);
+  const snap = latestRec ? runSnapshot(latestRec) : null;
+  const nTok = life.tokens.runsWithTokens || 0;
+  const nPc = life.perCall.runsWith || 0;
+  const nCyc = life.cycles.runsWith || 0;
+  const nIr = life.irGen.runsWith || 0;
+  const nDur = life.duration.runsWith || 0;
+  const nCost = life.cost.count || 0;
+  const mech = life.substrate.mechanical;
+  const model = life.substrate.model;
+  const ratioLife = model > 0 ? mech / model : (mech > 0 ? Infinity : null);
+
+  const facets: Record<string, FacetCell> = {
+    runsTotal: cell(snap?.runsTotal ?? null, null, null, null, life.runs.total),
+    runsClean: cell(snap?.runsClean ?? null, null, null, null, life.runs.successful),
+    runsPartial: cell(snap?.runsPartial ?? null, null, null, null, life.runs.partial),
+    runsFailed: cell(snap?.runsFailed ?? null, null, null, null, life.runs.failed),
+    runsCancelled: cell(snap?.runsCancelled ?? null, null, null, null, life.runs.cancelled),
+    modeRha: cell(snap?.modeRha ?? null, null, null, null, life.byMode.rha || 0),
+    modeVanilla: cell(snap?.modeVanilla ?? null, null, null, null, life.byMode.vanilla || 0),
+    modeReferee: cell(snap?.modeReferee ?? null, null, null, null, life.byMode.referee || 0),
+
+    tokensIn: cell(
+      snap?.tokensIn ?? null,
+      avg(life.tokens.inSum, nTok),
+      life.tokens.inMin,
+      life.tokens.inMax,
+      life.tokens.inSum,
+    ),
+    tokensOut: cell(
+      snap?.tokensOut ?? null,
+      avg(life.tokens.outSum, nTok),
+      life.tokens.outMin,
+      life.tokens.outMax,
+      life.tokens.outSum,
+    ),
+    tokensTotal: cell(
+      snap?.tokensTotal ?? null,
+      avg(life.tokens.totalSum, nTok),
+      life.tokens.totalMin,
+      life.tokens.totalMax,
+      life.tokens.totalSum,
+    ),
+
+    perCallAvgIn: cell(
+      snap?.perCallAvgIn ?? null,
+      avg(life.perCall.avgInSum, nPc),
+      life.perCall.avgInMin,
+      life.perCall.avgInMax || null,
+      null,
+    ),
+    perCallMaxIn: cell(
+      snap?.perCallMaxIn ?? null,
+      null,
+      life.perCall.maxInMin,
+      life.perCall.maxInMax || null,
+      null,
+    ),
+    perCallAvgOut: cell(
+      snap?.perCallAvgOut ?? null,
+      avg(life.perCall.avgOutSum, nPc),
+      life.perCall.avgOutMin,
+      life.perCall.avgOutMax || null,
+      null,
+    ),
+    perCallMaxOut: cell(
+      snap?.perCallMaxOut ?? null,
+      null,
+      life.perCall.maxOutMin,
+      life.perCall.maxOutMax || null,
+      null,
+    ),
+
+    cycles: cell(
+      snap?.cycles ?? null,
+      avg(life.cycles.sum, nCyc),
+      life.cycles.min,
+      life.cycles.max || null,
+      life.cycles.sum,
+    ),
+    irGenAttempts: cell(
+      snap?.irGenAttempts ?? null,
+      avg(life.irGen.sum, nIr),
+      life.irGen.min,
+      life.irGen.max || null,
+      life.irGen.sum,
+    ),
+
+    substrateFixes: cell(snap?.substrateFixes ?? null, null, null, null, life.substrate.fixes),
+    substrateAttempts: cell(snap?.substrateAttempts ?? null, null, null, null, life.substrate.attempts),
+    substrateRefusals: cell(snap?.substrateRefusals ?? null, null, null, null, life.substrate.refusals),
+    substrateNoHandler: cell(snap?.substrateNoHandler ?? null, null, null, null, life.substrate.noHandler),
+    mechModelRatio: cell(snap?.mechModelRatio ?? null, null, null, null, ratioLife),
+    templatedCases: cell(snap?.templatedCases ?? null, null, null, null, life.substrate.templated),
+    superbufferDraws: cell(snap?.superbufferDraws ?? null, null, null, null, life.substrate.sbDraws),
+    superbufferWins: cell(snap?.superbufferWins ?? null, null, null, null, life.substrate.sbWins),
+
+    permBatches: cell(snap?.permBatches ?? null, null, null, null, life.perm.batches),
+    permCandidates: cell(snap?.permCandidates ?? null, null, null, null, life.perm.candidates),
+    permImproved: cell(snap?.permImproved ?? null, null, null, null, life.perm.improved),
+
+    surgeryIrCase: cell(snap?.surgeryIrCase ?? null, null, null, null, life.surgeries.irCase),
+    surgeryCrash: cell(snap?.surgeryCrash ?? null, null, null, null, life.surgeries.crash || null),
+
+    durationMs: cell(
+      snap?.durationMs ?? null,
+      avg(life.duration.sumMs, nDur),
+      life.duration.minMs,
+      life.duration.maxMs || null,
+      life.duration.sumMs,
+    ),
+
+    costUsd: cell(
+      snap?.costUsd ?? null,
+      avg(life.cost.sum, nCost),
+      life.cost.min,
+      life.cost.max || null,
+      life.cost.sum,
+    ),
+  };
+
+  const latestCost = snap?.costUsd ?? null;
+  const avgCost = avg(life.cost.sum, nCost);
+  let latestVsAvgPct: number | null = null;
+  if (latestCost != null && avgCost != null && avgCost > 0) {
+    latestVsAvgPct = ((latestCost - avgCost) / avgCost) * 100;
+  }
+  facets.latestVsAvgPct = cell(latestVsAvgPct, null, null, null, null);
+
+  return {
+    runs: { ...life.runs },
+    byMode: { ...life.byMode },
+    facets,
+    latestVsAvgPct,
+    lifetimeTokens: {
+      in: life.tokens.inSum,
+      out: life.tokens.outSum,
+      total: life.tokens.totalSum,
+    },
+    pricingAvailable: opts?.pricingAvailable !== false && nCost > 0,
+    latestTs: latestRec?.ts ?? null,
+    latestId: latestRec?.id ?? null,
+    ringSize: records.length,
+    totalsRuns: life.runs.total,
+  };
+}
+
+const GRID_SPEC: {
+  category: string;
+  rows: { key: string; label: string; format: CellFormat; tone?: GridTone }[];
+}[] = [
+  {
+    category: 'Runs',
+    rows: [
+      { key: 'runsTotal', label: 'Total', format: 'int', tone: 'ok' },
+      { key: 'runsClean', label: 'Clean', format: 'int', tone: 'ok' },
+      { key: 'runsPartial', label: 'Partial', format: 'int', tone: 'warn' },
+      { key: 'runsFailed', label: 'Failed', format: 'int', tone: 'bad' },
+      { key: 'runsCancelled', label: 'Cancelled', format: 'int', tone: 'warn' },
+      { key: 'modeRha', label: 'Mode · rha', format: 'int' },
+      { key: 'modeVanilla', label: 'Mode · vanilla', format: 'int' },
+      { key: 'modeReferee', label: 'Mode · referee', format: 'int' },
+    ],
+  },
+  {
+    category: 'Tokens',
+    rows: [
+      { key: 'tokensIn', label: 'IN', format: 'int' },
+      { key: 'tokensOut', label: 'OUT', format: 'int' },
+      { key: 'tokensTotal', label: 'TOTAL', format: 'int', tone: 'ok' },
+    ],
+  },
+  {
+    category: 'Per-call',
+    rows: [
+      { key: 'perCallAvgIn', label: 'Avg in', format: 'int' },
+      { key: 'perCallMaxIn', label: 'Max in', format: 'int' },
+      { key: 'perCallAvgOut', label: 'Avg out', format: 'int' },
+      { key: 'perCallMaxOut', label: 'Max out', format: 'int' },
+    ],
+  },
+  {
+    category: 'Cycles',
+    rows: [
+      { key: 'cycles', label: 'Cycles', format: 'float1', tone: 'ok' },
+      { key: 'irGenAttempts', label: 'IR gen attempts', format: 'float1' },
+    ],
+  },
+  {
+    category: 'Substrate',
+    rows: [
+      { key: 'substrateFixes', label: 'Fixes', format: 'int', tone: 'ok' },
+      { key: 'substrateAttempts', label: 'Attempts', format: 'int' },
+      { key: 'substrateRefusals', label: 'Refusals', format: 'int', tone: 'warn' },
+      { key: 'substrateNoHandler', label: 'No-handler', format: 'int', tone: 'warn' },
+      { key: 'mechModelRatio', label: 'Mech:model ratio', format: 'ratio', tone: 'ok' },
+      { key: 'templatedCases', label: 'Templated cases', format: 'int', tone: 'ok' },
+      { key: 'superbufferDraws', label: 'Superbuffer draws', format: 'int' },
+      { key: 'superbufferWins', label: 'Superbuffer wins', format: 'int', tone: 'ok' },
+    ],
+  },
+  {
+    category: 'Permutations',
+    rows: [
+      { key: 'permBatches', label: 'Batches', format: 'int' },
+      { key: 'permCandidates', label: 'Candidates', format: 'int' },
+      { key: 'permImproved', label: 'Improved', format: 'int', tone: 'ok' },
+    ],
+  },
+  {
+    category: 'Surgeries',
+    rows: [
+      { key: 'surgeryIrCase', label: 'IR-case', format: 'int' },
+      { key: 'surgeryCrash', label: 'Crash', format: 'int', tone: 'warn' },
+    ],
+  },
+  {
+    category: 'Duration',
+    rows: [
+      { key: 'durationMs', label: 'Compute time', format: 'hms' },
+    ],
+  },
+  {
+    category: 'Cost',
+    rows: [
+      { key: 'costUsd', label: 'Est. USD (priced runs)', format: 'usd' },
+      { key: 'latestVsAvgPct', label: 'Latest vs own avg', format: 'pct' },
+    ],
+  },
+];
+
+export function buildMetricsGrid(summary: InstallStatsSummary): MetricsGridRow[] {
+  const out: MetricsGridRow[] = [];
+  for (const cat of GRID_SPEC) {
+    out.push({ kind: 'header', category: cat.category });
+    for (const r of cat.rows) {
+      const cells = summary.facets[r.key] ?? cell(null, null, null, null, null);
+      out.push({
+        kind: 'row',
+        category: cat.category,
+        key: r.key,
+        label: r.label,
+        cells,
+        format: r.format,
+        tone: r.tone ?? null,
+      });
+    }
+  }
+  return out;
+}
+
+/** Token facets whose Avg/Max columns borrow the per-call sibling facets. */
+const RUN_GRID_PER_CALL: Record<string, { avgKey: string; maxKey: string }> = {
+  tokensIn: { avgKey: 'perCallAvgIn', maxKey: 'perCallMaxIn' },
+  tokensOut: { avgKey: 'perCallAvgOut', maxKey: 'perCallMaxOut' },
+};
+
+/**
+ * SET 24b — single-run metrics grid (This run / Avg / Max), reusing GRID_SPEC
+ * so the run view and Admin's lifetime grid share one facet catalogue. `snap`
+ * is the flat shape produced by `runSnapshot`. Only tokensIn/tokensOut carry
+ * Avg/Max (from their per-call sibling facets); every other row only
+ * populates `latest` (This run) — Min/Lifetime are always null here.
+ */
+export function buildRunMetricsGrid(snap: Record<string, number | null>): MetricsGridRow[] {
+  const out: MetricsGridRow[] = [];
+  for (const cat of GRID_SPEC) {
+    out.push({ kind: 'header', category: cat.category });
+    for (const r of cat.rows) {
+      const perCall = RUN_GRID_PER_CALL[r.key];
+      out.push({
+        kind: 'row',
+        category: cat.category,
+        key: r.key,
+        label: r.label,
+        cells: cell(
+          snap[r.key] ?? null,
+          perCall ? (snap[perCall.avgKey] ?? null) : null,
+          null,
+          perCall ? (snap[perCall.maxKey] ?? null) : null,
+          null,
+        ),
+        format: r.format,
+        tone: r.tone ?? null,
+      });
+    }
+  }
+  return out;
+}
+
+export function formatUsd(n: number | null | undefined, digits = 4): string {
+  if (n == null || !Number.isFinite(n)) return '—';
+  if (n === 0) return '$0.00';
+  if (Math.abs(n) < 0.0001) return `$${n.toExponential(2)}`;
+  return `$${n.toFixed(digits)}`;
+}
+
+export function formatCell(value: number | null, format: CellFormat): string {
+  if (value == null) return '—';
+  if (value === Infinity) return '∞';
+  if (!Number.isFinite(value)) return '—';
+  switch (format) {
+    case 'int':
+      return Math.round(value).toLocaleString();
+    case 'float1':
+      return (Math.round(value * 10) / 10).toLocaleString(undefined, { maximumFractionDigits: 1 });
+    case 'usd':
+      return formatUsd(value);
+    case 'hms':
+      return formatHms(value / 1000);
+    case 'ratio':
+      return (Math.round(value * 100) / 100).toFixed(2);
+    case 'pct':
+      return `${value >= 0 ? '+' : ''}${value.toFixed(0)}%`;
+    case 'raw':
+    default:
+      return String(value);
+  }
+}
+
+export function metricsGridToJson(
+  summary: InstallStatsSummary & { installHash?: string },
+  grid: MetricsGridRow[],
+): object {
+  const rows = grid.filter((r): r is Extract<MetricsGridRow, { kind: 'row' }> => r.kind === 'row')
+    .map(r => ({
+      category: r.category,
+      key: r.key,
+      label: r.label,
+      latest: r.cells.latest,
+      avg: r.cells.avg,
+      min: r.cells.min,
+      max: r.cells.max,
+      lifetime: r.cells.lifetime,
+      format: r.format,
+    }));
+  return {
+    installHash: summary.installHash ?? null,
+    generatedAt: new Date().toISOString(),
+    latestTs: summary.latestTs,
+    latestId: summary.latestId,
+    ringSize: summary.ringSize,
+    totalsRuns: summary.totalsRuns,
+    runs: summary.runs,
+    byMode: summary.byMode,
+    lifetimeTokens: summary.lifetimeTokens,
+    latestVsAvgPct: summary.latestVsAvgPct,
+    rows,
+  };
+}
+
+export function metricsGridToCsv(
+  summary: InstallStatsSummary & { installHash?: string },
+  grid: MetricsGridRow[],
+): string {
+  const esc = (s: string) => {
+    if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  const lines = [
+    `# installHash=${summary.installHash ?? ''}`,
+    `# generatedAt=${new Date().toISOString()}`,
+    'category,facet,latest,avg,min,max,lifetime',
+  ];
+  for (const r of grid) {
+    if (r.kind !== 'row') continue;
+    lines.push([
+      esc(r.category),
+      esc(r.label),
+      formatCell(r.cells.latest, r.format),
+      formatCell(r.cells.avg, r.format),
+      formatCell(r.cells.min, r.format),
+      formatCell(r.cells.max, r.format),
+      formatCell(r.cells.lifetime, r.format),
+    ].join(','));
+  }
+  return lines.join('\n') + '\n';
+}

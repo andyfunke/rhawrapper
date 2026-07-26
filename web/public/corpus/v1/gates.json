@@ -1,0 +1,71 @@
+{
+  "defaults": {
+    "model": "claude-opus-4-8",
+    "effort": "xhigh",
+    "concurrency": 4,
+    "swarmWidth": 3,
+    "maxPasses": 20,
+    "maxEpisodes": 50,
+    "maxAttempts": 25,
+    "stallLimit": 2,
+    "progressStall": 4,
+    "gateRounds": 3,
+    "autopilotDefault": true,
+    "swarmTempCeiling": 1,
+    "sev1IrFraction": 0.5,
+    "outputDir": "",
+    "syncMode": "full"
+  },
+  "ranges": {
+    "concurrency": {
+      "min": 1,
+      "max": 16
+    },
+    "swarmWidth": {
+      "min": 1,
+      "max": 8
+    },
+    "maxPasses": {
+      "min": 1,
+      "max": 100
+    },
+    "maxEpisodes": {
+      "min": 1,
+      "max": 200
+    },
+    "maxAttempts": {
+      "min": 1,
+      "max": 100
+    },
+    "stallLimit": {
+      "min": 1,
+      "max": 10
+    },
+    "progressStall": {
+      "min": 1,
+      "max": 20
+    },
+    "gateRounds": {
+      "min": 1,
+      "max": 10
+    },
+    "swarmTempCeiling": {
+      "min": 0.2,
+      "max": 1
+    },
+    "sev1IrFraction": {
+      "min": 0.1,
+      "max": 1
+    }
+  },
+  "roleKnobKeys": [
+    "effort",
+    "swarmWidth",
+    "swarmTempCeiling",
+    "maxPasses",
+    "maxEpisodes",
+    "maxAttempts",
+    "stallLimit",
+    "gateRounds"
+  ]
+}

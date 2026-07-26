@@ -93,7 +93,10 @@ describe('T1 substrate open on gate re-entry', () => {
 
   it('autopilot override records AUTOPILOT and never "manual authentication"', async () => {
     const llm = new GateFailLlm() as unknown as LlmClient;
-    const emit = () => {};
+    const events: { kind: string; data: Record<string, unknown> }[] = [];
+    const emit = (kind: string, data: Record<string, unknown> = {}) => {
+      events.push({ kind, data });
+    };
     const job = freshJob(dir);
 
     await runEncodingAndIR(job, llm, emit);
@@ -109,18 +112,33 @@ describe('T1 substrate open on gate re-entry', () => {
     expect(ov).toBeTruthy();
     expect(ov!.summary).not.toMatch(/manual authentication/);
     expect(substrate.allRows().filter(r => r.type === 'genesis')).toHaveLength(1);
+
+    const go = events.find(e => e.kind === 'gate-override');
+    expect(go?.data.by).toBe('autopilot');
+
+    const log = execFileSync('git', ['-C', dir, 'log', '--format=%s'], { encoding: 'utf8' });
+    expect(log).toMatch(/input gate: autopilot override \(unsupervised\)/);
+    expect(log).not.toMatch(/human override \(operator authenticated\)/);
+    expect(log).not.toMatch(/manual authentication/);
   });
 
   it('human override keeps the manual-authentication wording', async () => {
     Substrate.init(dir);
     const llm = new MockLlm() as unknown as LlmClient;
+    const events: { kind: string; data: Record<string, unknown> }[] = [];
     const job = freshJob(dir);
-    const { substrate } = await runEncodingAndIR(job, llm, () => {}, {
+    const { substrate } = await runEncodingAndIR(job, llm, (kind, data = {}) => {
+      events.push({ kind, data });
+    }, {
       skipGate: true,
       overrideBy: 'human',
     });
     const ov = substrate.allRows().find(r => r.summary.includes('human operator override'));
     expect(ov!.summary).toContain('manual authentication');
     expect(ov!.summary).not.toContain('AUTOPILOT');
+    expect(events.find(e => e.kind === 'gate-override')?.data.by).toBe('human');
+
+    const log = execFileSync('git', ['-C', dir, 'log', '--format=%s'], { encoding: 'utf8' });
+    expect(log).toMatch(/input gate: human override \(operator authenticated\)/);
   });
 });

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RHA Provider Vault — Options</title>
+  <style>
+    :root { --bg:#0c0a12; --panel:#16121f; --line:#2b2440; --ink:#e8e2f7; --dim:#9990b3; --accent:#b14dff; --ok:#3fb96f; }
+    body { margin:0; font:13px/1.5 system-ui,sans-serif; background:var(--bg); color:var(--ink); padding:24px; }
+    h1 { font-size:16px; margin:0 0 16px; }
+    .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:16px; max-width:420px; }
+    label { display:block; font-size:12px; color:var(--dim); margin:12px 0 4px; }
+    select, input[type=checkbox] { font:inherit; }
+    select { width:100%; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:8px 10px; }
+    .row { display:flex; align-items:center; gap:8px; margin-top:12px; }
+    .ok { color:var(--ok); font-size:12px; margin-top:10px; min-height:16px; }
+  </style>
+</head>
+<body>
+  <h1>Provider Vault options</h1>
+  <div class="card">
+    <label for="idle">Auto-lock idle timeout</label>
+    <select id="idle">
+      <option value="5">5 minutes</option>
+      <option value="10" selected>10 minutes</option>
+      <option value="15">15 minutes</option>
+      <option value="0">Never (lock only when popup closes)</option>
+    </select>
+    <div class="row">
+      <input type="checkbox" id="notify" checked>
+      <label for="notify" style="margin:0;color:var(--ink)">OS notifications on job gate / complete</label>
+    </div>
+    <div class="row">
+      <input type="checkbox" id="lock-sleep" checked>
+      <label for="lock-sleep" style="margin:0;color:var(--ink)">Auto-lock when browser sleeps / SW suspends</label>
+    </div>
+    <div id="msg" class="ok"></div>
+  </div>
+
+  <div class="card" style="margin-top:16px;max-width:520px">
+    <h2 style="font-size:14px;margin:0 0 8px">Deploy folder sync (hosted path)</h2>
+    <p style="color:var(--dim);font-size:12px;margin:0 0 10px">
+      <strong style="color:var(--ink)">OPSEC notice:</strong> granting a remote page folder access is
+      normally a sensitive decision. Here it is constrained by architecture:
+      <em>write-only</em> to the <em>single folder you pick</em> (no read of other paths),
+      <em>revocable anytime</em>, blast radius bounded to that folder. Prefer a dedicated/empty
+      deploy directory.
+    </p>
+    <p style="color:var(--dim);font-size:12px;margin:0 0 10px">
+      What syncs depends on the server&rsquo;s sync mode: <em>full</em> (default) writes the portable
+      project &mdash; code, frozen tests, the <code>.supergit</code> ledger, and git history &mdash; so any
+      RHA session can re-attach to the folder and keep working on it. <em>deployable</em> writes code +
+      tests only (a production copy, not re-attachable).
+    </p>
+    <button type="button" id="pick-folder" style="font:inherit;padding:8px 12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer">
+      Choose deploy folder…
+    </button>
+    <button type="button" id="clear-folder" style="font:inherit;padding:8px 12px;border-radius:6px;border:1px solid var(--line);background:transparent;color:var(--dim);cursor:pointer;margin-left:8px">
+      Revoke
+    </button>
+    <div id="folder-status" class="ok" style="margin-top:8px"></div>
+  </div>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

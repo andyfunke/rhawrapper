@@ -1,0 +1,15 @@
+# RHA Wrapper — Session Handoff (read me first)
+
+**Product:** deterministic verification wrapper for LLM codegen. prompt → frozen IR (tests before code) → build → RHA bounded repair. Small local models are the THESIS — never recommend bigger models to fix failures; tighten the algorithm.
+
+**Two tiers:** Tier 2 = local Express engine (localhost:4100, src/server + src/core). Tier 1 = the whole pipeline inside the Chrome extension (src/tier1 bundled to extension/tier1.bundle.js; jobs run in the offscreen document; suites execute in a sandboxed page; runs persist in chrome.storage via the SW). Site (web/) is STATIC on Cloudflare Pages (project `rha-software`, domain rha.software) — extension hosts all local data; keep the site low-tech.
+
+**Binding doctrine:** (1) substrate first — deterministic classify/fix before any model call; (2) LLM = permutation supplier (K candidates, algorithm selects by parse→conformance→execution), never one-draw-trusted prose reasoning; (3) free draw/entropy reset = last resort; (4) the user prompt is the intent oracle (provenance chains, never LLM-as-judge); (5) oracles are fixture/mutation-verified and frozen (see gen-oracle.ts pattern); (6) tests belong to clade schemas; freeform is the minority to squeeze.
+
+**Release pipeline (MANDATORY for extension/web changes):** bump extension/manifest.json patch version → rebuild tier1 bundle if src/tier1|src/core changed (`npx vite build --config vite.tier1.config.ts`) → `npm run build:web` → `npx wrangler pages deploy web/dist --project-name rha-software --branch main --commit-dirty=true` (MUST be --branch main) → poll the edge until the zip serves the new version → atomically swap `~/rha-provider-vault` (never rm-in-place) → user ⟳'s the card, NEVER mid-run. The two patcher scripts (MacOS-Linux-Plugin-Patcher.sh / Windows-Plugin-Patcher.ps1) must always change together.
+
+**Workflow:** Andy drives day-to-day via Cursor. Claude's job: analysis + writing instruction sets into CURSOR_BACKLOG.md (active-only file; completed work lives in git). Enqueue EVERYTHING discussed since the last queue by default. Treat multi-part messages as checklists. Current queue: sets 14–18 (metrics correctness, scanner calibration, harder substrate + repair oracle, superbuffer, full-log defects).
+
+**Gotchas paid for in blood:** never restart the engine or reload the extension during an active job (in-memory state dies); web/src is typechecked only via `tsc -p tsconfig.web.json` (Escalation dup types are known pre-existing errors); Pages edge serves stale zips briefly after deploy (poll before trusting); offscreen documents have NO chrome.storage/notifications (route through the SW); the SW imports nothing heavy (a bad bundle must never kill the vault); scripted span-edits on App.tsx have twice deleted neighboring functions — verify boot (#root renders) after edits.
+
+**Verification norms:** all tests `npx vitest run tests` must stay green; mock e2e is the algorithm's proof; browser-context checks for anything bundled (no `process`/`Buffer` in browser — shimmed in src/tier1/entry.ts).

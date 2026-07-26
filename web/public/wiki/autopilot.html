@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Unsupervised E2E (autopilot)</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Unsupervised E2E (autopilot)</h1>
+<p>Autopilot removes the hard stops: the input gate, IR approval, and build approval become recorded ledger decisions instead of blocking prompts. Escalations ride to the final report for post-hoc authentication rather than interrupting the run.</p>
+<p>The honest caveat: the input gate is about <em>intent</em>, which downstream verification cannot recover — auto-approving an ambiguous feature proceeds on the model's best-guess reading, and the frozen suite will then verify that guess, confidently. Build-gate auto-approval is safer by construction: approval there just advances to RHA healing. Every auto-decision is ledger-recorded with its actor — an unattended run never records that a human authenticated anything.</p>
+</body></html>

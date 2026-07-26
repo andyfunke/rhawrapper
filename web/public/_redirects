@@ -1,0 +1,6 @@
+# Hosted site (Cloudflare Pages): the About/landing page IS the front door.
+# Target the extensionless pretty URL — Pages 308-normalizes ".html" targets.
+# The SPA lives at /app: build:web copies dist/index.html -> dist/app.html,
+# which Pages serves at /app natively (no rule needed). The local Express
+# server mirrors this via its SPA fallback.
+/ /landing 200

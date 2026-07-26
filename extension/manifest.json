@@ -1,17 +1,32 @@
 {
   "manifest_version": 3,
   "name": "RHA Provider Vault",
-  "version": "1.0.0",
+  "version": "1.7.14",
   "description": "Encrypted local key vault and provider switcher for RHA Wrapper. Your API keys never leave your machine.",
-  "permissions": ["storage", "unlimitedStorage", "alarms"],
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "alarms",
+    "notifications",
+    "offscreen",
+    "downloads"
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
   "host_permissions": [
-    "http://localhost/*",
-    "http://127.0.0.1/*",
-    "https://localhost/*"
+    "http://*/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js",
     "type": "module"
+  },
+  "sandbox": {
+    "pages": [
+      "sandbox.html"
+    ]
   },
   "content_scripts": [
     {
@@ -19,11 +34,12 @@
         "http://localhost/*",
         "http://127.0.0.1/*",
         "https://localhost/*",
-        "https://rhawrapper.andyfunke.com/*",
-        "https://*.andyfunke.com/*",
-        "https://rha.software/*"
+        "https://rha.software/*",
+        "https://*.rha.software/*"
       ],
-      "js": ["content.js"],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_start"
     }
   ],
@@ -31,8 +47,8 @@
     "default_popup": "popup/popup.html",
     "default_title": "RHA Provider Vault",
     "default_icon": {
-      "16":  "icons/icon16.png",
-      "48":  "icons/icon48.png",
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
   },
@@ -40,14 +56,13 @@
     "matches": [
       "http://localhost/*",
       "http://127.0.0.1/*",
-      "https://rhawrapper.andyfunke.com/*",
-      "https://*.andyfunke.com/*",
-      "https://rha.software/*"
+      "https://rha.software/*",
+      "https://*.rha.software/*"
     ]
   },
   "icons": {
-    "16":  "icons/icon16.png",
-    "48":  "icons/icon48.png",
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   }
 }

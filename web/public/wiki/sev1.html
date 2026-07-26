@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — SEV1 alerts</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>SEV1 alerts</h1>
+<p>Some conditions mean the pipeline itself broke — not that the artifact has bugs. A suite with zero test cases; a built suite that executed none of its declared cases; enumeration yielding zero features; a spec collapsing to a fraction of its enumerated features. These must never be papered over as "complete".</p>
+<p>A SEV1 halts the run as <code>failed</code> with the condition recorded, appends to <code>data/sev1.jsonl</code>, emits a red event in the UI, and — if <code>RHA_ALERT_WEBHOOK</code> is set — POSTs an alert so ops hears about it outside business hours. The one unforgivable outcome for a verification product is reporting green over nothing verified.</p>
+</body></html>

@@ -58,6 +58,563 @@ async function decryptVault(key, { iv, ct }) {
   return JSON.parse(new TextDecoder().decode(plain));
 }
 
+async function sha256HexStr(s) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** SET 10 — install identity (resets on delete+reinstall). */
+async function ensureInstallHash() {
+  const { installHash } = await chrome.storage.local.get('installHash');
+  if (installHash && /^[0-9a-f]{16}$/.test(installHash)) return installHash;
+  const hex = (await sha256HexStr(crypto.randomUUID())).slice(0, 16);
+  await chrome.storage.local.set({ installHash: hex });
+  return hex;
+}
+
+void ensureInstallHash();
+
+// ── SET 9 — OpenRouter pricing feed (public, cached) ─────────────────────────
+
+const PRICING_URL = 'https://openrouter.ai/api/v1/models';
+const PRICING_TTL_MS = 24 * 60 * 60 * 1000;
+const PRICING_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function reducePricingModels(data) {
+  const table = {};
+  for (const m of data || []) {
+    if (!m?.id || !m.pricing) continue;
+    const prompt = Number(m.pricing.prompt);
+    const completion = Number(m.pricing.completion);
+    if (!Number.isFinite(prompt) || !Number.isFinite(completion)) continue;
+    table[m.id] = {
+      promptUsdPerTok: prompt,
+      completionUsdPerTok: completion,
+      ...(Number.isFinite(m.created) ? { created: m.created } : {}),
+    };
+  }
+  return table;
+}
+
+async function getPricingTable() {
+  const { pricingCache } = await chrome.storage.local.get('pricingCache');
+  const now = Date.now();
+  if (pricingCache?.table && pricingCache.fetchedAt) {
+    const age = now - new Date(pricingCache.fetchedAt).getTime();
+    if (age >= 0 && age < PRICING_TTL_MS) {
+      return { table: pricingCache.table, fetchedAt: pricingCache.fetchedAt };
+    }
+  }
+  try {
+    const res = await fetch(PRICING_URL);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    const table = reducePricingModels(json.data);
+    const fetchedAt = new Date().toISOString();
+    await chrome.storage.local.set({ pricingCache: { table, fetchedAt } });
+    return { table, fetchedAt };
+  } catch {
+    if (pricingCache?.table && pricingCache.fetchedAt) {
+      const age = now - new Date(pricingCache.fetchedAt).getTime();
+      if (age >= 0 && age < PRICING_STALE_MS) {
+        return { table: pricingCache.table, fetchedAt: pricingCache.fetchedAt, stale: true };
+      }
+    }
+    return { unavailable: true };
+  }
+}
+
+// ── SET 10 — local stats (lifetime totals survive 20-run ring eviction) ───────
+
+// SET 19 — expanded totals (keep lockstep with src/tier1/statsAggregate.ts).
+function emptyStatsTotals() {
+  return {
+    runs: { total: 0, successful: 0, partial: 0, failed: 0, cancelled: 0 },
+    byMode: { rha: 0, vanilla: 0, referee: 0 },
+    tokens: {
+      inSum: 0, outSum: 0, totalSum: 0,
+      inMax: 0, outMax: 0, totalMax: 0,
+      inMin: null, outMin: null, totalMin: null,
+      runsWithTokens: 0,
+    },
+    perCall: {
+      avgInSum: 0, avgOutSum: 0,
+      maxInMax: 0, maxOutMax: 0,
+      maxInMin: null, maxOutMin: null,
+      avgInMin: null, avgOutMin: null,
+      avgInMax: 0, avgOutMax: 0,
+      runsWith: 0,
+    },
+    cycles: { sum: 0, max: 0, min: null, runsWith: 0 },
+    irGen: { sum: 0, max: 0, min: null, runsWith: 0 },
+    substrate: {
+      fixes: 0, attempts: 0, refusals: 0, noHandler: 0,
+      mechanical: 0, model: 0, templated: 0,
+      sbDraws: 0, sbWins: 0,
+    },
+    perm: { batches: 0, candidates: 0, improved: 0 },
+    surgeries: { irCase: 0, crash: 0 },
+    duration: { sumMs: 0, maxMs: 0, minMs: null, runsWith: 0 },
+    // Legacy flat fields (pre-SET-19) — still updated so old readers don't break.
+    mechanicalFixes: 0,
+    modelRepairs: 0,
+    templatedCases: 0,
+    costSum: 0,
+    costCount: 0,
+    costMax: 0,
+    costMin: null,
+    cost: { sum: 0, count: 0, max: 0, min: null },
+  };
+}
+
+function classifyRunOutcome(rec) {
+  const err = (rec.error || '').toLowerCase();
+  if (err.includes('cancelled')) return 'cancelled';
+  if (rec.error) return 'failed';
+  const n = rec.problems;
+  if (n == null) return rec.result ? 'successful' : 'failed';
+  if (n === 0) return 'successful';
+  return 'partial';
+}
+
+function statsNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function statsBumpMin(cur, v) {
+  return cur == null ? v : Math.min(cur, v);
+}
+
+function statsCycles(m) {
+  const ppf = m.passesPerFeature;
+  if (ppf && typeof ppf === 'object' && Object.keys(ppf).length > 0) {
+    let sum = 0;
+    for (const n of Object.values(ppf)) sum += statsNum(n);
+    return sum;
+  }
+  return statsNum(m.passesTotal);
+}
+
+/** Normalize legacy flat totals → nested SET 19 shape. */
+function coerceStatsTotals(raw) {
+  const t = emptyStatsTotals();
+  if (!raw || typeof raw !== 'object') return t;
+  if (raw.runs) Object.assign(t.runs, raw.runs);
+  if (raw.byMode) Object.assign(t.byMode, raw.byMode);
+  if (raw.tokens) Object.assign(t.tokens, raw.tokens);
+  if (raw.perCall) Object.assign(t.perCall, raw.perCall);
+  if (raw.cycles) {
+    Object.assign(t.cycles, raw.cycles);
+    if (raw.cycles.runsWithCycles != null && t.cycles.runsWith === 0) {
+      t.cycles.runsWith = raw.cycles.runsWithCycles;
+    }
+  }
+  if (raw.irGen) Object.assign(t.irGen, raw.irGen);
+  if (raw.substrate) Object.assign(t.substrate, raw.substrate);
+  if (raw.perm) Object.assign(t.perm, raw.perm);
+  if (raw.surgeries) Object.assign(t.surgeries, raw.surgeries);
+  if (raw.duration) Object.assign(t.duration, raw.duration);
+  if (raw.cost && typeof raw.cost === 'object') Object.assign(t.cost, raw.cost);
+  // Legacy flat fields
+  if (typeof raw.mechanicalFixes === 'number') {
+    t.mechanicalFixes = raw.mechanicalFixes;
+    if (!raw.substrate) t.substrate.mechanical = raw.mechanicalFixes;
+    if (!raw.substrate) t.substrate.fixes = raw.mechanicalFixes;
+  }
+  if (typeof raw.modelRepairs === 'number') {
+    t.modelRepairs = raw.modelRepairs;
+    if (!raw.substrate) t.substrate.model = raw.modelRepairs;
+  }
+  if (typeof raw.templatedCases === 'number') {
+    t.templatedCases = raw.templatedCases;
+    if (!raw.substrate) t.substrate.templated = raw.templatedCases;
+  }
+  if (typeof raw.costSum === 'number') {
+    t.costSum = raw.costSum;
+    if (!raw.cost || raw.cost.sum == null) t.cost.sum = raw.costSum;
+  }
+  if (typeof raw.costCount === 'number') {
+    t.costCount = raw.costCount;
+    if (!raw.cost || raw.cost.count == null) t.cost.count = raw.costCount;
+  }
+  if (typeof raw.costMax === 'number') {
+    t.costMax = raw.costMax;
+    if (!raw.cost || raw.cost.max == null) t.cost.max = raw.costMax;
+  }
+  if (raw.costMin != null) {
+    t.costMin = raw.costMin;
+    if (!raw.cost || raw.cost.min == null) t.cost.min = raw.costMin;
+  }
+  return t;
+}
+
+function contributeRunToTotals(totals, rec) {
+  const t = coerceStatsTotals(totals);
+  const outcome = classifyRunOutcome(rec);
+  t.runs.total += 1;
+  t.runs[outcome] = (t.runs[outcome] || 0) + 1;
+  const mode = rec.mode || 'rha';
+  t.byMode[mode] = (t.byMode[mode] || 0) + 1;
+  const m = rec.metrics || {};
+  const tin = statsNum(m.tokensIn);
+  const tout = statsNum(m.tokensOut);
+  const ttot = tin + tout;
+  if (tin || tout || m.llmCalls) {
+    const tok = t.tokens;
+    tok.inSum += tin; tok.outSum += tout; tok.totalSum += ttot;
+    tok.inMax = Math.max(tok.inMax, tin);
+    tok.outMax = Math.max(tok.outMax, tout);
+    tok.totalMax = Math.max(tok.totalMax, ttot);
+    tok.inMin = statsBumpMin(tok.inMin, tin);
+    tok.outMin = statsBumpMin(tok.outMin, tout);
+    tok.totalMin = statsBumpMin(tok.totalMin, ttot);
+    tok.runsWithTokens += 1;
+  }
+  const avgIn = m.avgIn != null && Number.isFinite(Number(m.avgIn)) ? Number(m.avgIn) : null;
+  const avgOut = m.avgOut != null && Number.isFinite(Number(m.avgOut)) ? Number(m.avgOut) : null;
+  const maxIn = m.maxIn != null && Number.isFinite(Number(m.maxIn)) ? Number(m.maxIn) : null;
+  const maxOut = m.maxOut != null && Number.isFinite(Number(m.maxOut)) ? Number(m.maxOut) : null;
+  if (avgIn != null || avgOut != null || maxIn != null || maxOut != null) {
+    const pc = t.perCall;
+    if (avgIn != null) {
+      pc.avgInSum += avgIn;
+      pc.avgInMin = statsBumpMin(pc.avgInMin, avgIn);
+      pc.avgInMax = Math.max(pc.avgInMax, avgIn);
+    }
+    if (avgOut != null) {
+      pc.avgOutSum += avgOut;
+      pc.avgOutMin = statsBumpMin(pc.avgOutMin, avgOut);
+      pc.avgOutMax = Math.max(pc.avgOutMax, avgOut);
+    }
+    if (maxIn != null) {
+      pc.maxInMax = Math.max(pc.maxInMax, maxIn);
+      pc.maxInMin = statsBumpMin(pc.maxInMin, maxIn);
+    }
+    if (maxOut != null) {
+      pc.maxOutMax = Math.max(pc.maxOutMax, maxOut);
+      pc.maxOutMin = statsBumpMin(pc.maxOutMin, maxOut);
+    }
+    pc.runsWith += 1;
+  }
+  const cycles = statsCycles(m);
+  if (cycles || m.elapsedMs != null) {
+    t.cycles.sum += cycles;
+    t.cycles.max = Math.max(t.cycles.max, cycles);
+    t.cycles.min = statsBumpMin(t.cycles.min, cycles);
+    t.cycles.runsWith += 1;
+  }
+  const irGen = statsNum(m.irGenAttempts);
+  if (irGen || m.irGenAttempts != null) {
+    t.irGen.sum += irGen;
+    t.irGen.max = Math.max(t.irGen.max, irGen);
+    t.irGen.min = statsBumpMin(t.irGen.min, irGen);
+    t.irGen.runsWith += 1;
+  }
+  const mech = statsNum(m.mechanicalFixes);
+  t.substrate.mechanical += mech;
+  t.substrate.model += statsNum(m.repairDraws);
+  t.substrate.fixes += statsNum(m.substrateFixes) || mech;
+  t.substrate.attempts += statsNum(m.substrateAttempts);
+  t.substrate.refusals += statsNum(m.substrateRefusals);
+  t.substrate.noHandler += statsNum(m.substrateNoHandler);
+  t.substrate.templated += statsNum(m.templatedCases);
+  t.substrate.sbDraws += statsNum(m.superbufferDraws);
+  t.substrate.sbWins += statsNum(m.superbufferWins);
+  t.mechanicalFixes += mech;
+  t.modelRepairs += statsNum(m.repairDraws);
+  t.templatedCases += statsNum(m.templatedCases);
+  t.perm.batches += statsNum(m.permBatches ?? m.permutationDraws);
+  t.perm.candidates += statsNum(m.permCandidates);
+  t.perm.improved += statsNum(m.permImproved ?? m.permutationWins);
+  t.surgeries.irCase += statsNum(m.irSurgeries);
+  t.surgeries.crash += statsNum(m.crashSurgeries);
+  const elapsed = m.elapsedMs != null && Number.isFinite(Number(m.elapsedMs)) ? Number(m.elapsedMs) : null;
+  if (elapsed != null) {
+    t.duration.sumMs += elapsed;
+    t.duration.maxMs = Math.max(t.duration.maxMs, elapsed);
+    t.duration.minMs = statsBumpMin(t.duration.minMs, elapsed);
+    t.duration.runsWith += 1;
+  }
+  const cost = rec.cost?.usdTotal;
+  if (typeof cost === 'number' && Number.isFinite(cost)) {
+    t.cost.sum += cost;
+    t.cost.count += 1;
+    t.cost.max = Math.max(t.cost.max, cost);
+    t.cost.min = statsBumpMin(t.cost.min, cost);
+    t.costSum += cost;
+    t.costCount += 1;
+    t.costMax = Math.max(t.costMax, cost);
+    t.costMin = t.costMin == null ? cost : Math.min(t.costMin, cost);
+  }
+  return t;
+}
+
+function subtractRunFromTotals(totals, rec) {
+  // Re-persist of same id: reverse prior contribution before re-adding.
+  const t = coerceStatsTotals(JSON.parse(JSON.stringify(totals || emptyStatsTotals())));
+  const outcome = classifyRunOutcome(rec);
+  t.runs.total = Math.max(0, t.runs.total - 1);
+  t.runs[outcome] = Math.max(0, (t.runs[outcome] || 0) - 1);
+  const mode = rec.mode || 'rha';
+  t.byMode[mode] = Math.max(0, (t.byMode[mode] || 0) - 1);
+  const m = rec.metrics || {};
+  const tin = statsNum(m.tokensIn);
+  const tout = statsNum(m.tokensOut);
+  const ttot = tin + tout;
+  if (tin || tout || m.llmCalls) {
+    const tok = t.tokens;
+    tok.inSum = Math.max(0, tok.inSum - tin);
+    tok.outSum = Math.max(0, tok.outSum - tout);
+    tok.totalSum = Math.max(0, tok.totalSum - ttot);
+    tok.runsWithTokens = Math.max(0, tok.runsWithTokens - 1);
+  }
+  if (m.avgIn != null || m.avgOut != null || m.maxIn != null || m.maxOut != null) {
+    const pc = t.perCall;
+    if (m.avgIn != null) pc.avgInSum = Math.max(0, pc.avgInSum - statsNum(m.avgIn));
+    if (m.avgOut != null) pc.avgOutSum = Math.max(0, pc.avgOutSum - statsNum(m.avgOut));
+    pc.runsWith = Math.max(0, pc.runsWith - 1);
+  }
+  const cycles = statsCycles(m);
+  if (cycles || m.elapsedMs != null) {
+    t.cycles.sum = Math.max(0, t.cycles.sum - cycles);
+    t.cycles.runsWith = Math.max(0, t.cycles.runsWith - 1);
+  }
+  const irGen = statsNum(m.irGenAttempts);
+  if (irGen || m.irGenAttempts != null) {
+    t.irGen.sum = Math.max(0, t.irGen.sum - irGen);
+    t.irGen.runsWith = Math.max(0, t.irGen.runsWith - 1);
+  }
+  const mech = statsNum(m.mechanicalFixes);
+  const model = statsNum(m.repairDraws);
+  const templated = statsNum(m.templatedCases);
+  t.substrate.mechanical = Math.max(0, t.substrate.mechanical - mech);
+  t.substrate.model = Math.max(0, t.substrate.model - model);
+  t.substrate.fixes = Math.max(0, t.substrate.fixes - (statsNum(m.substrateFixes) || mech));
+  t.substrate.attempts = Math.max(0, t.substrate.attempts - statsNum(m.substrateAttempts));
+  t.substrate.refusals = Math.max(0, t.substrate.refusals - statsNum(m.substrateRefusals));
+  t.substrate.noHandler = Math.max(0, t.substrate.noHandler - statsNum(m.substrateNoHandler));
+  t.substrate.templated = Math.max(0, t.substrate.templated - templated);
+  t.substrate.sbDraws = Math.max(0, t.substrate.sbDraws - statsNum(m.superbufferDraws));
+  t.substrate.sbWins = Math.max(0, t.substrate.sbWins - statsNum(m.superbufferWins));
+  t.mechanicalFixes = Math.max(0, t.mechanicalFixes - mech);
+  t.modelRepairs = Math.max(0, t.modelRepairs - model);
+  t.templatedCases = Math.max(0, t.templatedCases - templated);
+  t.perm.batches = Math.max(0, t.perm.batches - statsNum(m.permBatches ?? m.permutationDraws));
+  t.perm.candidates = Math.max(0, t.perm.candidates - statsNum(m.permCandidates));
+  t.perm.improved = Math.max(0, t.perm.improved - statsNum(m.permImproved ?? m.permutationWins));
+  t.surgeries.irCase = Math.max(0, t.surgeries.irCase - statsNum(m.irSurgeries));
+  t.surgeries.crash = Math.max(0, t.surgeries.crash - statsNum(m.crashSurgeries));
+  const elapsed = m.elapsedMs != null && Number.isFinite(Number(m.elapsedMs)) ? Number(m.elapsedMs) : null;
+  if (elapsed != null) {
+    t.duration.sumMs = Math.max(0, t.duration.sumMs - elapsed);
+    t.duration.runsWith = Math.max(0, t.duration.runsWith - 1);
+  }
+  const cost = rec.cost?.usdTotal;
+  if (typeof cost === 'number' && Number.isFinite(cost)) {
+    t.cost.sum = Math.max(0, t.cost.sum - cost);
+    t.cost.count = Math.max(0, t.cost.count - 1);
+    t.costSum = Math.max(0, t.costSum - cost);
+    t.costCount = Math.max(0, t.costCount - 1);
+  }
+  return t;
+}
+
+function facetCell(latest, avg, min, max, lifetime) {
+  return { latest, avg, min, max, lifetime };
+}
+
+function pickLatestRun(records) {
+  let best = null;
+  let bestTs = -Infinity;
+  for (const r of records) {
+    const t = r?.ts ? Date.parse(r.ts) : NaN;
+    const n = Number.isFinite(t) ? t : -Infinity;
+    if (n >= bestTs) { bestTs = n; best = r; }
+  }
+  return best;
+}
+
+function runSnap(rec) {
+  const m = rec.metrics || {};
+  const tin = statsNum(m.tokensIn);
+  const tout = statsNum(m.tokensOut);
+  const outcome = classifyRunOutcome(rec);
+  const mode = rec.mode || 'rha';
+  const cost = typeof rec.cost?.usdTotal === 'number' && Number.isFinite(rec.cost.usdTotal)
+    ? rec.cost.usdTotal : null;
+  const mech = statsNum(m.mechanicalFixes);
+  const model = statsNum(m.repairDraws);
+  const nOr = (v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
+  return {
+    runsTotal: 1,
+    runsClean: outcome === 'successful' ? 1 : 0,
+    runsPartial: outcome === 'partial' ? 1 : 0,
+    runsFailed: outcome === 'failed' ? 1 : 0,
+    runsCancelled: outcome === 'cancelled' ? 1 : 0,
+    modeRha: mode === 'rha' ? 1 : 0,
+    modeVanilla: mode === 'vanilla' ? 1 : 0,
+    modeReferee: mode === 'referee' ? 1 : 0,
+    tokensIn: tin, tokensOut: tout, tokensTotal: tin + tout,
+    perCallAvgIn: nOr(m.avgIn), perCallMaxIn: nOr(m.maxIn),
+    perCallAvgOut: nOr(m.avgOut), perCallMaxOut: nOr(m.maxOut),
+    cycles: statsCycles(m),
+    irGenAttempts: statsNum(m.irGenAttempts),
+    substrateFixes: statsNum(m.substrateFixes) || mech,
+    substrateAttempts: statsNum(m.substrateAttempts),
+    substrateRefusals: statsNum(m.substrateRefusals),
+    substrateNoHandler: statsNum(m.substrateNoHandler),
+    mechModelRatio: model > 0 ? mech / model : (mech > 0 ? Infinity : null),
+    templatedCases: statsNum(m.templatedCases),
+    superbufferDraws: statsNum(m.superbufferDraws),
+    superbufferWins: statsNum(m.superbufferWins),
+    permBatches: statsNum(m.permBatches ?? m.permutationDraws),
+    permCandidates: statsNum(m.permCandidates),
+    permImproved: statsNum(m.permImproved ?? m.permutationWins),
+    surgeryIrCase: statsNum(m.irSurgeries),
+    surgeryCrash: nOr(m.crashSurgeries),
+    durationMs: nOr(m.elapsedMs),
+    costUsd: cost,
+  };
+}
+
+function summarizeTotals(totals, records, pricing) {
+  const t = coerceStatsTotals(totals);
+  const nTok = t.tokens.runsWithTokens || 0;
+  const nPc = t.perCall.runsWith || 0;
+  const nCyc = t.cycles.runsWith || 0;
+  const nIr = t.irGen.runsWith || 0;
+  const nDur = t.duration.runsWith || 0;
+  const nCost = t.cost.count || t.costCount || 0;
+  const costSum = t.cost.sum || t.costSum || 0;
+  const costMax = t.cost.max || t.costMax || 0;
+  const costMin = t.cost.min != null ? t.cost.min : t.costMin;
+  const mech = t.substrate.mechanical || t.mechanicalFixes || 0;
+  const model = t.substrate.model || t.modelRepairs || 0;
+  const avg = (sum, n) => (n > 0 ? sum / n : null);
+  const latest = pickLatestRun(records);
+  const snap = latest ? runSnap(latest) : null;
+  const ratioLife = model > 0 ? mech / model : (mech > 0 ? Infinity : null);
+  const facets = {
+    runsTotal: facetCell(snap?.runsTotal ?? null, null, null, null, t.runs.total),
+    runsClean: facetCell(snap?.runsClean ?? null, null, null, null, t.runs.successful),
+    runsPartial: facetCell(snap?.runsPartial ?? null, null, null, null, t.runs.partial),
+    runsFailed: facetCell(snap?.runsFailed ?? null, null, null, null, t.runs.failed),
+    runsCancelled: facetCell(snap?.runsCancelled ?? null, null, null, null, t.runs.cancelled),
+    modeRha: facetCell(snap?.modeRha ?? null, null, null, null, t.byMode.rha || 0),
+    modeVanilla: facetCell(snap?.modeVanilla ?? null, null, null, null, t.byMode.vanilla || 0),
+    modeReferee: facetCell(snap?.modeReferee ?? null, null, null, null, t.byMode.referee || 0),
+    tokensIn: facetCell(snap?.tokensIn ?? null, avg(t.tokens.inSum, nTok), t.tokens.inMin, t.tokens.inMax, t.tokens.inSum),
+    tokensOut: facetCell(snap?.tokensOut ?? null, avg(t.tokens.outSum, nTok), t.tokens.outMin, t.tokens.outMax, t.tokens.outSum),
+    tokensTotal: facetCell(snap?.tokensTotal ?? null, avg(t.tokens.totalSum, nTok), t.tokens.totalMin, t.tokens.totalMax, t.tokens.totalSum),
+    perCallAvgIn: facetCell(snap?.perCallAvgIn ?? null, avg(t.perCall.avgInSum, nPc), t.perCall.avgInMin, t.perCall.avgInMax || null, null),
+    perCallMaxIn: facetCell(snap?.perCallMaxIn ?? null, null, t.perCall.maxInMin, t.perCall.maxInMax || null, null),
+    perCallAvgOut: facetCell(snap?.perCallAvgOut ?? null, avg(t.perCall.avgOutSum, nPc), t.perCall.avgOutMin, t.perCall.avgOutMax || null, null),
+    perCallMaxOut: facetCell(snap?.perCallMaxOut ?? null, null, t.perCall.maxOutMin, t.perCall.maxOutMax || null, null),
+    cycles: facetCell(snap?.cycles ?? null, avg(t.cycles.sum, nCyc), t.cycles.min, t.cycles.max || null, t.cycles.sum),
+    irGenAttempts: facetCell(snap?.irGenAttempts ?? null, avg(t.irGen.sum, nIr), t.irGen.min, t.irGen.max || null, t.irGen.sum),
+    substrateFixes: facetCell(snap?.substrateFixes ?? null, null, null, null, t.substrate.fixes || mech),
+    substrateAttempts: facetCell(snap?.substrateAttempts ?? null, null, null, null, t.substrate.attempts),
+    substrateRefusals: facetCell(snap?.substrateRefusals ?? null, null, null, null, t.substrate.refusals),
+    substrateNoHandler: facetCell(snap?.substrateNoHandler ?? null, null, null, null, t.substrate.noHandler),
+    mechModelRatio: facetCell(snap?.mechModelRatio ?? null, null, null, null, ratioLife),
+    templatedCases: facetCell(snap?.templatedCases ?? null, null, null, null, t.substrate.templated || t.templatedCases),
+    superbufferDraws: facetCell(snap?.superbufferDraws ?? null, null, null, null, t.substrate.sbDraws),
+    superbufferWins: facetCell(snap?.superbufferWins ?? null, null, null, null, t.substrate.sbWins),
+    permBatches: facetCell(snap?.permBatches ?? null, null, null, null, t.perm.batches),
+    permCandidates: facetCell(snap?.permCandidates ?? null, null, null, null, t.perm.candidates),
+    permImproved: facetCell(snap?.permImproved ?? null, null, null, null, t.perm.improved),
+    surgeryIrCase: facetCell(snap?.surgeryIrCase ?? null, null, null, null, t.surgeries.irCase),
+    surgeryCrash: facetCell(snap?.surgeryCrash ?? null, null, null, null, t.surgeries.crash || null),
+    durationMs: facetCell(snap?.durationMs ?? null, avg(t.duration.sumMs, nDur), t.duration.minMs, t.duration.maxMs || null, t.duration.sumMs),
+    costUsd: facetCell(snap?.costUsd ?? null, avg(costSum, nCost), costMin, costMax || null, costSum),
+  };
+  const latestCost = snap?.costUsd ?? null;
+  const avgCost = avg(costSum, nCost);
+  let latestVsAvgPct = null;
+  if (latestCost != null && avgCost != null && avgCost > 0) {
+    latestVsAvgPct = ((latestCost - avgCost) / avgCost) * 100;
+  }
+  facets.latestVsAvgPct = facetCell(latestVsAvgPct, null, null, null, null);
+
+  // Comparative pricing on lifetime tokens — thin family roster (mirrors pricing.ts).
+  const comparativeLifetime = [];
+  if (pricing && !pricing.unavailable && pricing.table) {
+    const FAMILIES = [
+      { label: 'Claude', test: id => /^anthropic\/claude-/i.test(id) },
+      { label: 'ChatGPT', test: id => /^openai\/gpt-/i.test(id) },
+      { label: 'Gemini', test: id => /^google\/gemini-/i.test(id) },
+      { label: 'Grok', test: id => /^x-ai\/grok-/i.test(id) },
+      { label: 'Kimi', test: id => /^moonshotai\/kimi-/i.test(id) },
+      { label: 'Z.ai GLM', test: id => /^z-ai\/glm-/i.test(id) },
+      { label: 'DeepSeek', test: id => /^deepseek\/deepseek-/i.test(id) },
+      { label: 'Qwen', test: id => /^qwen\/qwen/i.test(id) },
+    ];
+    const isSuffix = id => /:free\b/i.test(id) || /:[a-z0-9_-]+$/i.test(id)
+      || /[-]it$/i.test((id.split('/').pop() || ''));
+    for (const fam of FAMILIES) {
+      let best = null;
+      for (const [id, price] of Object.entries(pricing.table)) {
+        if (!fam.test(id) || isSuffix(id)) continue;
+        const created = price.created ?? 0;
+        if (!best || created > best.created || (created === best.created && id > best.id)) {
+          best = { id, price, created };
+        }
+      }
+      if (best) {
+        const usdIn = t.tokens.inSum * best.price.promptUsdPerTok;
+        const usdOut = t.tokens.outSum * best.price.completionUsdPerTok;
+        comparativeLifetime.push({
+          label: fam.label, id: best.id,
+          usdTotal: usdIn + usdOut, usdIn, usdOut,
+        });
+      }
+    }
+  }
+
+  return {
+    runs: t.runs,
+    byMode: t.byMode,
+    facets,
+    latestVsAvgPct,
+    lifetimeTokens: { in: t.tokens.inSum, out: t.tokens.outSum, total: t.tokens.totalSum },
+    pricingAvailable: !pricing?.unavailable && nCost > 0,
+    latestTs: latest?.ts ?? null,
+    latestId: latest?.id ?? null,
+    ringSize: records.length,
+    totalsRuns: t.runs.total,
+    comparativeLifetime,
+    // Legacy summary fields (sidebar removed in SET 19; keep for older clients).
+    tokens: {
+      lifetimeIn: t.tokens.inSum,
+      lifetimeOut: t.tokens.outSum,
+      lifetimeTotal: t.tokens.totalSum,
+      avgIn: avg(t.tokens.inSum, nTok),
+      avgOut: avg(t.tokens.outSum, nTok),
+      avgTotal: avg(t.tokens.totalSum, nTok),
+      maxIn: t.tokens.inMax,
+      maxOut: t.tokens.outMax,
+      maxTotal: t.tokens.totalMax,
+      minIn: t.tokens.inMin,
+      minOut: t.tokens.outMin,
+      minTotal: t.tokens.totalMin,
+      runsWithTokens: nTok,
+    },
+    cycles: { avg: avg(t.cycles.sum, nCyc), max: t.cycles.max, lifetime: t.cycles.sum },
+    substrateFixesLifetime: t.substrate.fixes || mech,
+    mechanicalVsModelRepair: { mechanical: mech, model, ratio: ratioLife },
+    templatedCasesLifetime: t.substrate.templated || t.templatedCases,
+    cost: {
+      lifetimeEstimated: costSum,
+      avg: avgCost,
+      max: costMax,
+      min: costMin,
+      runsPriced: nCost,
+      pricingAvailable: !pricing?.unavailable,
+    },
+  };
+}
+
 // ── In-memory session state (+ chrome.storage.session mirror) ─────────────────
 
 let sessionKey = null;   // CryptoKey | null — null = vault locked (after ensureSession)
@@ -420,11 +977,15 @@ async function handle(msg, sender) {
           },
         };
       }
+      const mode = msg.payload?.mode === 'vanilla' || msg.payload?.mode === 'referee'
+        ? msg.payload.mode
+        : 'rha';
       await appendAudit({ op: 'tier1', provider: active.name, ok: true });
       return forwardTier1({
         action: 'tier1:run',
         payload: {
           prompt,
+          mode,
           corpusBase: msg.payload?.corpusBase,
           ...lineage,
           provider: {
@@ -462,21 +1023,87 @@ async function handle(msg, sender) {
     case 'tier1:persist': {
       const rec = msg.record;
       if (!rec?.id) return { error: 'no record' };
-      const { tier1Runs = [] } = await chrome.storage.local.get('tier1Runs');
+      const key = `tier1Run:${rec.id}`;
+      const stored = await chrome.storage.local.get(['tier1Runs', 'tier1StatsTotals', key]);
+      const tier1Runs = stored.tier1Runs || [];
+      let totals = coerceStatsTotals(stored.tier1StatsTotals);
+      const prev = stored[key];
+      if (prev) totals = subtractRunFromTotals(totals, prev);
+      totals = contributeRunToTotals(totals, rec);
       const entry = {
         id: rec.id, ts: rec.ts, title: rec.title, problems: rec.problems, error: rec.error,
         prompt: rec.prompt, projectId: rec.projectId, parentId: rec.parentId, model: rec.model,
+        mode: rec.mode || 'rha',
+        costUsd: typeof rec.cost?.usdTotal === 'number' ? rec.cost.usdTotal : null,
       };
       const next = [entry, ...tier1Runs.filter(r => r.id !== rec.id)].slice(0, 20);
-      await chrome.storage.local.set({ tier1Runs: next, [`tier1Run:${rec.id}`]: rec });
+      await chrome.storage.local.set({
+        tier1Runs: next,
+        [key]: rec,
+        tier1StatsTotals: totals,
+      });
       for (const r of tier1Runs) {
         if (!next.some(n => n.id === r.id)) await chrome.storage.local.remove(`tier1Run:${r.id}`);
       }
       return { ok: true };
     }
 
+    case 'pricing:table': {
+      return getPricingTable();
+    }
+
+    case 'stats:identity': {
+      const hash = await ensureInstallHash();
+      return { installHash: hash };
+    }
+
+    case 'stats:local': {
+      const hash = await ensureInstallHash();
+      // SET 18g / 19b — backfill from ALL stored tier1Run:* records. Prefer
+      // lifetime totals when they exceed the ring (evicted runs).
+      const all = await chrome.storage.local.get(null);
+      const runKeys = Object.keys(all).filter(k => k.startsWith('tier1Run:'));
+      const records = [];
+      let fromRecords = emptyStatsTotals();
+      for (const k of runKeys) {
+        const rec = all[k];
+        if (rec && typeof rec === 'object') {
+          records.push(rec);
+          fromRecords = contributeRunToTotals(fromRecords, rec);
+        }
+      }
+      const lifetime = coerceStatsTotals(all.tier1StatsTotals);
+      const totals = (lifetime.runs?.total || 0) > (fromRecords.runs?.total || 0)
+        ? lifetime
+        : fromRecords;
+      const pricing = await getPricingTable();
+      const summary = summarizeTotals(totals, records, pricing);
+      return {
+        installHash: hash,
+        ringSize: Math.max(records.length, runKeys.length),
+        ...summary,
+      };
+    }
+
+    // SET 17 — persist clade-promotion proposals (admission is manual / oracle-gated).
+    case 'clade-candidates:add': {
+      const p = msg.proposal;
+      if (!p?.patternKey || !p?.family) return { error: 'malformed clade candidate' };
+      const { cladeCandidates = [] } = await chrome.storage.local.get('cladeCandidates');
+      const dup = cladeCandidates.some(x => x.patternKey === p.patternKey && x.featureId === p.featureId);
+      if (!dup) {
+        cladeCandidates.unshift({ ...p, ts: p.ts || new Date().toISOString() });
+        await chrome.storage.local.set({ cladeCandidates: cladeCandidates.slice(0, 100) });
+      }
+      const { cladeCandidates: latest = cladeCandidates } = await chrome.storage.local.get('cladeCandidates');
+      return { ok: true, count: latest.length };
+    }
+
     case 'tier1:cancel': {
       return forwardTier1({ action: 'tier1:cancel' });
+    }
+    case 'tier1:resume': {
+      return forwardTier1({ action: 'tier1:resume' });
     }
 
     // ── Lessons substrate: classKey-keyed idioms persisted across runs ──────

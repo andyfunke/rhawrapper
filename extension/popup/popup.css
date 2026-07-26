@@ -30,6 +30,31 @@ header h1 span { color: var(--frost); }
 .lock-btn { background: none; border: none; color: var(--dim); cursor: pointer; font-size: 14px; padding: 2px 4px; }
 .lock-btn:hover { color: var(--ink); }
 
+/* ── Loading screen ── */
+#screen-loading { justify-content: center; align-items: center; gap: 12px; padding: 40px 24px; }
+.loading-mark {
+  width: 56px; height: 56px;
+  filter: drop-shadow(0 0 10px rgba(177,77,255,0.55));
+  animation: vault-breathe 1.8s ease-in-out infinite;
+}
+.loading-title { font-size: 16px; letter-spacing: 0.5px; font-family: var(--font-display); }
+.loading-title span { color: var(--frost); }
+.loading-sub { color: var(--dim); font-size: 12px; font-style: italic; }
+@keyframes vault-breathe {
+  0%, 100% { opacity: 0.55; filter: drop-shadow(0 0 4px rgba(177,77,255,0.35)); }
+  50%      { opacity: 1;    filter: drop-shadow(0 0 14px rgba(177,77,255,0.75)); }
+}
+
+/* ── Tier 1 pipeline log (Run tab) — engine-log palette ── */
+.t1row { display: flex; gap: 8px; padding: 1px 0; line-height: 1.5; }
+.t1ts { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 34px; flex-shrink: 0; text-align: right; }
+.t1msg { white-space: pre-wrap; word-break: break-word; }
+.t1-ok      .t1msg { color: var(--ok); }
+.t1-bad     .t1msg { color: var(--bad); }
+.t1-warn    .t1msg { color: var(--warn); }
+.t1-accent  .t1msg { color: var(--accent); font-weight: 600; }
+.t1-neutral .t1msg { color: var(--dim); }
+
 /* ── Vault lock screen ── */
 #screen-lock { justify-content: center; align-items: center; gap: 14px; padding: 40px 24px; }
 #screen-lock h2 { font-size: 15px; }

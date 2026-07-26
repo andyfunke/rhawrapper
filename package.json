@@ -4,22 +4,32 @@
   "private": true,
   "type": "module",
   "description": "Test-First IR / RHA / Supergit pipeline — deterministic verification wrapper for LLM codegen",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Andy Funke (https://rha.software)",
   "scripts": {
     "dev": "tsx src/server/index.ts",
+    "dev:fresh": "npm run build:web && tsx src/server/index.ts",
     "dev:mock": "MOCK_LLM=1 tsx src/server/index.ts",
     "dev:web": "vite",
     "start": "tsx src/server/index.ts",
-    "build:web": "vite build",
+    "build:corpus": "tsx scripts/build-corpus.ts",
+    "build:site-stats": "tsx scripts/build-site-stats.ts",
+    "build:web": "npm run build:corpus && npm run build:site-stats && vite build && cp web/dist/index.html web/dist/app.html && tsx scripts/build-webzips.ts",
     "test": "vitest run tests",
     "typecheck": "tsc --noEmit",
     "gen:oracle": "tsx gen-oracle.ts",
+    "gen:testgen-oracle": "tsx scripts/gen-testgen-oracle.ts",
+    "gen:repair-oracle": "tsx scripts/gen-repair-oracle.ts",
     "release": "tsx scripts/release.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.113.0",
     "express": "^5.2.1",
+    "fflate": "^0.8.3",
+    "isomorphic-git": "^1.40.0",
     "react": "^19.2.8",
-    "react-dom": "^19.2.8"
+    "react-dom": "^19.2.8",
+    "sucrase": "^3.35.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
@@ -30,6 +40,7 @@
     "tsx": "^4.23.1",
     "typescript": "^5.9.3",
     "vite": "^8.1.5",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.10",
+    "wrangler": "^4.114.0"
   }
 }

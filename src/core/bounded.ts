@@ -1,17 +1,17 @@
 /**
- * The bounded-iteration primitive behind every gate in the pipeline.
+ * The bounded-iteration primitive behind per-unit retry ladders.
  *
- * RHA is a design pattern, not a phase. Any gate that can fail must:
- *   1. repair inside a bounded unit (one file, one suite, one node),
- *   2. iterate while iteration makes progress,
- *   3. escalate — never regenerate — when it stalls.
+ * The serial resolver (resolver.ts) is the primary control for gates.
+ * converge() remains as the bounded per-unit temperature ladder + ceiling.
  *
- * Progress is measured by the error signature: a pass that leaves the
- * identical signature `stallLimit` times in a row has stalled (the repairer
- * cannot see the fix). The pass ceiling is a backstop, not the mechanism —
- * bounded passes are cheap, so the ceiling is generous by default and a
- * weak model is welcome to spend many passes as long as each one moves.
+ * Progress stall requires MEANINGFUL improvement — a loop that shaves 1
+ * finding per pass (170→169→168…) must stall, not reset forever.
  */
+// Deliberately config-free (config.ts is fs-coupled and this primitive runs
+// in the Tier 1 browser bundle). Callers pass their own ceilings; the
+// constants below mirror the canonical defaults.
+const DEFAULT_MAX_PASSES = 20;
+const DEFAULT_PROGRESS_STALL = 4;
 
 export interface ConvergeOutcome<E> {
   /** Remaining errors; empty means the gate converged. */
@@ -21,15 +21,12 @@ export interface ConvergeOutcome<E> {
   stalled: boolean;
 }
 
-const DEFAULT_MAX_PASSES = Number(process.env.RHA_BOUNDED_MAX_PASSES || 20);
 const DEFAULT_STALL_LIMIT = 2;
-// Progress stall is deliberately looser than signature stall: a bounded
-// repair may need a few tries on the same case. But if the BEST error count
-// hasn't improved in this many passes, the loop is not converging — escalate.
-// This is the fix for plateau-oscillation, which signature-identity misses
-// entirely (a full resample changes the signature every pass while making no
-// aggregate progress).
-const DEFAULT_PROGRESS_STALL = Number(process.env.RHA_PROGRESS_STALL || 4);
+
+/** Meaningful progress threshold relative to the window's starting best. */
+export function meaningfulDelta(windowStartBest: number): number {
+  return Math.max(3, Math.ceil(0.05 * windowStartBest));
+}
 
 export async function converge<E>(opts: {
   measure: () => E[] | Promise<E[]>;
@@ -39,8 +36,18 @@ export async function converge<E>(opts: {
   stallLimit?: number;
   /** Progress scalar, lower is better. Defaults to error count. */
   metric?: (errs: E[]) => number;
-  /** Passes without a new best `metric` before declaring stall. */
+  /** Passes without meaningful new best before declaring stall. */
   progressStall?: number;
+  /**
+   * ENTROPY RESET hook. Invoked once when a stall is detected, BEFORE the
+   * loop reports stalled. Return true if a fresh decorrelated draw was applied.
+   */
+  onStall?: (errs: E[], pass: number) => Promise<boolean>;
+  /**
+   * SET 20b — cooperative abort (e.g. parked crash). Checked after each repair
+   * before the next measure; when true, exit with current errors (not stalled).
+   */
+  abort?: () => boolean;
 }): Promise<ConvergeOutcome<E>> {
   const maxPasses = opts.maxPasses ?? DEFAULT_MAX_PASSES;
   const stallLimit = opts.stallLimit ?? DEFAULT_STALL_LIMIT;
@@ -50,13 +57,20 @@ export async function converge<E>(opts: {
   let errors = await opts.measure();
   let lastSig = opts.signature(errors);
   let best = metric(errors);
+  let windowStartBest = best;
   let sigRepeat = 0;
   let sinceImprovement = 0;
   let pass = 0;
+  let entropyResetUsed = false;
 
   while (errors.length > 0 && pass < maxPasses) {
+    if (opts.abort?.()) return { errors, passes: pass, stalled: false };
     pass++;
     await opts.repair(errors, pass);
+    if (opts.abort?.()) {
+      errors = await opts.measure();
+      return { errors, passes: pass, stalled: false };
+    }
     errors = await opts.measure();
 
     const sig = opts.signature(errors);
@@ -64,11 +78,33 @@ export async function converge<E>(opts: {
     lastSig = sig;
 
     const m = metric(errors);
-    if (m < best) { best = m; sinceImprovement = 0; } else { sinceImprovement++; }
+    if (m < best) best = m;
 
-    // Stall on EITHER exact recurrence (fast) or lack of aggregate progress
-    // (catches oscillation the signature check cannot see).
+    // Reset the no-progress counter only on MEANINGFUL improvement vs the
+    // window start — not on any single-finding shave.
+    const need = meaningfulDelta(windowStartBest);
+    if (best <= windowStartBest - need) {
+      windowStartBest = best;
+      sinceImprovement = 0;
+    } else {
+      sinceImprovement++;
+    }
+
     if (sigRepeat >= stallLimit || sinceImprovement >= progressStall) {
+      if (opts.onStall && !entropyResetUsed) {
+        entropyResetUsed = true;
+        const recovered = await opts.onStall(errors, pass);
+        if (recovered) {
+          errors = await opts.measure();
+          if (!errors.length) return { errors, passes: pass, stalled: false };
+          lastSig = opts.signature(errors);
+          best = metric(errors);
+          windowStartBest = best;
+          sigRepeat = 0;
+          sinceImprovement = 0;
+          continue;
+        }
+      }
       return { errors, passes: pass, stalled: true };
     }
   }

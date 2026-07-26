@@ -18,6 +18,39 @@ import {
   versionPayload,
 } from './update';
 import { VERSION } from '../version';
+import { resolveJobAutopilot } from './jobAutopilot';
+import { getConfig, getConfigStatus, writeConfigOverrides, resetConfigOverrides, validateConfigPatch, writeRoleKnobs, CONFIG_ROLES, type ConfigRole } from '../core/config';
+import { listDeployableFiles } from '../core/deploySync';
+import { assertSafeRelPath } from '../core/deployPath';
+import {
+  clearConnection,
+  getConnection,
+  setConnection,
+  verifyClaude,
+  verifyOpenAiCompat,
+} from './connection';
+import {
+  applyProviderEnv,
+  classifyTopology,
+  getProviders,
+  getProvidersPublic,
+  primaryOperator,
+  resetToSolo,
+  setAdvancedMode,
+  setRoleProvider,
+  setSupervisorEnabled,
+  setSupervisorModes,
+  type ProviderRole,
+  type RoleProvider,
+} from '../core/providers';
+import {
+  injectStaleBanner,
+  STALE_BUNDLE_MSG,
+  webBundleFreshness,
+} from './webBundle';
+import { isPrivateHost } from '../core/netHost';
+import { resolveActiveModel } from '../core/lmsModels';
+import { loadLessons } from '../core/lessons';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DATA_DIR = path.join(ROOT, 'data');
@@ -35,13 +68,23 @@ const PORT = Number(process.env.PORT || 4100);
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-// Allow Chrome extensions and localhost origins to reach the API.
+// Allow Chrome extensions, localhost origins, and the HOSTED static UI
+// (rha.software / *.pages.dev) to reach this LOCAL engine. The hosted site is
+// the same bundle pointed through the localhost tunnel — the
+// Allow-Private-Network header answers Chrome's public→local preflight.
 app.use((req, res, next) => {
   const origin = req.headers.origin || '';
-  if (origin.startsWith('chrome-extension://') || origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1')) {
+  const allowed =
+    origin.startsWith('chrome-extension://') ||
+    origin.startsWith('http://localhost') ||
+    origin.startsWith('http://127.0.0.1') ||
+    /^https:\/\/([a-z0-9-]+\.)?rha\.software$/.test(origin) ||
+    /^https:\/\/[a-z0-9-]+\.pages\.dev$/.test(origin);
+  if (allowed) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
   }
   if (req.method === 'OPTIONS') { res.sendStatus(204); return; }
   next();
@@ -72,32 +115,31 @@ app.use('/admin', createUserAdminRouter(telemetry));
 app.use(`/${adminCfg.slug}`, createAdminRouter(adminCfg, telemetry, { root: ROOT, dataDir: DATA_DIR }));
 
 app.get('/api/meta', async (_req, res) => {
-  const mock = process.env.MOCK_LLM === '1';
-  const local = process.env.LOCAL_LLM === '1';
-  const localUrl = (process.env.LOCAL_LLM_URL || 'http://localhost:1234/v1').replace(/\/$/, '');
-
-  let model: string;
-  if (mock) {
-    model = 'mock fixture (URL Shortener Library — prompt is ignored)';
-  } else if (local) {
-    try {
-      const r = await fetch(`${localUrl}/models`);
-      const j = await r.json() as { data: { id: string }[] };
-      model = j.data?.[0]?.id ?? 'unknown';
-    } catch {
-      model = 'unreachable';
-    }
-    model = `${model} @ ${localUrl}`;
-  } else {
-    model = process.env.RHA_MODEL || 'claude-opus-4-8';
+  const conn = getConnection();
+  const providers = getProvidersPublic();
+  const mock = conn.connected && conn.type === 'mock';
+  const local = conn.connected && conn.kind === 'local';
+  // Follow-the-loaded-model: the badge shows what a job would ACTUALLY run
+  // right now. Explicit override wins; otherwise query the endpoint's load
+  // state; nothing loaded reads honestly instead of guessing.
+  let model: string | null = conn.connected ? conn.model : null;
+  const op0 = providers.operators?.[0];
+  if (conn.connected && conn.type === 'openai-compat' && op0?.baseURL && !op0?.model) {
+    const active = await resolveActiveModel(op0.baseURL, undefined).catch(() => null);
+    const base = op0.baseURL.replace(/\/$/, '');
+    model = active ? `${active.id} @ ${base}` : `no model loaded — load one in LM Studio @ ${base}`;
   }
-
   res.json({
     mock,
     local,
     model,
+    connected: conn.connected,
+    kind: conn.kind,
     version: VERSION,
     legacy: isLegacyInstall(ROOT),
+    canonical: process.env.RHA_CANONICAL === '1',
+    autopilotDefault: getConfig().autopilotDefault,
+    providers,
   });
 });
 
@@ -140,43 +182,189 @@ app.get('/api/update/artifact/:version', (req, res) => {
 });
 
 /**
- * Hot-reload provider config pushed from the Chrome extension.
- * Updates process.env in-memory — no restart, no .env rewrite.
- * API key sent only over localhost; never logged or forwarded externally.
+ * Hot-reload provider config pushed from the Chrome extension (or Control Panel).
+ * Body: { type, baseURL?, modelOverride?, apiKey?, role?, index? }
+ * role defaults to "operator" (back-compat). Verifies before marking connected.
  */
-app.post('/api/provider', (req, res) => {
-  const { type, baseURL, modelOverride, apiKey } = req.body ?? {};
+app.post('/api/provider', async (req, res) => {
+  const { type, baseURL, modelOverride, apiKey, role: roleRaw, index, poolIndex } = req.body ?? {};
+  if (roleRaw === 'orchestrator') {
+    // eslint-disable-next-line no-console
+    console.warn('[api/provider] orchestrator role ignored — assign Operator 2 instead');
+  }
+  const role: ProviderRole =
+    roleRaw === 'supervisor' || roleRaw === 'pool'
+      ? roleRaw
+      : 'operator';
+  const idx = typeof index === 'number' ? index
+    : typeof poolIndex === 'number' ? poolIndex
+    : 0;
 
-  // Clear all provider flags first so no stale config leaks across switches.
-  delete process.env.MOCK_LLM;
-  delete process.env.LOCAL_LLM;
-  delete process.env.LOCAL_LLM_URL;
-  delete process.env.LOCAL_LLM_MODEL;
-  delete process.env.LLM_API_KEY;
-  delete process.env.RHA_MODEL;
-
-  switch (type) {
-    case 'claude':
-      if (apiKey)        process.env.ANTHROPIC_API_KEY = apiKey;
-      if (modelOverride) process.env.RHA_MODEL         = modelOverride;
-      break;
-    case 'openai-compat':
-      // OpenAI, Gemini (OpenAI-compat endpoint), OpenRouter, LM Studio, Ollama —
-      // one client, distinguished only by base URL + key + model.
-      process.env.LOCAL_LLM = '1';
-      if (baseURL)       process.env.LOCAL_LLM_URL   = baseURL;
-      if (modelOverride) process.env.LOCAL_LLM_MODEL = modelOverride;
-      if (apiKey)        process.env.LLM_API_KEY     = apiKey;
-      break;
-    case 'mock':
-      process.env.MOCK_LLM = '1';
-      break;
-    default:
-      res.status(400).json({ error: `Unknown type: ${type}` });
-      return;
+  // Clear connection first so a failed switch never leaves a stale "connected".
+  if (role === 'operator' && idx === 0) {
+    clearConnection();
+    applyProviderEnv(null);
   }
 
-  res.json({ ok: true, type });
+  if (!type || !['claude', 'openai-compat', 'mock'].includes(type)) {
+    res.status(400).json({ error: `Unknown type: ${type}` });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  let provider: RoleProvider;
+
+  try {
+    if (type === 'mock') {
+      provider = {
+        type: 'mock',
+        connected: true,
+        kind: 'mock',
+        label: 'mock fixture (URL Shortener Library — prompt is ignored)',
+        verifiedAt: now,
+      };
+    } else if (type === 'openai-compat') {
+      const url = String(baseURL || process.env.LOCAL_LLM_URL || 'http://localhost:1234/v1');
+      const v = await verifyOpenAiCompat(url, apiKey);
+      if (!v.ok) {
+        res.status(400).json({ error: v.error });
+        return;
+      }
+      const label = modelOverride ? `${modelOverride} @ ${url.replace(/\/$/, '')}` : v.model;
+      // FOLLOW-THE-LOADED-MODEL: no auto-pin. The user's load button in LM
+      // Studio decides the model, resolved fresh per job and recorded per
+      // call — loud, never silent. An explicit modelOverride remains the
+      // deliberate hard-pin path.
+      provider = {
+        type: 'openai-compat',
+        baseURL: url,
+        model: modelOverride || undefined,
+        apiKey: apiKey || undefined,
+        connected: true,
+        kind: isPrivateHost(url) ? 'local' : 'cloud',
+        label,
+        verifiedAt: now,
+      };
+    } else {
+      const key = String(apiKey || process.env.ANTHROPIC_API_KEY || '');
+      const v = await verifyClaude(key);
+      if (!v.ok) {
+        res.status(400).json({ error: v.error });
+        return;
+      }
+      const model = String(modelOverride || process.env.RHA_MODEL || getConfig().model || '').trim();
+      if (!model) {
+        res.status(400).json({ error: 'modelOverride required for Claude (no phantom default)' });
+        return;
+      }
+      provider = {
+        type: 'claude',
+        model,
+        apiKey: key,
+        connected: true,
+        kind: 'cloud',
+        label: model,
+        verifiedAt: now,
+      };
+    }
+  } catch (e) {
+    res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+    return;
+  }
+
+  setRoleProvider(role, provider, idx);
+
+  const topo = classifyTopology();
+  if (topo.kind === 'invalid') {
+    // Keep the assignment but surface the topology error so UI can block Save.
+    res.json({
+      ok: true, type, role, index: idx,
+      model: provider.label ?? provider.model,
+      topology: topo,
+    });
+  } else if (role === 'operator' && idx === 0) {
+    applyProviderEnv(provider);
+    setConnection({
+      type: provider.type,
+      kind: provider.kind,
+      model: provider.label ?? provider.model ?? null,
+      verifiedAt: now,
+      role: 'operator',
+    });
+    res.json({ ok: true, type, role, index: idx, model: provider.label ?? provider.model, topology: topo });
+  } else {
+    res.json({ ok: true, type, role, index: idx, model: provider.label ?? provider.model, topology: topo });
+  }
+});
+
+app.get('/api/providers', (_req, res) => {
+  res.json({ ...getProvidersPublic(), topology: classifyTopology() });
+});
+
+app.post('/api/providers/supervisor', (req, res) => {
+  setSupervisorEnabled(Boolean(req.body?.enabled));
+  res.json({ ...getProvidersPublic(), topology: classifyTopology() });
+});
+
+app.post('/api/providers/advanced', (req, res) => {
+  setAdvancedMode(Boolean(req.body?.enabled));
+  res.json({ ...getProvidersPublic(), topology: classifyTopology() });
+});
+
+app.post('/api/providers/modes', (req, res) => {
+  setSupervisorModes(req.body ?? {});
+  res.json({ ...getProvidersPublic(), topology: classifyTopology() });
+});
+
+app.post('/api/providers/reset', (_req, res) => {
+  resetToSolo();
+  const op = primaryOperator();
+  if (op?.connected) {
+    applyProviderEnv(op);
+    setConnection({
+      type: op.type, kind: op.kind,
+      model: op.label ?? op.model ?? null,
+      verifiedAt: op.verifiedAt ?? new Date().toISOString(),
+      role: 'operator',
+    });
+  } else {
+    clearConnection();
+    applyProviderEnv(null);
+  }
+  res.json({ ...getProvidersPublic(), topology: classifyTopology() });
+});
+
+/** User-facing runtime config (same store as admin Part F). */
+app.get('/api/config', (_req, res) => {
+  res.json(getConfigStatus());
+});
+
+app.post('/api/config', (req, res) => {
+  try {
+    const patch = validateConfigPatch(req.body ?? {});
+    const effective = writeConfigOverrides(patch);
+    res.json({ ok: true, effective });
+  } catch (e) {
+    res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post('/api/config/roles/:role', (req, res) => {
+  const role = req.params.role as ConfigRole;
+  if (!CONFIG_ROLES.includes(role)) {
+    res.status(400).json({ error: `role must be one of ${CONFIG_ROLES.join('|')}` });
+    return;
+  }
+  try {
+    writeRoleKnobs(role, req.body ?? {});
+    res.json({ ok: true, ...getConfigStatus() });
+  } catch (e) {
+    res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post('/api/config/reset', (_req, res) => {
+  res.json({ ok: true, effective: resetConfigOverrides() });
 });
 
 /** Deterministic fingerprint of the bundled (or override) extension for mismatch UI. */
@@ -276,6 +464,7 @@ app.get('/api/app.zip', (_req, res) => {
       '-x', 'node_modules/*', '-x', '*/node_modules/*',
       '-x', '.git/*', '-x', 'workspaces/*', '-x', 'data/*',
       '-x', '.env', '-x', '*.log', '-x', '.DS_Store', '-x', '*/.DS_Store',
+      '-x', 'web/public/landing.html', '-x', 'web/public/privacy.html',
     ], { cwd: ROOT, timeout: 120_000 });
   } catch (e) {
     res.status(500).json({ error: `zip failed: ${e instanceof Error ? e.message : String(e)}` });
@@ -292,8 +481,17 @@ app.post('/api/jobs', (req, res) => {
     res.status(400).json({ error: 'prompt is required' });
     return;
   }
-  const state = manager.create(prompt, Boolean(req.body?.autopilot));
-  res.status(201).json(publicState(state));
+  try {
+    // An omitted autopilot flag falls back to config `autopilotDefault` — the
+    // config is the policy; clients that predate the flag must not silently
+    // downgrade a run to supervised (it parks at awaiting-ir-approval, which
+    // reads as "stopped at Compile"). Explicit false still means supervised.
+    const autopilot = resolveJobAutopilot(req.body?.autopilot, getConfig().autopilotDefault);
+    const state = manager.create(prompt, autopilot);
+    res.status(201).json(publicState(state));
+  } catch (e) {
+    res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+  }
 });
 
 app.get('/api/jobs', (_req, res) => {
@@ -315,17 +513,25 @@ app.delete('/api/jobs/:id', (req, res) => {
 });
 
 app.patch('/api/jobs/:id', (req, res) => {
-  const title = String(req.body?.title ?? '').trim();
-  if (!title) {
-    res.status(400).json({ error: 'title is required' });
+  const body = req.body ?? {};
+  const hasFlags = typeof body.starred === 'boolean' || typeof body.pinned === 'boolean';
+  const title = typeof body.title === 'string' ? body.title.trim() : '';
+  if (!hasFlags && !title) {
+    res.status(400).json({ error: 'title, starred, and/or pinned required' });
     return;
   }
-  const out = manager.rename(req.params.id, title);
+  const out = hasFlags || title
+    ? manager.setFlags(req.params.id, {
+        starred: typeof body.starred === 'boolean' ? body.starred : undefined,
+        pinned: typeof body.pinned === 'boolean' ? body.pinned : undefined,
+        title: title || undefined,
+      })
+    : { ok: false as const, error: 'nothing to update' };
   if (!out.ok) {
     res.status(404).json({ error: out.error });
     return;
   }
-  res.json({ ok: true });
+  res.json({ ok: true, job: manager.get(req.params.id) });
 });
 
 app.put('/api/jobs/order', (req, res) => {
@@ -367,6 +573,19 @@ app.post('/api/jobs/:id/override', (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/jobs/:id/gate/approve', (req, res) => {
+  const body = req.body ?? {};
+  const out = manager.approveGateFeatures(req.params.id, {
+    all: Boolean(body.all),
+    features: Array.isArray(body.features) ? body.features.map(String) : undefined,
+  });
+  if (!out.ok) {
+    res.status(out.error === 'job not found' ? 404 : 409).json({ error: out.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
 app.post('/api/jobs/:id/approve', (req, res) => {
   const gate = req.body?.gate;
   if (gate !== 'ir' && gate !== 'build') {
@@ -376,6 +595,54 @@ app.post('/api/jobs/:id/approve', (req, res) => {
   const out = manager.approve(req.params.id, gate);
   if (!out.ok) {
     res.status(409).json({ error: out.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+/**
+ * Attach a synced project folder (full-mode sync: substrate + git) as a live
+ * workspace. Self-host path — the folder must be readable by this server.
+ */
+app.post('/api/projects/attach', (req, res) => {
+  const p = String((req.body as { path?: string } | undefined)?.path ?? '').trim();
+  if (!p) {
+    res.status(400).json({ error: 'path required' });
+    return;
+  }
+  const out = manager.attach(p);
+  if (!out.ok) {
+    res.status(400).json({ error: out.error });
+    return;
+  }
+  res.json(out);
+});
+
+app.post('/api/jobs/:id/resume', (req, res) => {
+  const out = manager.resume(req.params.id);
+  if (!out.ok) {
+    res.status(out.error === 'job not found' ? 404 : 409).json({ error: out.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/jobs/:id/recompute', (req, res) => {
+  const out = manager.recompute(req.params.id, {
+    featureId: req.body?.featureId,
+    spec: req.body?.spec,
+  });
+  if (!out.ok) {
+    res.status(out.error === 'job not found' ? 404 : 409).json({ error: out.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/jobs/:id/add-features', (req, res) => {
+  const out = manager.addFeatures(req.params.id, String(req.body?.prompt ?? ''));
+  if (!out.ok) {
+    res.status(out.error === 'job not found' ? 404 : 409).json({ error: out.error });
     return;
   }
   res.json({ ok: true });
@@ -400,6 +667,59 @@ app.get('/api/jobs/:id/debug.jsonl', (req, res) => {
     return;
   }
   res.type('application/x-ndjson').download(file, `rha-debug-${state!.id}.jsonl`);
+});
+
+// Deployable file manifest + raw bytes for extension folder-sync (no zip).
+app.get('/api/jobs/:id/deploy-manifest', (req, res) => {
+  const state = manager.get(req.params.id);
+  if (!state || !fs.existsSync(state.workspaceDir)) {
+    res.status(404).json({ error: 'no workspace for this job' });
+    return;
+  }
+  const q = String(req.query.mode ?? '');
+  const mode = q === 'deployable' || q === 'full' ? q
+    : (req.query.ledger === '1' || req.query.ledger === 'true') ? 'full'
+    : getConfig().syncMode;
+  const files = listDeployableFiles(state.workspaceDir, { mode });
+  res.json({
+    jobId: state.id,
+    mode,
+    files,
+    totalBytes: files.reduce((n, f) => n + f.size, 0),
+  });
+});
+
+app.get('/api/jobs/:id/deploy-file', (req, res) => {
+  const state = manager.get(req.params.id);
+  if (!state || !fs.existsSync(state.workspaceDir)) {
+    res.status(404).json({ error: 'no workspace for this job' });
+    return;
+  }
+  const rel = String(req.query.path ?? '');
+  try {
+    assertSafeRelPath(rel);
+  } catch (e) {
+    res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+    return;
+  }
+  const allowed = new Set(
+    listDeployableFiles(state.workspaceDir, { mode: getConfig().syncMode }).map(f => f.path),
+  );
+  if (!allowed.has(rel)) {
+    res.status(404).json({ error: 'file not in deployable set' });
+    return;
+  }
+  const abs = path.join(state.workspaceDir, rel);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+    res.status(404).json({ error: 'file missing' });
+    return;
+  }
+  const buf = fs.readFileSync(abs);
+  const hash = createHash('sha256').update(buf).digest('hex');
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('X-Content-SHA256', hash);
+  res.setHeader('X-Rel-Path', rel);
+  res.send(buf);
 });
 
 // Export the artifact: the full workspace including tests, .supergit and the
@@ -455,20 +775,133 @@ function publicState(state: ReturnType<JobManager['get']> & object) {
 }
 
 // --- static web UI ---------------------------------------------------------
+// License docs linked from landing (not part of the built SPA bundle).
+app.get('/COMMERCIAL-LICENSE.md', (_req, res) => {
+  res.type('text/markdown').sendFile(path.join(ROOT, 'COMMERCIAL-LICENSE.md'));
+});
+app.get('/LICENSE', (_req, res) => {
+  res.type('text/plain').sendFile(path.join(ROOT, 'LICENSE'));
+});
+
 const webDist = path.join(ROOT, 'web', 'dist');
+const bundleFreshness = webBundleFreshness(ROOT);
+if (bundleFreshness.stale) {
+  // eslint-disable-next-line no-console
+  console.warn(`\n⚠  ${STALE_BUNDLE_MSG}\n`);
+}
+
+function sendSpaIndex(res: express.Response): void {
+  const indexPath = path.join(webDist, 'index.html');
+  if (!fs.existsSync(indexPath)) {
+    res.status(503).type('text').send(STALE_BUNDLE_MSG);
+    return;
+  }
+  if (bundleFreshness.stale) res.setHeader('X-RHA-Stale-Bundle', '1');
+  let html = fs.readFileSync(indexPath, 'utf8');
+  if (bundleFreshness.stale) html = injectStaleBanner(html);
+  res.type('html').send(html);
+}
+
 if (fs.existsSync(webDist)) {
-  app.use(express.static(webDist));
+  // index: false — we serve index.html ourselves so a stale banner / header
+  // can be injected when web/src is newer than web/dist.
+  app.get(['/', '/index.html'], (_req, res) => sendSpaIndex(res));
+  app.use(express.static(webDist, { index: false }));
+  // Also serve public HTML that vite copies / that lives beside dist.
+  app.use(express.static(path.join(ROOT, 'web', 'public')));
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api/')) {
-      res.sendFile(path.join(webDist, 'index.html'));
+      sendSpaIndex(res);
     } else {
       next();
     }
   });
+} else if (bundleFreshness.stale) {
+  app.get(['/', '/index.html'], (_req, res) => {
+    res.setHeader('X-RHA-Stale-Bundle', '1');
+    res.status(503).type('text').send(STALE_BUNDLE_MSG);
+  });
 }
 
-app.listen(PORT, () => {
-  const mode = process.env.MOCK_LLM === '1' ? 'MOCK' : 'LIVE';
-  // eslint-disable-next-line no-console
-  console.log(`rha-wrapper listening on http://localhost:${PORT} [${mode} llm, model ${process.env.RHA_MODEL || 'claude-opus-4-8'}]`);
+async function bootstrapConnectionFromEnv(): Promise<void> {
+  // SET 23e — MOCK_LLM=1 takes absolute precedence over persisted providers.json.
+  // Mock mode exists to keep tests/dev off real compute; a connected vault must
+  // not silently win over an explicit mock env flag.
+  if (process.env.MOCK_LLM === '1') {
+    const now = new Date().toISOString();
+    const p: RoleProvider = {
+      type: 'mock', connected: true, kind: 'mock',
+      label: 'mock fixture (URL Shortener Library — prompt is ignored)', verifiedAt: now,
+    };
+    setRoleProvider('operator', p);
+    applyProviderEnv(p);
+    setConnection({ type: 'mock', kind: 'mock', model: p.label!, verifiedAt: now, role: 'operator' });
+    return;
+  }
+
+  // Prefer already-persisted verified operator.
+  const existing = primaryOperator();
+  if (existing?.connected && existing.label) {
+    applyProviderEnv(existing);
+    setConnection({
+      type: existing.type,
+      kind: existing.kind,
+      model: existing.label,
+      verifiedAt: existing.verifiedAt ?? new Date().toISOString(),
+      role: 'operator',
+    });
+    return;
+  }
+
+  if (process.env.LOCAL_LLM === '1') {
+    const url = process.env.LOCAL_LLM_URL || 'http://localhost:1234/v1';
+    const v = await verifyOpenAiCompat(url, process.env.LLM_API_KEY);
+    if (v.ok) {
+      const now = new Date().toISOString();
+      const label = process.env.LOCAL_LLM_MODEL
+        ? `${process.env.LOCAL_LLM_MODEL} @ ${url.replace(/\/$/, '')}`
+        : v.model;
+      const p: RoleProvider = {
+        type: 'openai-compat',
+        baseURL: url,
+        model: process.env.LOCAL_LLM_MODEL,
+        apiKey: process.env.LLM_API_KEY,
+        connected: true,
+        kind: 'local',
+        label,
+        verifiedAt: now,
+      };
+      setRoleProvider('operator', p);
+      applyProviderEnv(p);
+      setConnection({ type: 'openai-compat', kind: 'local', model: label, verifiedAt: now, role: 'operator' });
+    }
+    return;
+  }
+
+  // Claude: only connect when both key AND an explicit model are present — never invent a default.
+  const key = process.env.ANTHROPIC_API_KEY;
+  const model = process.env.RHA_MODEL?.trim();
+  if (key && model) {
+    const v = await verifyClaude(key);
+    if (v.ok) {
+      const now = new Date().toISOString();
+      const p: RoleProvider = {
+        type: 'claude', model, apiKey: key, connected: true, kind: 'cloud', label: model, verifiedAt: now,
+      };
+      setRoleProvider('operator', p);
+      applyProviderEnv(p);
+      setConnection({ type: 'claude', kind: 'cloud', model, verifiedAt: now, role: 'operator' });
+    }
+  }
+}
+
+void bootstrapConnectionFromEnv().then(() => {
+  loadLessons();
+  app.listen(PORT, () => {
+    const conn = getConnection();
+    const mode = conn.type === 'mock' ? 'MOCK' : conn.connected ? 'LIVE' : 'IDLE';
+    const modelLabel = conn.model || '(none configured)';
+    // eslint-disable-next-line no-console
+    console.log(`rha-wrapper listening on http://localhost:${PORT} [${mode} llm, model ${modelLabel}]`);
+  });
 });

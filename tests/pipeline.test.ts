@@ -5,8 +5,11 @@ import {
   depthOf,
   dependentsOf,
   extractCases,
+  isSpecCollapse,
   mapLimit,
   mergeStubsByPath,
+  offendingFeatureIds,
+  preSanitizeSpec,
   topoOrder,
   validateSpec,
   validateTestFile,
@@ -171,5 +174,59 @@ describe('IR gate', () => {
     const src = `it('does a thing', () => {}); it('edge: boundary', () => {}); it('integration: wired', () => {});`;
     const cases = extractCases('F1', src);
     expect(cases.map(c => c.kind)).toEqual(['behavior', 'edge', 'integration']);
+  });
+});
+
+describe('Part P — spec gate collapse / pre-sanitize', () => {
+  it('preSanitizeSpec strips tests/ from files, normalizes testFile, fills missing stubs', () => {
+    const spec: FeatureSpec = {
+      title: 't',
+      prompt: 'p',
+      features: [feature({
+        id: 'F1',
+        files: ['src/a.ts', 'tests/f1.test.ts', 'src/a.ts'],
+        testFile: 'f1-wrong.ts',
+        stubs: [],
+      })],
+    };
+    preSanitizeSpec(spec);
+    expect(spec.features[0].files).toEqual(['src/a.ts']);
+    expect(spec.features[0].testFile.startsWith('tests/')).toBe(true);
+    expect(spec.features[0].stubs.map(s => s.path)).toEqual(['src/a.ts']);
+    expect(validateSpec(spec).filter(p => p.includes('no interface stub'))).toEqual([]);
+  });
+
+  it('preSanitizeSpec rewrites bare dep tokens onto unique feature ids', () => {
+    const spec: FeatureSpec = {
+      title: 't',
+      prompt: 'p',
+      features: [
+        feature({ id: 'F2_shell', name: 'shell', files: ['src/shell.ts'] }),
+        feature({ id: 'F10_render', name: 'render', files: ['src/render.ts'] }),
+        feature({
+          id: 'F40_x',
+          name: 'x',
+          deps: ['F2', 'F10'],
+          files: ['src/x.ts'],
+        }),
+      ],
+    };
+    preSanitizeSpec(spec);
+    const f40 = spec.features.find(f => f.id === 'F40_x')!;
+    expect(f40.deps).toEqual(['F2_shell', 'F10_render']);
+    expect(validateSpec(spec).filter(p => /depends on unknown/.test(p))).toEqual([]);
+  });
+
+  it('isSpecCollapse rejects any shrink below the floor', () => {
+    expect(isSpecCollapse(40, 1)).toBe(true);
+    expect(isSpecCollapse(40, 40)).toBe(false);
+    expect(isSpecCollapse(4, 4)).toBe(false);
+  });
+
+  it('offendingFeatureIds maps problem strings to feature ids', () => {
+    expect(offendingFeatureIds(
+      ['F2: no edge cases', 'file src/x.ts owned by both F1 and F3', 'F4 depends on unknown F9'],
+      ['F1', 'F2', 'F3', 'F4'],
+    ).sort()).toEqual(['F1', 'F2', 'F3', 'F4']);
   });
 });

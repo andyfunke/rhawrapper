@@ -1,0 +1,10 @@
+{
+  "generatedAt": "2026-07-26T17:02:32.452Z",
+  "downloads": 11,
+  "runsExecuted": 33,
+  "runsSucceeded": 3,
+  "runsFailed": 22,
+  "provenance": [
+    "telemetry:data/telemetry.json"
+  ]
+}

@@ -15,6 +15,7 @@
  */
 import type {
   DebugSink,
+  DrawOpts,
   FeatureNode,
   FeatureSpec,
   GeneratedFile,
@@ -475,11 +476,16 @@ const MOCK_TOKENS: Record<LlmCallRecord['op'], [number, number]> = {
   build: [2500, 1400],
   repair: [3000, 800],
   fixStub: [600, 400],
+  vanilla: [4000, 2000],
+  referee: [1500, 800],
 };
 
 export class MockLlm implements LlmClient {
   // onDebug accepted for makeLlm uniformity; the mock has no real LLM I/O to trace.
   constructor(private onUsage?: UsageSink, _onDebug?: DebugSink) {}
+
+  /** Features that already received an initial (buggy) build — next draw heals. */
+  private builtOnce = new Set<string>();
 
   private meter(op: LlmCallRecord['op'], featureId: string | null) {
     const [inp, out] = MOCK_TOKENS[op];
@@ -496,7 +502,7 @@ export class MockLlm implements LlmClient {
     });
   }
 
-  async enumerateFeatures(_prompt: string): Promise<import('../core/types').FeatureCandidate[]> {
+  async enumerateFeatures(_prompt: string, _opts?: DrawOpts): Promise<import('../core/types').FeatureCandidate[]> {
     this.meter('encode', null);
     return [
       { name: 'URL shortening', scope: 'shorten a long URL to a short code and resolve it back' },
@@ -505,17 +511,22 @@ export class MockLlm implements LlmClient {
     ];
   }
 
-  async probeFeature(_candidate: import('../core/types').FeatureCandidate): Promise<import('../core/types').FeatureProbe> {
+  async probeFeature(_candidate: import('../core/types').FeatureCandidate, _opts?: DrawOpts): Promise<import('../core/types').FeatureProbe> {
     this.meter('encode', null);
     // The fixture is internally sufficient — every feature is clear.
     return { clear: true, assertion: 'shorten(url) returns a code; expand(code) returns url', question: '' };
   }
 
-  async fixStub(_path: string, content: string, _diagnostics: string): Promise<string> {
-    return content;
+  async fixStub(
+    _path: string,
+    _ctx: { diagnostics: string; callingLines?: string; contractText?: string; checkedIdioms?: string },
+    _opts?: DrawOpts,
+  ): Promise<string> {
+    // Mock has no broken stubs to regenerate — return a minimal throwing stub.
+    return `export function __mockStub(): never { throw new Error('stub: not implemented'); }\n`;
   }
 
-  async encodeFeatures(prompt: string, _stubFeedback?: string): Promise<FeatureSpec> {
+  async encodeFeatures(prompt: string, _stubFeedback?: string, _opts?: DrawOpts): Promise<FeatureSpec> {
     this.meter('encode', null);
     return {
       title: 'URL Shortener Library',
@@ -532,7 +543,27 @@ export class MockLlm implements LlmClient {
     };
   }
 
-  async generateTests(_spec: FeatureSpec, feature: FeatureNode): Promise<{ content: string; parts?: undefined }> {
+  async repairFeatures(
+    spec: FeatureSpec,
+    offendingIds: string[],
+    _problems: string[],
+    _opts?: DrawOpts,
+  ): Promise<FeatureNode[]> {
+    this.meter('encode', null);
+    // Echo the requested features unchanged (fixtures are already valid).
+    const want = new Set(offendingIds);
+    return spec.features.filter(f => want.has(f.id)).map(f => ({
+      ...f,
+      deps: [...f.deps],
+      files: [...f.files],
+      edgeCases: [...f.edgeCases],
+      exports: f.exports.map(e => ({ ...e })),
+      envVars: [...f.envVars],
+      stubs: f.stubs.map(s => ({ ...s })),
+    }));
+  }
+
+  async generateTests(_spec: FeatureSpec, feature: FeatureNode, _feedback?: string, _opts?: DrawOpts): Promise<{ content: string; parts?: undefined }> {
     this.meter('ir', feature.id);
     const t = TESTS[feature.id];
     if (!t) throw new Error(`mock has no IR fixture for ${feature.id}`);
@@ -544,28 +575,68 @@ export class MockLlm implements LlmClient {
   async fixTestCases(
     _spec: FeatureSpec,
     _feature: FeatureNode,
-    brokenCases: { name: string; kind: 'behavior' | 'edge' | 'integration'; body: string; errors: string[] }[],
+    _brokenCases: { name: string; kind: 'behavior' | 'edge' | 'integration'; errors: string[] }[],
     _importErrors: string[],
     _currentImports: { from: string; symbols: string[] }[],
+    _opts?: DrawOpts,
   ): Promise<{ imports?: { from: string; symbols: string[] }[]; cases: { name: string; kind: 'behavior' | 'edge' | 'integration'; body: string }[] }> {
-    // Mock fixtures never fail the gate; echo the cases unchanged for interface parity.
-    return { cases: brokenCases.map(c => ({ name: c.name, kind: c.kind, body: c.body })) };
+    // Planned case names ≠ fixture it() titles. Return nothing so the runner
+    // falls through to generateTests and freezes the whole mock fixture.
+    return { cases: [] };
   }
 
   async generateImplementation(
     _spec: FeatureSpec,
     feature: FeatureNode,
+    _frozenTest: string,
+    _dependencyContext: GeneratedFile[],
+    _opts?: DrawOpts,
   ): Promise<GeneratedFile[]> {
     this.meter('build', feature.id);
+    // Fresh-from-contract heal: after the first (intentionally buggy) build,
+    // subsequent draws return the repaired fixture — same doctrine as the old
+    // repair() path, without ever embedding the broken impl in a prompt.
+    if (this.builtOnce.has(feature.id) && REPAIR_OUTPUT[feature.id]) {
+      return REPAIR_OUTPUT[feature.id].map(f => ({ ...f }));
+    }
+    this.builtOnce.add(feature.id);
     const files = BUILD_OUTPUT[feature.id];
     if (!files) throw new Error(`mock has no build fixture for ${feature.id}`);
     return files.map(f => ({ ...f }));
   }
 
-  async repair(input: RepairInput): Promise<GeneratedFile[]> {
+  async repair(input: RepairInput, _opts?: DrawOpts): Promise<GeneratedFile[]> {
     this.meter('repair', input.feature.id);
     const files = REPAIR_OUTPUT[input.feature.id];
     if (!files) throw new Error(`mock has no repair fixture for ${input.feature.id}`);
     return files.map(f => ({ ...f }));
+  }
+
+  /** SET 13 — exactly one metered call; returns a tiny self-tested artifact. */
+  async vanillaDraw(_prompt: string): Promise<{
+    title: string;
+    files: GeneratedFile[];
+    tests: GeneratedFile[];
+  }> {
+    this.meter('vanilla', null);
+    return {
+      title: 'Vanilla Greeter',
+      files: [{
+        path: 'src/greet.ts',
+        content: `export function greet(name: string): string {\n  return 'hello ' + name;\n}\n`,
+      }],
+      tests: [{
+        path: 'tests/greet.test.ts',
+        content: `import { describe, it, expect } from 'vitest';
+import { greet } from '../src/greet';
+
+describe('greet', () => {
+  it('greets', () => {
+    expect(greet('a')).toBe('hello a');
+  });
+});
+`,
+      }],
+    };
   }
 }

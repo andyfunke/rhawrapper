@@ -92,6 +92,7 @@ export type LedgerNodeType =
   | 'result'   // verification result (test run / detector sweep)
   | 'error'    // localized error node
   | 'repair'   // bounded repair applied
+  | 'lesson'   // documented resolution idiom (substrate + data/lessons.jsonl)
   | 'edge';    // forward dependency pointer (from -> to), append-only
 
 export interface LedgerRow {
@@ -161,6 +162,11 @@ export type JobPhase =
   | 'healing'       // Phase D: RHA (automatic)
   | 'complete'
   | 'failed'
+  /**
+   * Mid-phase server stop / operator interrupt. Workspace + ledger preserved;
+   * resumable via POST /api/jobs/:id/resume. Reserved vs `failed` (dead-end / SEV1).
+   */
+  | 'interrupted'
   /**
    * Terminal ANALYSIS outcome, not an error: the prompt is not demarcated
    * into features clearly enough to compile. RHA does not synthesize NL into
@@ -243,7 +249,7 @@ export interface JobReport {
 /** Token expenditure of a single LLM call. */
 export interface LlmCallRecord {
   ts: string;
-  op: 'encode' | 'ir' | 'build' | 'repair' | 'fixStub';
+  op: 'encode' | 'ir' | 'build' | 'repair' | 'fixStub' | 'vanilla' | 'referee';
   featureId: string | null;
   model: string;
   ms: number;
@@ -251,6 +257,18 @@ export interface LlmCallRecord {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Part N: which role performed the call (default operator when unset). */
+  role?: 'operator' | 'supervisor' | 'pool';
+  /** Pool slot index when role === 'pool'. */
+  poolIdx?: number;
+  /** Provider type label for KPI splits. */
+  provider?: string;
+  /** SET 22b — tokens/sec for this call (in+out over wall ms). */
+  tokensPerSec?: number;
+  /** SET 22b — transport retries before success. */
+  retries?: number;
+  /** SET 22a — desync reissues of the identical call. */
+  reissues?: number;
 }
 
 export type UsageSink = (record: LlmCallRecord) => void;
@@ -286,6 +304,23 @@ export interface JobEvent {
   data: Record<string, unknown>;
 }
 
+/**
+ * One escalation, from ANY gate, with honest provenance: which gate raised
+ * it, its own diagnostics, and — when the feature was excluded only because a
+ * dependency was excluded — the feature it was collateral of. The report must
+ * never launder a spec-gate cascade through IR-gate language, and collateral
+ * must never read as a defect.
+ */
+export interface EscalationRecord {
+  featureId: string;
+  featureName: string;
+  diagnostics: string[];
+  /** Gate of origin. Absent on records persisted before provenance existed → treat as 'ir'. */
+  gate?: 'spec' | 'stub' | 'ir';
+  /** Set when excluded solely as a dependent of this feature id — no defect of its own. */
+  collateralOf?: string;
+}
+
 export interface JobState {
   id: string;
   title: string;
@@ -319,10 +354,23 @@ export interface JobState {
    * feature no longer kills the whole job — suites are independent given the
    * frozen stubs, so an unfixable one escalates alone.
    */
-  irEscalations: { featureId: string; featureName: string; diagnostics: string[] }[];
+  irEscalations: EscalationRecord[];
   error: string | null;
   events: JobEvent[];
   llmUsage: LlmCallRecord[];
+  /**
+   * When phase is `interrupted`, the mid-phase that was cut short — used by
+   * resume() to re-enter the correct pipeline stage. Cleared on successful resume.
+   */
+  resumeFrom?: JobPhase | null;
+  /** Part U1: cosmetic favorite / filter bookmark. */
+  starred?: boolean;
+  /** Part U1: living project — unlocks iterate-in-place UI. */
+  pinned?: boolean;
+  /** Attached from an external synced folder — workspace lives outside workspaces/. */
+  attached?: boolean;
+  /** Part U3: last scaffolding warning (external edits), if any. */
+  scaffoldWarning?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -370,17 +418,37 @@ export interface LlmClient {
    * describing each). No judgment — just the split, done once over the whole
    * prompt so per-feature probes can run on small, isolated context.
    */
-  enumerateFeatures(prompt: string): Promise<FeatureCandidate[]>;
+  enumerateFeatures(prompt: string, opts?: DrawOpts): Promise<FeatureCandidate[]>;
   /**
    * Phase 0b: the BOUNDED input-gate unit. Judge ONE feature from its own
    * text alone. Small context keeps a weak model coherent; cheap enough to
    * resample for variance. Returns clear + an assertion, or a single question.
+   * `opts.temperature` walks the decorrelation ladder across probe retries.
    */
-  probeFeature(candidate: FeatureCandidate): Promise<FeatureProbe>;
+  probeFeature(candidate: FeatureCandidate, opts?: DrawOpts): Promise<FeatureProbe>;
   /** Phase A: prompt -> feature-coded spec. `stubFeedback` carries tsc diagnostics on a retry. */
-  encodeFeatures(prompt: string, stubFeedback?: string): Promise<FeatureSpec>;
-  /** Phase A repair: fix ONE broken interface stub file (bounded — syntax/imports only). */
-  fixStub(path: string, content: string, diagnostics: string): Promise<string>;
+  encodeFeatures(prompt: string, stubFeedback?: string, opts?: DrawOpts): Promise<FeatureSpec>;
+  /**
+   * Phase A bounded repair: fix ONLY the listed offending features' fields;
+   * every other feature must remain untouched by the caller. Never returns a
+   * smaller feature set — collapse is rejected upstream.
+   */
+  repairFeatures(
+    spec: FeatureSpec,
+    offendingIds: string[],
+    problems: string[],
+    opts?: DrawOpts,
+  ): Promise<FeatureNode[]>;
+  /**
+   * Phase A repair: regenerate ONE interface stub from diagnostics + context.
+   * Fresh-only: never pass the broken stub body — `ctx` carries diagnostics,
+   * calling lines, contract text, and checked idioms.
+   */
+  fixStub(
+    path: string,
+    ctx: { diagnostics: string; callingLines?: string; contractText?: string; checkedIdioms?: string },
+    opts?: DrawOpts,
+  ): Promise<string>;
   /**
    * Phase B: feature spec + interface stubs -> a vitest suite. Returns the
    * assembled file AND its structured parts (imports + cases) so a later gate
@@ -397,9 +465,10 @@ export interface LlmClient {
   fixTestCases(
     spec: FeatureSpec,
     feature: FeatureNode,
-    brokenCases: { name: string; kind: IRCaseGen['kind']; body: string; errors: string[] }[],
+    brokenCases: { name: string; kind: IRCaseGen['kind']; errors: string[] }[],
     importErrors: string[],
     currentImports: IRImport[],
+    opts?: DrawOpts,
   ): Promise<{ imports?: IRImport[]; cases: IRCaseGen[] }>;
   /** Phase C: frozen tests + spec -> implementation files for ONE feature. */
   generateImplementation(
@@ -409,8 +478,12 @@ export interface LlmClient {
     dependencyContext: GeneratedFile[],
     opts?: DrawOpts,
   ): Promise<GeneratedFile[]>;
-  /** Phase D: bounded repair for one error node. */
-  repair(input: RepairInput): Promise<GeneratedFile[]>;
+  /**
+   * Phase D: bounded repair for one error node.
+   * `opts` is plumbed for interface uniformity; RHA keeps per-attempt repair
+   * anchored (error context) — freshness enters via the entropy-reset path.
+   */
+  repair(input: RepairInput, opts?: DrawOpts): Promise<GeneratedFile[]>;
 }
 
 export interface RepairInput {

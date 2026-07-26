@@ -1,0 +1,487 @@
+/**
+ * In-memory execution of a frozen suite against the built artifact — the
+ * authenticate step of Tier 1, with no vitest and no filesystem.
+ *
+ * buildTestProgram() emits a SELF-CONTAINED JavaScript program string:
+ * every module (implementation + suite) transpiled by sucrase to CJS, a
+ * micro vitest-compatible harness (describe/it/expect), and a module linker.
+ * The string form matters: extension pages may not eval, so the extension
+ * ships it to a sandboxed page (manifest "sandbox") where dynamic code is
+ * legal; Node tests run the same string under new Function(). One program,
+ * two hosts, identical semantics.
+ */
+import { transform } from 'sucrase';
+import type { GeneratedFile } from '../core/types';
+
+export interface SuiteRunResult {
+  total: number;
+  failures: { name: string; message: string }[];
+  /** Set when the program itself failed (syntax, import, harness) — not a case failure. */
+  crashed?: string;
+}
+
+export type SuiteRunner = (files: GeneratedFile[], test: GeneratedFile) => Promise<SuiteRunResult>;
+
+/** The micro-harness: describe/it/expect subset the IR doctrine allows. */
+const HARNESS = String.raw`
+const __cases = [];
+const __beforeEach = [];
+const __afterEach = [];
+const __names = [];
+function describe(name, fn) { __names.push(name); try { fn(); } finally { __names.pop(); } }
+describe.skip = () => {};
+function it(name, fn) { __cases.push({ name: [...__names, name].join(' > '), fn }); }
+it.skip = () => {};
+const test = it;
+function beforeEach(fn) { __beforeEach.push(fn); }
+function afterEach(fn) { __afterEach.push(fn); }
+
+function __fmt(v) {
+  try {
+    if (typeof v === 'string') return JSON.stringify(v);
+    if (v instanceof Error) return String(v);
+    return JSON.stringify(v, (_k, x) => x instanceof Map ? { __map: [...x] } : x instanceof Set ? { __set: [...x] } : x);
+  } catch { return String(v); }
+}
+function __deepEq(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b) return false;
+  if (a == null || b == null) return a === b;
+  if (typeof a !== 'object') return false;
+  if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  if (a instanceof Map || b instanceof Map) {
+    if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false;
+    for (const [k, v] of a) { if (!b.has(k) || !__deepEq(v, b.get(k))) return false; }
+    return true;
+  }
+  if (a instanceof Set || b instanceof Set) {
+    if (!(a instanceof Set && b instanceof Set) || a.size !== b.size) return false;
+    for (const v of a) { if (![...b].some(x => __deepEq(v, x))) return false; }
+    return true;
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  return ka.every(k => __deepEq(a[k], b[k]));
+}
+function __matchObj(actual, sub) {
+  if (typeof sub !== 'object' || sub == null) return __deepEq(actual, sub);
+  if (typeof actual !== 'object' || actual == null) return false;
+  return Object.keys(sub).every(k => k in actual && __matchObj(actual[k], sub[k]));
+}
+class __Fail extends Error {}
+function __throwFail(op, actual, expected) {
+  throw new __Fail('expect(...).' + op + ' failed — actual: ' + __fmt(actual) + (expected === undefined ? '' : ', expected: ' + __fmt(expected)));
+}
+function __makeExpect(actual, negate) {
+  const check = (ok, op, expected) => {
+    if (negate ? ok : !ok) __throwFail((negate ? 'not.' : '') + op, actual, expected);
+  };
+  const m = {
+    toBe: (e) => check(Object.is(actual, e), 'toBe', e),
+    toEqual: (e) => check(__deepEq(actual, e), 'toEqual', e),
+    toStrictEqual: (e) => check(__deepEq(actual, e), 'toStrictEqual', e),
+    toBeTruthy: () => check(!!actual, 'toBeTruthy'),
+    toBeFalsy: () => check(!actual, 'toBeFalsy'),
+    toBeNull: () => check(actual === null, 'toBeNull'),
+    toBeUndefined: () => check(actual === undefined, 'toBeUndefined'),
+    toBeDefined: () => check(actual !== undefined, 'toBeDefined'),
+    toBeNaN: () => check(Number.isNaN(actual), 'toBeNaN'),
+    toBeInstanceOf: (e) => check(actual instanceof e, 'toBeInstanceOf', e && e.name),
+    toBeGreaterThan: (e) => check(actual > e, 'toBeGreaterThan', e),
+    toBeGreaterThanOrEqual: (e) => check(actual >= e, 'toBeGreaterThanOrEqual', e),
+    toBeLessThan: (e) => check(actual < e, 'toBeLessThan', e),
+    toBeLessThanOrEqual: (e) => check(actual <= e, 'toBeLessThanOrEqual', e),
+    toBeCloseTo: (e, digits = 2) => check(Math.abs(actual - e) < Math.pow(10, -digits) / 2, 'toBeCloseTo', e),
+    toHaveLength: (e) => check(actual != null && actual.length === e, 'toHaveLength', e),
+    toContain: (e) => check(
+      typeof actual === 'string' ? actual.includes(e)
+        : actual instanceof Set ? actual.has(e)
+        : Array.isArray(actual) && actual.some(x => Object.is(x, e)),
+      'toContain', e),
+    toContainEqual: (e) => check(Array.isArray(actual) && actual.some(x => __deepEq(x, e)), 'toContainEqual', e),
+    toMatch: (e) => check(typeof actual === 'string' && (e instanceof RegExp ? e.test(actual) : actual.includes(e)), 'toMatch', e),
+    toMatchObject: (e) => check(__matchObj(actual, e), 'toMatchObject', e),
+    toHaveProperty: (path, value) => {
+      const parts = Array.isArray(path) ? path : String(path).split('.');
+      let cur = actual, present = true;
+      for (const p of parts) {
+        if (cur != null && (typeof cur === 'object' || typeof cur === 'function') && p in cur) cur = cur[p];
+        else { present = false; break; }
+      }
+      const ok = present && (value === undefined || __deepEq(cur, value));
+      check(ok, 'toHaveProperty', path);
+    },
+    toThrow: (e) => {
+      if (typeof actual !== 'function') __throwFail('toThrow(non-function)', actual, e);
+      let threw = false, err;
+      try { actual(); } catch (x) { threw = true; err = x; }
+      let ok = threw;
+      if (threw && e !== undefined) {
+        const msg = err instanceof Error ? err.message : String(err);
+        ok = e instanceof RegExp ? e.test(msg) : typeof e === 'string' ? msg.includes(e) : true;
+      }
+      check(ok, 'toThrow', e);
+    },
+  };
+  m.toThrowError = m.toThrow;
+  Object.defineProperty(m, 'not', { get: () => __makeExpect(actual, !negate) });
+  m.resolves = new Proxy({}, { get: (_t, k) => async (...args) => {
+    const v = await actual;
+    return __makeExpect(v, negate)[k](...args);
+  } });
+  m.rejects = new Proxy({}, { get: (_t, k) => async (...args) => {
+    let err, rejected = false;
+    try { await actual; } catch (x) { rejected = true; err = x; }
+    if (!rejected) __throwFail('rejects', '(resolved)', undefined);
+    if (k === 'toThrow' || k === 'toThrowError') {
+      const msg = err instanceof Error ? err.message : String(err);
+      const e = args[0];
+      const ok = e === undefined ? true : e instanceof RegExp ? e.test(msg) : typeof e === 'string' ? msg.includes(e) : true;
+      if (negate ? ok : !ok) __throwFail('rejects.toThrow', msg, e);
+      return;
+    }
+    return __makeExpect(err, negate)[k](...args);
+  } });
+  return m;
+}
+function expect(actual) { return __makeExpect(actual, false); }
+const vi = {
+  fn: (impl) => {
+    const calls = [];
+    const f = (...args) => { calls.push(args); return impl ? impl(...args) : undefined; };
+    f.mock = { calls };
+    return f;
+  },
+};
+`;
+
+/** Normalize a module path: strip ./ ../ prefixes relative to importer dir, drop .ts/.js. */
+const RESOLVER = String.raw`
+function __resolve(from, spec) {
+  if (spec === 'vitest') return 'vitest';
+  let p = spec.replace(/\.(ts|js|mjs|cjs)$/, '');
+  if (!p.startsWith('.')) return p; // bare — looked up as-is
+  const base = from.split('/').slice(0, -1);
+  for (const part of p.split('/')) {
+    if (part === '.' || part === '') continue;
+    else if (part === '..') base.pop();
+    else base.push(part);
+  }
+  return base.join('/');
+}
+`;
+
+/**
+ * Build the self-contained program. When evaluated (any host), it defines
+ * globalThis.__RHA_RUN__: () => Promise<SuiteRunResult-shaped object>.
+ */
+export function buildTestProgram(files: GeneratedFile[], test: GeneratedFile): string {
+  const modules: string[] = [];
+  const register = (path: string, source: string) => {
+    const key = path.replace(/\.(ts|js)$/, '');
+    let js: string;
+    try {
+      js = transform(source, { transforms: ['typescript', 'imports'] }).code;
+    } catch (e) {
+      // A module that cannot transpile is a suite-level crash with a clear tag.
+      js = `throw new Error(${JSON.stringify(`transpile ${path}: ${e instanceof Error ? e.message : String(e)}`)});`;
+    }
+    modules.push(`__register(${JSON.stringify(key)}, function (require, module, exports) {\n${js}\n});`);
+  };
+  for (const f of files) register(f.path, f.content);
+  register(test.path, test.content);
+  const testKey = test.path.replace(/\.(ts|js)$/, '');
+
+  return [
+    '"use strict";',
+    HARNESS,
+    RESOLVER,
+    String.raw`
+const __registry = new Map();
+const __instances = new Map();
+function __register(key, factory) { __registry.set(key, factory); }
+function __require(from, spec) {
+  const key = __resolve(from, spec);
+  if (key === 'vitest') return { describe, it, test, expect, beforeEach, afterEach, vi };
+  if (__instances.has(key)) return __instances.get(key).exports;
+  const factory = __registry.get(key);
+  if (!factory) throw new Error('unresolved import ' + spec + ' (from ' + from + ')');
+  const module = { exports: {} };
+  __instances.set(key, module);
+  factory((s) => __require(key, s), module, module.exports);
+  return module.exports;
+}
+`,
+    ...modules,
+    String.raw`
+globalThis.__RHA_RUN__ = async function () {
+  const failures = [];
+  try {
+    __require('.', ${JSON.stringify('./' + testKey)});
+  } catch (e) {
+    return { total: 0, failures: [], crashed: e instanceof Error ? e.message : String(e) };
+  }
+  for (const c of __cases) {
+    try {
+      for (const b of __beforeEach) await b();
+      await c.fn();
+      for (const a of __afterEach) await a();
+    } catch (e) {
+      failures.push({ name: c.name, message: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return { total: __cases.length, failures };
+};
+`,
+  ].join('\n');
+}
+
+/**
+ * Syntax gates — sucrase is already aboard; use it as the IR freeze gate the
+ * doctrine requires (Tier 2 uses the ts compiler; this is its browser twin).
+ */
+export function suiteSyntaxError(content: string): string | null {
+  try {
+    transform(content, { transforms: ['typescript', 'imports'] });
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
+
+/** Pinpoint syntactically broken case BODIES (matches harness assembly). */
+export function caseSyntaxErrors(cases: { name: string; body: string }[]): { name: string; error: string }[] {
+  return cases.flatMap(c => {
+    try {
+      transform(`async function __t() {
+${c.body}
+}`, { transforms: ['typescript'] });
+      return [];
+    } catch (e) {
+      return [{ name: c.name, error: e instanceof Error ? e.message : String(e) }];
+    }
+  });
+}
+
+/**
+ * Direct evaluator — for hosts where dynamic code is allowed (Node tests,
+ * the sandboxed extension page). Runs the program in a fresh Function scope.
+ */
+export function makeEvalSuiteRunner(): SuiteRunner {
+  return async (files, test) => {
+    const program = buildTestProgram(files, test);
+    const g = globalThis as Record<string, unknown>;
+    delete g.__RHA_RUN__;
+    try {
+      // eslint-disable-next-line no-new-func
+      new Function(program)();
+    } catch (e) {
+      // SET 6a — malformed regex literals fail at Function construct time
+      // (nested bodies are parsed eagerly), not inside __RHA_RUN__.
+      return { total: 0, failures: [], crashed: e instanceof Error ? e.message : String(e) };
+    }
+    const run = g.__RHA_RUN__ as (() => Promise<SuiteRunResult>) | undefined;
+    if (!run) return { total: 0, failures: [], crashed: 'program did not define __RHA_RUN__' };
+    try {
+      return await run();
+    } finally {
+      delete g.__RHA_RUN__;
+    }
+  };
+}
+
+/**
+ * SET 6a — probe one module (+ its dep closure from `files`) with no test.
+ * Returns the eval crash message, or null if the module loads clean.
+ */
+export function probeModuleEval(files: GeneratedFile[], targetPath: string): string | null {
+  const key = targetPath.replace(/\.(ts|js)$/, '');
+  const modules: string[] = [];
+  const register = (path: string, source: string) => {
+    const k = path.replace(/\.(ts|js)$/, '');
+    let js: string;
+    try {
+      js = transform(source, { transforms: ['typescript', 'imports'] }).code;
+    } catch (e) {
+      js = `throw new Error(${JSON.stringify(`transpile ${path}: ${e instanceof Error ? e.message : String(e)}`)});`;
+    }
+    modules.push(`__register(${JSON.stringify(k)}, function (require, module, exports) {\n${js}\n});`);
+  };
+  for (const f of files) register(f.path, f.content);
+  const program = [
+    '"use strict";',
+    HARNESS,
+    RESOLVER,
+    String.raw`
+const __registry = new Map();
+const __instances = new Map();
+function __register(key, factory) { __registry.set(key, factory); }
+function __require(from, spec) {
+  const key = __resolve(from, spec);
+  if (key === 'vitest') return { describe, it, test, expect, beforeEach, afterEach, vi };
+  if (__instances.has(key)) return __instances.get(key).exports;
+  const factory = __registry.get(key);
+  if (!factory) throw new Error('unresolved import ' + spec + ' (from ' + from + ')');
+  const module = { exports: {} };
+  __instances.set(key, module);
+  factory((s) => __require(key, s), module, module.exports);
+  return module.exports;
+}
+`,
+    ...modules,
+    `globalThis.__RHA_PROBE__ = function () {
+  try { __require('.', ${JSON.stringify('./' + key)}); return null; }
+  catch (e) { return e instanceof Error ? e.message : String(e); }
+};`,
+  ].join('\n');
+  const g = globalThis as Record<string, unknown>;
+  delete g.__RHA_PROBE__;
+  try {
+    // eslint-disable-next-line no-new-func
+    new Function(program)();
+    const probe = g.__RHA_PROBE__ as (() => string | null) | undefined;
+    return probe ? probe() : 'probe did not define __RHA_PROBE__';
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  } finally {
+    delete g.__RHA_PROBE__;
+  }
+}
+
+function sameCrashClass(a: string, b: string): boolean {
+  if (/Invalid regular expression/i.test(a) && /Invalid regular expression/i.test(b)) return true;
+  const idA = /Identifier '([A-Za-z_$][\w$]*)' has already been declared/i.exec(a);
+  const idB = /Identifier '([A-Za-z_$][\w$]*)' has already been declared/i.exec(b);
+  if (idA && idB) return idA[1] === idB[1];
+  return a.split('\n')[0]!.slice(0, 60) === b.split('\n')[0]!.slice(0, 60);
+}
+
+/**
+ * SET 20a — probe every implementation module (full artifact registry).
+ * Returns the first eval crash message, or null if all modules load clean.
+ */
+export function probeWholeArtifactEval(files: GeneratedFile[]): string | null {
+  for (const f of files) {
+    if (/\.test\.(ts|js)$/.test(f.path)) continue;
+    const err = probeModuleEval(files, f.path);
+    if (err) return err;
+  }
+  return null;
+}
+
+/** Resolve a module's import closure within `all` (static from/import specs). */
+function moduleClosure(all: GeneratedFile[], targetPath: string): GeneratedFile[] {
+  const byKey = new Map(all.map(f => [f.path.replace(/\.(ts|js)$/, ''), f]));
+  const out = new Map<string, GeneratedFile>();
+  const visit = (path: string) => {
+    if (out.has(path)) return;
+    const f = all.find(x => x.path === path);
+    if (!f) return;
+    out.set(path, f);
+    const key = path.replace(/\.(ts|js)$/, '');
+    for (const m of f.content.matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
+      const spec = m[1]!.replace(/\.(ts|js)$/, '');
+      // Resolve relative to importer key (simplified — same-dir ./x or ../x).
+      const importerDir = key.includes('/') ? key.slice(0, key.lastIndexOf('/')) : '';
+      let resolved = spec;
+      if (spec.startsWith('./')) {
+        resolved = importerDir ? `${importerDir}/${spec.slice(2)}` : spec.slice(2);
+      } else if (spec.startsWith('../')) {
+        const ups = spec.match(/^(?:\.\.\/)+/)![0].length / 3;
+        const rest = spec.replace(/^(?:\.\.\/)+/, '');
+        const parts = importerDir.split('/').filter(Boolean);
+        resolved = [...parts.slice(0, Math.max(0, parts.length - ups)), rest].join('/');
+      }
+      const dep = byKey.get(resolved);
+      if (dep) visit(dep.path);
+    }
+  };
+  visit(targetPath);
+  return [...out.values()];
+}
+
+/** Result of a detailed attribution attempt — carries miss diagnostics when no probe matches. */
+export interface AttributeEvalCrashResult {
+  file: string | null;
+  /** Present only when the invariant trips: program crashed but no single-module probe reproduced it. */
+  miss?: string;
+}
+
+/**
+ * SET 25c — probe the suite file against the FULL program registry (impl +
+ * suite), the same set `buildTestProgram` bundles. Exposed standalone for
+ * callers (e.g. 25d quarantine heals) that want to check "does the suite
+ * reproduce this crash once every real import resolves" without walking the
+ * whole `attributeEvalCrashDetailed` ladder.
+ */
+export function probeSuiteInProgram(
+  files: GeneratedFile[],
+  test: GeneratedFile,
+  crashMessage: string,
+): boolean {
+  const all = [...files, test];
+  const err = probeModuleEval(all, test.path);
+  return !!err && sameCrashClass(err, crashMessage);
+}
+
+/**
+ * SET 6a/25c — when the suite crashes at eval with no module attribution,
+ * find the true offending module. For each candidate (every impl `files`
+ * entry, THEN the suite — files first so a suite that merely *imports* a
+ * broken impl file is never blamed ahead of the impl file itself):
+ *  1. Probe with the candidate's own static import closure (narrow registry)
+ *     — a defect native to the candidate (bad literal, failed transpile)
+ *     throws immediately and can't be masked by an unrelated broken sibling
+ *     module (registering an unrelated syntactically-invalid file in the
+ *     SAME probe would itself crash `new Function`, contaminating the read).
+ *  2. If the narrow probe only reports an `unresolved import` artifact (the
+ *     closure's simplified static resolver under-included a real dependency
+ *     — an orphan the executed program still bundles), escalate that ONE
+ *     candidate to the FULL program registry so its real crash — not the
+ *     resolution artifact — can be reproduced and attributed.
+ * Every file in `files` + `test` is probed at least once, so the probe set
+ * is always the exact program set `buildTestProgram` assembles.
+ */
+export function attributeEvalCrashDetailed(
+  files: GeneratedFile[],
+  test: GeneratedFile,
+  crashMessage: string,
+): AttributeEvalCrashResult {
+  const all = [...files, test];
+  const probed = new Set<string>();
+
+  const tryCandidate = (f: GeneratedFile): boolean => {
+    probed.add(f.path);
+    const closure = moduleClosure(all, f.path);
+    const narrow = probeModuleEval(closure.length ? closure : [f], f.path);
+    if (narrow && sameCrashClass(narrow, crashMessage)) return true;
+    if (narrow != null && /^unresolved import /.test(narrow)) {
+      const full = probeModuleEval(all, f.path);
+      if (full && sameCrashClass(full, crashMessage)) return true;
+    }
+    return false;
+  };
+
+  for (const f of files) {
+    if (tryCandidate(f)) return { file: f.path };
+  }
+  if (tryCandidate(test)) return { file: test.path };
+
+  const programPaths = all.map(f => f.path);
+  const unprobed = programPaths.filter(p => !probed.has(p));
+  const diff = unprobed.length ? unprobed.join(', ') : 'none (all probed clean)';
+  return {
+    file: null,
+    miss: `attribution-miss: program crashed, ${probed.size}/${programPaths.length} probes clean — probe set diff: ${diff}`,
+  };
+}
+
+/** Thin wrapper over {@link attributeEvalCrashDetailed} for call sites that only need the file. */
+export function attributeEvalCrash(
+  files: GeneratedFile[],
+  test: GeneratedFile,
+  crashMessage: string,
+): string | null {
+  return attributeEvalCrashDetailed(files, test, crashMessage).file;
+}

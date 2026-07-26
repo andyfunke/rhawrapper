@@ -1,0 +1,1466 @@
+/**
+ * Tier 1 substrate: the reasoning that does NOT go to the LLM.
+ *
+ * We own the micro-harness (testExec), so failure messages are structured by
+ * construction — classification is string work, not parsing luck. From the
+ * classKeys flow three zero-token capabilities:
+ *
+ *   1. taxonomy      — every failure gets a deterministic classKey
+ *   2. mechanical    — wiring failures (import paths, missing imports of a
+ *                      sibling export) are FIXED without a model draw;
+ *                      IR case-body syntax is also healed here (SET 1)
+ *   3. lessons       — classKey-matched idioms from the corpus and from past
+ *                      runs ride into repair prompts; healed classes distill
+ *                      new lessons, so the substrate compounds across runs
+ *
+ * The LLM only sees what survives the mechanical pass — and it sees it one
+ * failure class at a time (serial resolution), never as a shotgun blast.
+ */
+import type { FeatureSpec, GeneratedFile } from '../core/types';
+import { caseSyntaxErrors, suiteSyntaxError } from './testExec';
+
+export type FailureKind =
+  | 'unresolved-import'
+  | 'undefined-symbol'
+  | 'is-not-a-function'
+  | 'transpile'
+  | 'regex-literal'
+  | 'duplicate-decl'
+  | 'assertion'
+  | 'throw-mismatch'
+  | 'runtime'
+  | 'crash';
+
+export interface ClassifiedFailure {
+  kind: FailureKind;
+  classKey: string;
+  /** Test case name, or '__suite__' for module-level crashes. */
+  name: string;
+  message: string;
+  /** Extracted structure, when the message yields it. */
+  detail: { spec?: string; importer?: string; symbol?: string; matcher?: string; file?: string };
+}
+
+/** SET 20 — crash classes that must not naked-fall-through to K draws. */
+export function isCrashClass(kind: FailureKind | undefined | null): boolean {
+  return kind === 'crash' || kind === 'duplicate-decl' || kind === 'regex-literal';
+}
+
+/** Normalized crash signature for quarantine / external-fault (SET 20c/20d). */
+export function normalizeCrashSignature(message: string): string {
+  return classifyFailure('__suite__', message).classKey;
+}
+
+/**
+ * SET 20b — LLM repair on a crash requires detail.file, and when a crashing
+ * identifier is known the attributed file must contain/reference it.
+ */
+export function crashRepairPrecondition(
+  failure: ClassifiedFailure,
+  artifact: GeneratedFile[],
+  suite?: GeneratedFile,
+): boolean {
+  const file = failure.detail.file;
+  if (!file) return false;
+  const everything = suite ? [...artifact, suite] : artifact;
+  const target = everything.find(f => f.path === file)
+    ?? everything.find(f => keyOf(f.path) === keyOf(file));
+  if (!target) return false;
+  const ident = failure.detail.symbol;
+  if (!ident) return true;
+  return new RegExp(`\\b${ident.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(target.content);
+}
+
+export interface Tier1Lesson {
+  classKey: string;
+  idiom: string;
+  resolution: string;
+  ts: string;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Taxonomy
+// ---------------------------------------------------------------------------
+
+export function classifyFailure(name: string, message: string): ClassifiedFailure {
+  const first = message.split('\n')[0];
+
+  let m = /^unresolved import (.+?) \(from (.+?)\)$/.exec(first);
+  if (m) {
+    return {
+      kind: 'unresolved-import',
+      classKey: `unresolved-import|${m[1]}`,
+      name, message,
+      detail: { spec: m[1], importer: m[2] },
+    };
+  }
+
+  m = /^transpile ([^:]+):/.exec(first);
+  if (m) {
+    return { kind: 'transpile', classKey: `transpile|${m[1]}`, name, message, detail: { file: m[1] } };
+  }
+
+  m = /expect\(\.\.\.\)\.((?:not\.)?[A-Za-z]+) failed/.exec(first);
+  if (m) {
+    const matcher = m[1];
+    const kind: FailureKind = matcher.includes('toThrow') ? 'throw-mismatch' : 'assertion';
+    return { kind, classKey: `${kind}|${matcher}`, name, message, detail: { matcher } };
+  }
+
+  m = /^([A-Za-z_$][\w$]*) is not defined/.exec(first);
+  if (m) {
+    return { kind: 'undefined-symbol', classKey: `undefined-symbol|${m[1]}`, name, message, detail: { symbol: m[1] } };
+  }
+
+  m = /([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*) is not a function/.exec(first);
+  if (m) {
+    const sym = m[1]!.split('.').pop()!;
+    return { kind: 'is-not-a-function', classKey: `is-not-a-function|${sym}`, name, message, detail: { symbol: sym } };
+  }
+
+  m = /Cannot read propert(?:y|ies) of (?:undefined|null) \(reading '([^']+)'\)/.exec(first);
+  if (m) {
+    return { kind: 'runtime', classKey: `runtime|nullread|${m[1]}`, name, message, detail: { symbol: m[1] } };
+  }
+
+  // SET 20a — duplicate top-level declaration across modules.
+  m = /Identifier '([A-Za-z_$][\w$]*)' has already been declared/i.exec(first);
+  if (m) {
+    return {
+      kind: 'duplicate-decl',
+      classKey: `duplicate-decl|${m[1]}`,
+      name, message,
+      detail: { symbol: m[1] },
+    };
+  }
+
+  // SET 6a — eval-time regex literal crash (sucrase accepts; runtime rejects).
+  if (/Invalid regular expression/i.test(first)) {
+    return {
+      kind: 'regex-literal',
+      classKey: `regex-literal|${first.slice(0, 40)}`,
+      name, message,
+      detail: {},
+    };
+  }
+
+  // SET 18c — eval-time token/syntax crashes (attribution fills detail.file).
+  if (/Invalid or unexpected token|Unexpected token|Unexpected end of input|Unexpected identifier/i.test(first)) {
+    return {
+      kind: 'crash',
+      classKey: `crash|token|${first.slice(0, 40)}`,
+      name, message,
+      detail: {},
+    };
+  }
+
+  if (name === '__suite__') {
+    return { kind: 'crash', classKey: 'crash|suite', name, message, detail: {} };
+  }
+  return { kind: 'runtime', classKey: `runtime|${first.slice(0, 40)}`, name, message, detail: {} };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Mechanical fixes — zero tokens, provable outcomes only
+// ---------------------------------------------------------------------------
+
+export interface MechanicalFix {
+  /** Repo-relative path of the file that was rewritten. */
+  path: string;
+  content: string;
+  note: string;
+  classKey: string;
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[-_]/g, '');
+
+/** Module key for a file path: 'src/foo.ts' -> 'src/foo'. */
+const keyOf = (p: string) => p.replace(/\.(ts|js|mjs|cjs)$/, '');
+
+/** SET 18d — harness may report importer with or without extension. */
+const normalizeImporterKey = (importer: string) =>
+  importer.replace(/\.(ts|js|mjs|cjs)$/, '');
+
+function findImporterFile(
+  everything: GeneratedFile[],
+  importer: string,
+): GeneratedFile | undefined {
+  const key = normalizeImporterKey(importer);
+  return everything.find(f => keyOf(f.path) === key)
+    ?? everything.find(f => f.path === importer)
+    ?? everything.find(f => keyOf(f.path).endsWith(`/${key.split('/').pop()}`));
+}
+
+function relativeSpec(importerKey: string, targetKey: string): string {
+  const importerDir = normalizeImporterKey(importerKey).split('/').slice(0, -1);
+  if (importerDir.join('/') === targetKey.split('/').slice(0, -1).join('/')) {
+    return `./${targetKey.split('/').pop()}`;
+  }
+  const ups = importerDir.length;
+  return `${'../'.repeat(ups)}${targetKey}`;
+}
+
+function replaceImportSpec(content: string, oldSpec: string, newSpec: string): string | null {
+  for (const q of [`'`, `"`]) {
+    const fromNeedle = `from ${q}${oldSpec}${q}`;
+    if (content.includes(fromNeedle)) {
+      return content.split(fromNeedle).join(`from ${q}${newSpec}${q}`);
+    }
+    // Side-effect import: `import './data_model'`
+    const sideNeedle = `import ${q}${oldSpec}${q}`;
+    if (content.includes(sideNeedle)) {
+      return content.split(sideNeedle).join(`import ${q}${newSpec}${q}`);
+    }
+  }
+  return null;
+}
+
+export type MechanicalFixStatus = 'fixed' | 'refused' | 'no-handler';
+
+export interface MechanicalFixAttempt {
+  fix: MechanicalFix | null;
+  status: MechanicalFixStatus;
+  reason?: string;
+  /** SET 20a — multi-file mechanical rewrites (duplicate-decl). */
+  fixes?: MechanicalFix[];
+}
+
+const MECHANICAL_KINDS = new Set<FailureKind>([
+  'unresolved-import', 'undefined-symbol', 'regex-literal', 'duplicate-decl', 'transpile', 'crash',
+]);
+
+/**
+ * SET 20a — top-level declaration names in a module (brace/string-aware).
+ * Captures `export class|function|const|let|var|type|interface|enum Name`.
+ */
+export function scanTopLevelDeclarations(content: string): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  let depth = 0;
+  let inStr: string | null = null;
+  let i = 0;
+  const push = (n: string) => {
+    if (!seen.has(n)) { seen.add(n); names.push(n); }
+  };
+  while (i < content.length) {
+    const c = content[i]!;
+    if (inStr) {
+      if (c === '\\') { i += 2; continue; }
+      if (c === inStr) inStr = null;
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; i++; continue; }
+    if (c === '/' && content[i + 1] === '/') {
+      while (i < content.length && content[i] !== '\n') i++;
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '*') {
+      i += 2;
+      while (i < content.length && !(content[i] === '*' && content[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (c === '{') { depth++; i++; continue; }
+    if (c === '}') { depth = Math.max(0, depth - 1); i++; continue; }
+    if (depth !== 0) { i++; continue; }
+    const slice = content.slice(i);
+    const m = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var|type|interface|enum)\s+([A-Za-z_$][\w$]*)/.exec(slice);
+    if (m) {
+      push(m[1]!);
+      i += m[0].length;
+      continue;
+    }
+    i++;
+  }
+  return names;
+}
+
+/** Owner file path for a symbol: stub / exports that declare it (SET 20a). */
+export function ownerFileForSymbol(spec: FeatureSpec, symbol: string): string | null {
+  const declRe = new RegExp(
+    `export\\s+(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|type|interface|enum)\\s+${symbol}\\b`,
+  );
+  for (const feature of spec.features) {
+    for (const ex of feature.exports) {
+      if (ex.symbol === symbol) return ex.file;
+    }
+  }
+  for (const feature of spec.features) {
+    for (const stub of feature.stubs) {
+      if (declRe.test(stub.content)) return stub.path;
+    }
+  }
+  return null;
+}
+
+/** Strip one top-level class/function/const/let/var declaration of `name`. */
+export function stripTopLevelDecl(content: string, name: string): string | null {
+  let depth = 0;
+  let inStr: string | null = null;
+  let i = 0;
+  while (i < content.length) {
+    const c = content[i]!;
+    if (inStr) {
+      if (c === '\\') { i += 2; continue; }
+      if (c === inStr) inStr = null;
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; i++; continue; }
+    if (c === '/' && content[i + 1] === '/') {
+      while (i < content.length && content[i] !== '\n') i++;
+      continue;
+    }
+    if (c === '/' && content[i + 1] === '*') {
+      i += 2;
+      while (i < content.length && !(content[i] === '*' && content[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (c === '{') { depth++; i++; continue; }
+    if (c === '}') { depth = Math.max(0, depth - 1); i++; continue; }
+    if (depth !== 0) { i++; continue; }
+    const slice = content.slice(i);
+    const m = /^(export\s+)?(?:default\s+)?(?:async\s+)?(function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/.exec(slice);
+    if (m && m[3] === name) {
+      const start = i;
+      const kind = m[2]!;
+      const wasExport = !!m[1];
+      i += m[0].length;
+      if (kind === 'class' || kind.startsWith('function')) {
+        // Skip optional heritage / params to the body `{` … matching `}`.
+        while (i < content.length && content[i] !== '{') {
+          if (content[i] === '"' || content[i] === "'" || content[i] === '`') {
+            const q = content[i]!;
+            i++;
+            while (i < content.length && content[i] !== q) {
+              if (content[i] === '\\') i++;
+              i++;
+            }
+            i++;
+            continue;
+          }
+          i++;
+        }
+        if (content[i] === '{') {
+          let d = 0;
+          for (; i < content.length; i++) {
+            const ch = content[i]!;
+            if (ch === '"' || ch === "'" || ch === '`') {
+              const q = ch;
+              i++;
+              while (i < content.length && content[i] !== q) {
+                if (content[i] === '\\') i++;
+                i++;
+              }
+              continue;
+            }
+            if (ch === '{') d++;
+            else if (ch === '}') {
+              d--;
+              if (d === 0) { i++; break; }
+            }
+          }
+        }
+      } else {
+        // const/let/var — consume through semicolon or newline at depth 0.
+        let d = 0;
+        while (i < content.length) {
+          const ch = content[i]!;
+          if (ch === '"' || ch === "'" || ch === '`') {
+            const q = ch;
+            i++;
+            while (i < content.length && content[i] !== q) {
+              if (content[i] === '\\') i++;
+              i++;
+            }
+            i++;
+            continue;
+          }
+          if (ch === '{') d++;
+          else if (ch === '}') d = Math.max(0, d - 1);
+          else if (d === 0 && (ch === ';' || ch === '\n')) { i++; break; }
+          i++;
+        }
+      }
+      while (i < content.length && (content[i] === '\n' || content[i] === ';')) i++;
+      const next = content.slice(0, start) + content.slice(i);
+      return wasExport ? next : next;
+    }
+    i++;
+  }
+  return null;
+}
+
+/** Ensure `import { name } from 'spec'` (and re-export when stripped was exported). */
+function rewireDeclToImport(
+  content: string,
+  name: string,
+  fromSpec: string,
+  reExport: boolean,
+): string {
+  if (new RegExp(`import\\s*(?:type\\s*)?\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*['"]${fromSpec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`).test(content)) {
+    return reExport && !new RegExp(`export\\s*\\{[^}]*\\b${name}\\b`).test(content)
+      ? `export { ${name} };\n${content}`
+      : content;
+  }
+  if (reExport) {
+    return `export { ${name} } from '${fromSpec}';\n${content}`;
+  }
+  return `import { ${name} } from '${fromSpec}';\n${content}`;
+}
+
+/**
+ * SET 16a — attempt a deterministic repair and report fixed|refused|no-handler.
+ * Ambiguity / missing structure → refused (handler exists but cannot prove a fix).
+ */
+export function attemptMechanicalFix(
+  failure: ClassifiedFailure,
+  artifact: GeneratedFile[],
+  suite: GeneratedFile,
+  spec: FeatureSpec,
+): MechanicalFixAttempt {
+  if (!MECHANICAL_KINDS.has(failure.kind)) {
+    return { fix: null, status: 'no-handler', reason: `no mechanical handler for ${failure.kind}` };
+  }
+  const everything = [...artifact, suite];
+
+  // SET 20a — duplicate-decl|<Identifier>: strip non-owner redeclarations, rewire to import.
+  if (failure.kind === 'duplicate-decl' && failure.detail.symbol) {
+    const sym = failure.detail.symbol;
+    const declModules = artifact.filter(f => scanTopLevelDeclarations(f.content).includes(sym));
+    if (declModules.length < 2) {
+      return { fix: null, status: 'refused', reason: 'identifier not declared in ≥2 modules' };
+    }
+    const ownerPath = ownerFileForSymbol(spec, sym);
+    if (!ownerPath) {
+      return { fix: null, status: 'refused', reason: 'no stub owner for identifier' };
+    }
+    const ownerKey = keyOf(ownerPath);
+    const owner = artifact.find(f => keyOf(f.path) === ownerKey || f.path === ownerPath);
+    if (!owner) {
+      return { fix: null, status: 'refused', reason: 'owner module not in artifact' };
+    }
+    const fixes: MechanicalFix[] = [];
+    for (const f of declModules) {
+      if (keyOf(f.path) === ownerKey) continue;
+      const exportRe = new RegExp(
+        `export\\s+(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var)\\s+${sym}\\b`,
+      );
+      const wasExport = exportRe.test(f.content);
+      const stripped = stripTopLevelDecl(f.content, sym);
+      if (stripped == null || stripped === f.content) {
+        return { fix: null, status: 'refused', reason: 'could not strip non-owner redeclaration' };
+      }
+      const fromSpec = relativeSpec(keyOf(f.path), ownerKey);
+      const next = rewireDeclToImport(stripped, sym, fromSpec, wasExport);
+      fixes.push({
+        path: f.path,
+        content: next,
+        note: `stripped duplicate '${sym}' in ${f.path}; rewired to import from '${fromSpec}'`,
+        classKey: failure.classKey,
+      });
+    }
+    if (!fixes.length) {
+      return { fix: null, status: 'refused', reason: 'no non-owner redeclaration to strip' };
+    }
+    return { status: 'fixed', fix: fixes[0]!, fixes };
+  }
+
+  if (failure.kind === 'unresolved-import' && failure.detail.spec && failure.detail.importer) {
+    const wanted = failure.detail.spec.replace(/^(\.\.?\/)+/, '').replace(/\.(ts|js)$/, '');
+    const wantedBase = norm(wanted.split('/').pop() ?? '');
+    const candidates = artifact.map(f => keyOf(f.path)).filter(k => norm(k.split('/').pop() ?? '') === wantedBase);
+    if (candidates.length !== 1) {
+      return {
+        fix: null, status: 'refused',
+        reason: candidates.length === 0 ? 'no matching export module' : 'ambiguous export module',
+      };
+    }
+    // SET 18d — suite importers often carry a trailing .ts; also match by basename.
+    const importerFile = findImporterFile(everything, failure.detail.importer)
+      ?? (/\.test\b|tests?\//i.test(failure.detail.importer)
+        ? everything.find(f => /\.test\.(ts|js)$/.test(f.path) || f.path === suite.path)
+        : undefined);
+    if (!importerFile) {
+      return { fix: null, status: 'refused', reason: 'importer file not in artifact' };
+    }
+    const importerKey = keyOf(importerFile.path);
+    const fixedSpec = relativeSpec(importerKey, candidates[0]!);
+    const next = replaceImportSpec(importerFile.content, failure.detail.spec, fixedSpec);
+    if (next == null || next === importerFile.content) {
+      return { fix: null, status: 'refused', reason: 'import spec rewrite failed' };
+    }
+    return {
+      status: 'fixed',
+      fix: {
+        path: importerFile.path,
+        content: next,
+        note: `rewired import '${failure.detail.spec}' → '${fixedSpec}' in ${importerFile.path}`,
+        classKey: failure.classKey,
+      },
+    };
+  }
+
+  if (failure.kind === 'undefined-symbol' && failure.detail.symbol) {
+    const sym = failure.detail.symbol;
+    const exporters = artifact.filter(f =>
+      new RegExp(`export (?:async )?(?:function|class|const|interface|type|enum)\\s+${sym}\\b`).test(f.content));
+    if (exporters.length !== 1) {
+      return {
+        fix: null, status: 'refused',
+        reason: exporters.length === 0 ? 'symbol not exported uniquely' : 'ambiguous exporter',
+      };
+    }
+    const exporterKey = keyOf(exporters[0]!.path);
+    const users = artifact.filter(f =>
+      f.path !== exporters[0]!.path
+      && new RegExp(`\\b${sym}\\b`).test(f.content)
+      && !new RegExp(`import\\s*(?:type\\s*)?{[^}]*\\b${sym}\\b[^}]*}`).test(f.content));
+    if (users.length !== 1) {
+      return {
+        fix: null, status: 'refused',
+        reason: users.length === 0 ? 'no unique import site' : 'ambiguous import site',
+      };
+    }
+    const user = users[0]!;
+    const spec = relativeSpec(keyOf(user.path), exporterKey);
+    return {
+      status: 'fixed',
+      fix: {
+        path: user.path,
+        content: `import { ${sym} } from '${spec}';\n${user.content}`,
+        note: `added missing import { ${sym} } from '${spec}' to ${user.path}`,
+        classKey: failure.classKey,
+      },
+    };
+  }
+
+  // SET 6a — unterminated regex literal: odd unescaped `/` on a line → append `/`.
+  // SET 25b — delimiter oracle covers char-class close and other regex demarcators
+  // when healUnterminatedRegexLiteral alone can't close the literal (e.g. `/[a-z+;`);
+  // also verify the quick heal actually produces parse-clean content before accepting.
+  if (failure.kind === 'regex-literal') {
+    const target = everything.find(f => f.path === failure.detail.file) ?? null;
+    if (!target) {
+      return { fix: null, status: 'refused', reason: 'regex offender file not attributed' };
+    }
+    const quick = healUnterminatedRegexLiteral(target.content);
+    if (quick && suiteSyntaxError(quick) == null) {
+      return {
+        status: 'fixed',
+        fix: {
+          path: target.path,
+          content: quick,
+          note: `appended missing '/' to unterminated regex literal in ${target.path}`,
+          classKey: failure.classKey,
+        },
+      };
+    }
+    // 25b — quick heal insufficient (char-class unclosed, etc.) → delimiter oracle.
+    const delimHeal = applyDelimiterOraclePolish(target.content, failure.message);
+    if (delimHeal) {
+      return {
+        status: 'fixed',
+        fix: {
+          path: target.path,
+          content: delimHeal.content,
+          note: `delimiter oracle heal (${delimHeal.classKey}) for regex literal in ${target.path}`,
+          classKey: failure.classKey,
+        },
+      };
+    }
+    return { fix: null, status: 'refused', reason: 'no unterminated regex literal on a line' };
+  }
+
+  // SET 18a — parser-guided repair for IMPLEMENTATION (and attributed crash) files.
+  if ((failure.kind === 'transpile' || failure.kind === 'crash') && failure.detail.file) {
+    const target = everything.find(f => f.path === failure.detail.file) ?? null;
+    if (!target) {
+      return { fix: null, status: 'refused', reason: 'offender file not in artifact' };
+    }
+    const errPart = failure.kind === 'transpile'
+      ? failure.message.replace(/^transpile [^:]+:\s*/, '')
+      : failure.message;
+    const isSuite = target.path === suite.path || /\.test\.(ts|js)$/.test(target.path);
+    // SET 25b — try the delimiter oracle FIRST on suite-side crashes; a
+    // byte-minimal spot-edit that keeps every assertion is strictly safer
+    // than full IR-side regen. If it heals, license the mechanical fix.
+    if (isSuite) {
+      const delimHeal = applyDelimiterOraclePolish(target.content, errPart);
+      if (delimHeal) {
+        return {
+          status: 'fixed',
+          fix: {
+            path: target.path,
+            content: delimHeal.content,
+            note: `delimiter oracle spot-heal (${delimHeal.classKey}) on frozen suite ${target.path}`,
+            classKey: failure.classKey,
+          },
+        };
+      }
+      return { fix: null, status: 'refused', reason: 'suite-side crash — IR surgery' };
+    }
+    const guided = parserGuidedImplRepair(target.content, errPart);
+    if (guided) {
+      return {
+        status: 'fixed',
+        fix: {
+          path: target.path,
+          content: guided.content,
+          note: `parser-guided impl repair (${guided.token}) in ${target.path}`,
+          classKey: failure.classKey,
+        },
+      };
+    }
+    // 25b — delimiter oracle last-chance sweep on impl files too.
+    const delimHeal = applyDelimiterOraclePolish(target.content, errPart);
+    if (delimHeal) {
+      return {
+        status: 'fixed',
+        fix: {
+          path: target.path,
+          content: delimHeal.content,
+          note: `delimiter oracle heal (${delimHeal.classKey}) in ${target.path}`,
+          classKey: failure.classKey,
+        },
+      };
+    }
+    return { fix: null, status: 'refused', reason: 'parser-guided impl repair exhausted' };
+  }
+
+  return { fix: null, status: 'refused', reason: 'handler preconditions unmet' };
+}
+
+/**
+ * Attempt a deterministic repair for one classified failure against the
+ * current artifact (implementation files + the feature's frozen suite).
+ * Returns null unless the outcome is provable — ambiguity goes to the LLM.
+ */
+export function mechanicalFix(
+  failure: ClassifiedFailure,
+  artifact: GeneratedFile[],
+  suite: GeneratedFile,
+  spec: FeatureSpec,
+): MechanicalFix | null {
+  return attemptMechanicalFix(failure, artifact, suite, spec).fix;
+}
+
+/** Count unescaped `/` on a line (string-aware). Odd → likely unterminated regex. */
+function oddUnescapedSlashes(line: string): boolean {
+  let count = 0;
+  let inStr: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (inStr) {
+      if (c === '\\') { i++; continue; }
+      if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+    if (c === '/' && line[i + 1] === '/') break; // line comment
+    if (c === '/' && line[i + 1] === '*') break; // block comment start
+    if (c === '\\') { i++; continue; }
+    if (c === '/') count++;
+  }
+  return count > 0 && count % 2 === 1;
+}
+
+/**
+ * SET 6a mechanical candidate: on a line with an odd count of unescaped `/`,
+ * append `/` (closing the literal). Caller must verify via module probe.
+ */
+export function healUnterminatedRegexLiteral(content: string): string | null {
+  const lines = content.split('\n');
+  let changed = false;
+  const next = lines.map(line => {
+    if (!oddUnescapedSlashes(line)) return line;
+    const trimmed = line.replace(/\s+$/, '');
+    if (trimmed.endsWith('/')) return line;
+    changed = true;
+    return `${trimmed}/`;
+  });
+  return changed ? next.join('\n') : null;
+}
+
+// ---------------------------------------------------------------------------
+// 2b. IR case-body syntax repair (SET 1) — zero tokens, parse-oracle only
+// ---------------------------------------------------------------------------
+
+/** Accept a repaired case body only when it parses and still asserts. */
+export function acceptCaseBody(candidate: string): boolean {
+  if (!candidate.includes('expect(')) return false;
+  return caseSyntaxErrors([{ name: '_', body: candidate }]).length === 0;
+}
+
+function asciiQuotes(body: string): string {
+  return body
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"');
+}
+
+/** Strip trailing commas before closers — `foo(1, 2,)` → `foo(1, 2)`. */
+function stripTrailingCommas(body: string): string {
+  return body.replace(/,(\s*[)\]}])/g, '$1');
+}
+
+/**
+ * Append missing closers for unclosed `([{`. String-aware; does not delete
+ * surplus closers (that belongs to the parser-guided rung).
+ */
+export function balanceClosers(body: string): string {
+  const stack: string[] = [];
+  const openOf: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+  const closeOf: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
+  let inStr: string | null = null;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]!;
+    if (inStr) {
+      if (c === '\\') { i++; continue; }
+      if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+    if (c === '(' || c === '[' || c === '{') stack.push(c);
+    else if (c in openOf) {
+      if (stack.length && stack[stack.length - 1] === openOf[c]) stack.pop();
+    }
+  }
+  let out = body;
+  while (stack.length) out += closeOf[stack.pop()!]!;
+  return out;
+}
+
+/**
+ * SET 1a — mechanical case repair. Returns a parse-clean body or null.
+ * Lesson token (for distill) is returned via `token` when healing succeeds.
+ */
+export function mechanicalCaseRepair(body: string): { body: string; token: string } | null {
+  // Pipeline (order matters): quotes → balance closers → strip trailing commas.
+  // Always ASCII-fy first (sucrase may oddly accept some typographic quotes).
+  let cur = asciiQuotes(body);
+  let token = cur !== body ? 'quotes' : 'noop';
+  if (acceptCaseBody(cur) && cur !== body) return { body: cur, token: 'quotes' };
+  if (acceptCaseBody(cur)) return { body: cur, token: 'already-clean' };
+  // Trailing commas are valid JS, so balance alone can "succeed" too early —
+  // always strip after balancing before accepting.
+  const balanced = balanceClosers(cur);
+  if (balanced !== cur) { cur = balanced; token = 'closers'; }
+  const stripped = stripTrailingCommas(cur);
+  if (stripped !== cur) { cur = stripped; token = 'trailing-comma' as const; }
+  // Re-strip after balance in case balance introduced `,)`.
+  cur = stripTrailingCommas(balanceClosers(cur));
+  if (cur !== body && acceptCaseBody(cur)) return { body: cur, token: token === 'noop' ? 'combined' : token };
+  return null;
+}
+
+interface ParsePos {
+  /** 0-based offset into the raw case body. */
+  offset: number;
+  expected?: string;
+}
+
+/** Map a sucrase `(line:col)` (1-indexed, wrapper-aware) onto the body. */
+export function parseErrorPosition(error: string, body: string): ParsePos | null {
+  const m = /(?:expected ["']([^"']+)["'][^\(]*)?\((\d+):(\d+)\)/i.exec(error);
+  if (!m) return null;
+  const expected = m[1];
+  const line = Number(m[2]);
+  const col = Number(m[3]);
+  // caseSyntaxErrors wraps: `async function __t() {\n` + body + `\n}`
+  // so body content starts at line 2, column 0 of the wrapper.
+  const bodyLines = body.replace(/\r\n/g, '\n').split('\n');
+  const bodyLineIdx = line - 2;
+  if (bodyLineIdx < 0 || bodyLineIdx >= bodyLines.length) {
+    // Fallback: treat col as absolute offset into body when line is 1.
+    if (line === 1) return { offset: Math.min(Math.max(col, 0), body.length), expected };
+    return null;
+  }
+  let offset = 0;
+  for (let i = 0; i < bodyLineIdx; i++) offset += bodyLines[i]!.length + 1;
+  offset += Math.min(col, bodyLines[bodyLineIdx]!.length);
+  return { offset: Math.min(offset, body.length), expected };
+}
+
+function applyEdit(body: string, offset: number, kind: 'insert' | 'delete', token?: string): string | null {
+  if (offset < 0 || offset > body.length) return null;
+  if (kind === 'insert') {
+    if (!token) return null;
+    return body.slice(0, offset) + token + body.slice(offset);
+  }
+  if (offset >= body.length) return null;
+  // Delete one code point; if it's the start of an identifier/operator run, delete one char.
+  return body.slice(0, offset) + body.slice(offset + 1);
+}
+
+/**
+ * Candidate offsets to insert `)` before `.prop` while a call is still open —
+ * the classic `expect(foo(1, 2).toBe(3)` missing-paren shape (error columns
+ * often point past the real hole).
+ */
+function missingCloserBeforeDotOffsets(body: string): number[] {
+  const out: number[] = [];
+  let depth = 0;
+  let inStr: string | null = null;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]!;
+    if (inStr) {
+      if (c === '\\') { i++; continue; }
+      if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') depth = Math.max(0, depth - 1);
+    else if (c === '.' && depth > 0) out.push(i);
+  }
+  return out;
+}
+
+/** If body ends inside an unclosed quote/template, append the matching closer. */
+function closeOpenStringLiteral(body: string): { next: string; token: string } | null {
+  let inStr: string | null = null;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]!;
+    if (inStr) {
+      if (c === '\\') { i++; continue; }
+      if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') inStr = c;
+  }
+  if (!inStr) return null;
+  const label = inStr === '`' ? 'template' : 'string';
+  return { next: body + inStr, token: `close-${label}` };
+}
+
+/** Statement-level brace balance (string-aware) — append missing `}`. */
+function closeOpenBraces(body: string): { next: string; token: string } | null {
+  let depth = 0;
+  let inStr: string | null = null;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]!;
+    if (inStr) {
+      if (c === '\\') { i++; continue; }
+      if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+    if (c === '{') depth++;
+    else if (c === '}') depth = Math.max(0, depth - 1);
+  }
+  if (depth <= 0) return null;
+  return { next: body + '}'.repeat(depth), token: `close-braces:${depth}` };
+}
+
+/** Delete a stray quote/backtick near the error column (one char). */
+function strayQuoteDeletes(body: string, offset: number | null): { next: string; token: string }[] {
+  const out: { next: string; token: string }[] = [];
+  const tryAt = (i: number, label: string) => {
+    if (i < 0 || i >= body.length) return;
+    const c = body[i]!;
+    if (c !== '"' && c !== "'" && c !== '`') return;
+    out.push({ next: body.slice(0, i) + body.slice(i + 1), token: `delete-stray:${label}` });
+  };
+  if (offset != null) {
+    tryAt(offset, 'at');
+    tryAt(offset - 1, 'before');
+    tryAt(offset + 1, 'after');
+  }
+  // Also try deleting the last quote/backtick in the body.
+  for (let i = body.length - 1; i >= 0; i--) {
+    const c = body[i]!;
+    if (c === '"' || c === "'" || c === '`') {
+      out.push({ next: body.slice(0, i) + body.slice(i + 1), token: 'delete-stray:last' });
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * SET 1b / 16b — parser-guided token repair. The parse error IS the oracle.
+ * Up to `maxDepth` error-driven edits; accept only parse-clean + expect(.
+ * Extends comma/paren family with unterminated strings/templates, braces,
+ * and stray quote/backtick deletes.
+ */
+export function parserGuidedCaseRepair(
+  body: string,
+  error: string,
+  maxDepth = 3,
+): { body: string; token: string } | null {
+  if (acceptCaseBody(body)) return { body, token: 'already-clean' };
+  type Frame = { body: string; depth: number; lastErr: string };
+  const queue: Frame[] = [{ body, depth: 0, lastErr: error }];
+  const seen = new Set<string>([body]);
+  while (queue.length) {
+    const cur = queue.shift()!;
+    if (cur.depth >= maxDepth) continue;
+    const pos = parseErrorPosition(cur.lastErr, cur.body);
+    const candidates: { next: string; token: string }[] = [];
+    if (pos) {
+      if (pos.expected) {
+        const ins = applyEdit(cur.body, pos.offset, 'insert', pos.expected);
+        if (ins) candidates.push({ next: ins, token: `insert:${pos.expected}` });
+      }
+      for (const closer of [')', ']', '}', '"', "'", '`']) {
+        const ins = applyEdit(cur.body, pos.offset, 'insert', closer);
+        if (ins) candidates.push({ next: ins, token: `insert:${closer}` });
+      }
+      const del = applyEdit(cur.body, pos.offset, 'delete');
+      if (del) candidates.push({ next: del, token: 'delete' });
+      candidates.push(...strayQuoteDeletes(cur.body, pos.offset));
+    }
+    // Error columns are often past the hole — try `)` before each open-depth `.`
+    for (const off of missingCloserBeforeDotOffsets(cur.body)) {
+      const ins = applyEdit(cur.body, off, 'insert', ')');
+      if (ins) candidates.push({ next: ins, token: 'insert:)-before-dot' });
+    }
+    const closedStr = closeOpenStringLiteral(cur.body);
+    if (closedStr) candidates.push(closedStr);
+    const closedBrace = closeOpenBraces(cur.body);
+    if (closedBrace) candidates.push(closedBrace);
+    candidates.push(...strayQuoteDeletes(cur.body, null));
+    const combo = balanceClosers(stripTrailingCommas(cur.body));
+    if (combo !== cur.body) candidates.push({ next: combo, token: 'balance' });
+
+    for (const c of candidates) {
+      if (seen.has(c.next)) continue;
+      seen.add(c.next);
+      if (acceptCaseBody(c.next)) return { body: c.next, token: c.token };
+      const err = caseSyntaxErrors([{ name: '_', body: c.next }])[0]?.error;
+      if (err) queue.push({ body: c.next, depth: cur.depth + 1, lastErr: err });
+    }
+  }
+  return null;
+}
+
+/**
+ * SET 1a+1b pipeline for one case body. Prefers mechanical, then parser-guided.
+ */
+export function healCaseBody(
+  body: string,
+  error?: string,
+): { body: string; token: string; via: 'mechanical' | 'parser-guided' } | null {
+  const mech = mechanicalCaseRepair(body);
+  if (mech && mech.token !== 'already-clean') {
+    return { body: mech.body, token: mech.token, via: 'mechanical' };
+  }
+  if (mech?.token === 'already-clean') {
+    return { body: mech.body, token: mech.token, via: 'mechanical' };
+  }
+  const err = error ?? caseSyntaxErrors([{ name: '_', body }])[0]?.error;
+  if (!err) return null;
+  const guided = parserGuidedCaseRepair(body, err);
+  if (guided) return { body: guided.body, token: guided.token, via: 'parser-guided' };
+  return null;
+}
+
+/** Accept impl content only when the whole file transpiles clean. */
+export function acceptImplContent(content: string): boolean {
+  return suiteSyntaxError(content) == null;
+}
+
+/** Map a sucrase `(line:col)` onto whole-file content (no case-body wrapper). */
+export function parseErrorPositionFile(error: string, content: string): ParsePos | null {
+  const m = /(?:expected ["']([^"']+)["'][^\(]*)?\((\d+):(\d+)\)/i.exec(error);
+  if (!m) return null;
+  const expected = m[1];
+  const line = Number(m[2]);
+  const col = Number(m[3]);
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const lineIdx = line - 1;
+  if (lineIdx < 0 || lineIdx >= lines.length) {
+    if (line === 1) return { offset: Math.min(Math.max(col, 0), content.length), expected };
+    return null;
+  }
+  let offset = 0;
+  for (let i = 0; i < lineIdx; i++) offset += lines[i]!.length + 1;
+  offset += Math.min(col, lines[lineIdx]!.length);
+  return { offset: Math.min(offset, content.length), expected };
+}
+
+/**
+ * SET 18a — parser-guided repair for IMPLEMENTATION files.
+ * Error-driven token edits (≤3), accept iff whole-file transpile is clean.
+ */
+export function parserGuidedImplRepair(
+  content: string,
+  error: string,
+  maxDepth = 3,
+): { content: string; token: string } | null {
+  if (acceptImplContent(content)) return { content, token: 'already-clean' };
+  // Cheap mechanical pre-pass (quotes / closers / trailing commas).
+  let pre = asciiQuotes(content);
+  pre = stripTrailingCommas(balanceClosers(pre));
+  const closedStr0 = closeOpenStringLiteral(pre);
+  if (closedStr0) pre = closedStr0.next;
+  if (pre !== content && acceptImplContent(pre)) {
+    return { content: pre, token: 'mechanical-prepass' };
+  }
+
+  type Frame = { content: string; depth: number; lastErr: string };
+  const startErr = suiteSyntaxError(pre) ?? error;
+  const queue: Frame[] = [{ content: pre, depth: 0, lastErr: startErr }];
+  const seen = new Set<string>([content, pre]);
+  while (queue.length) {
+    const cur = queue.shift()!;
+    if (cur.depth >= maxDepth) continue;
+    const pos = parseErrorPositionFile(cur.lastErr, cur.content);
+    const candidates: { next: string; token: string }[] = [];
+    if (pos) {
+      if (pos.expected) {
+        const ins = applyEdit(cur.content, pos.offset, 'insert', pos.expected);
+        if (ins) candidates.push({ next: ins, token: `insert:${pos.expected}` });
+      }
+      for (const closer of [')', ']', '}', '"', "'", '`', ';']) {
+        const ins = applyEdit(cur.content, pos.offset, 'insert', closer);
+        if (ins) candidates.push({ next: ins, token: `insert:${closer}` });
+      }
+      const del = applyEdit(cur.content, pos.offset, 'delete');
+      if (del) candidates.push({ next: del, token: 'delete' });
+      candidates.push(...strayQuoteDeletes(cur.content, pos.offset));
+    }
+    for (const off of missingCloserBeforeDotOffsets(cur.content)) {
+      const ins = applyEdit(cur.content, off, 'insert', ')');
+      if (ins) candidates.push({ next: ins, token: 'insert:)-before-dot' });
+    }
+    const closedStr = closeOpenStringLiteral(cur.content);
+    if (closedStr) candidates.push(closedStr);
+    const closedBrace = closeOpenBraces(cur.content);
+    if (closedBrace) candidates.push(closedBrace);
+    const combo = balanceClosers(stripTrailingCommas(cur.content));
+    if (combo !== cur.content) candidates.push({ next: combo, token: 'balance' });
+    const regexHeal = healUnterminatedRegexLiteral(cur.content);
+    if (regexHeal) candidates.push({ next: regexHeal, token: 'regex-slash' });
+
+    for (const c of candidates) {
+      if (seen.has(c.next)) continue;
+      seen.add(c.next);
+      if (acceptImplContent(c.next)) return { content: c.next, token: c.token };
+      const err = suiteSyntaxError(c.next);
+      if (err) queue.push({ content: c.next, depth: cur.depth + 1, lastErr: err });
+    }
+  }
+  return null;
+}
+
+/**
+ * SET 18b — polish a candidate file that crashes on parse/transpile.
+ * Tries impl repair for source files and case-body heal for suite-shaped content.
+ *
+ * SET 25b — sandwiches parser-guided with a delimiter-oracle sweep: cheaper
+ * mechanical heals (regex char-class close, block-comment close, closer
+ * balance) run before parser-guided, and once more after in case the
+ * parser-guided step exposed a new demarcator defect.
+ */
+export function polishParseCrashContent(
+  path: string,
+  content: string,
+  error: string,
+): { content: string; token: string } | null {
+  const isSuite = /\.test\.(ts|js)$/.test(path);
+  const errPart = isSuite ? error : error.replace(/^transpile [^:]+:\s*/, '');
+
+  // 25b: delimiter oracle sweep BEFORE parser-guided.
+  const preDelim = applyDelimiterOraclePolish(content, errPart);
+  const startContent = preDelim?.content ?? content;
+
+  const guided = parserGuidedImplRepair(startContent, errPart);
+  const guidedOk = guided && guided.token !== 'already-clean';
+  let cur = guidedOk ? guided.content : startContent;
+  let token = guidedOk
+    ? (preDelim ? `delimiter+guided:${guided.token}` : guided.token)
+    : (preDelim ? `delimiter:${preDelim.classKey}` : '');
+
+  // 25b: delimiter oracle sweep AFTER parser-guided (mop up any residual issue).
+  if (cur === content && !preDelim && !guidedOk) {
+    return null;
+  }
+  const err2 = suiteSyntaxError(cur);
+  if (err2 != null) {
+    const postDelim = applyDelimiterOraclePolish(cur, err2);
+    if (postDelim && postDelim.content !== cur) {
+      cur = postDelim.content;
+      token = token
+        ? `${token}+delimiter:${postDelim.classKey}`
+        : `delimiter:${postDelim.classKey}`;
+    }
+  }
+
+  if (cur === content) return null;
+  return { content: cur, token: token || 'delimiter' };
+}
+
+/** SET 25b — delimiter-oracle wrapper used only by polishParseCrashContent.
+ *  Registered by delimiterOracle.ts on module init to break the import cycle
+ *  (delimiterOracle depends on substrate for its own healer building blocks). */
+let _applyDelimiterOracleImpl:
+  | ((c: string, e?: string) => { content: string; classKey: string; edits: number } | null)
+  | null = null;
+
+export function _registerDelimiterOracle(
+  impl: (c: string, e?: string) => { content: string; classKey: string; edits: number } | null,
+): void {
+  _applyDelimiterOracleImpl = impl;
+}
+
+function applyDelimiterOraclePolish(
+  content: string,
+  errorHint?: string,
+): { content: string; classKey: string } | null {
+  if (!_applyDelimiterOracleImpl) return null;
+  const r = _applyDelimiterOracleImpl(content, errorHint);
+  return r ? { content: r.content, classKey: r.classKey } : null;
+}
+
+// ---------------------------------------------------------------------------
+// SET 4b / 15 — deterministic capability scanner (disclosure half; 0 tokens)
+// ---------------------------------------------------------------------------
+
+export type OutOfScopeCapability =
+  | 'browser'
+  | 'computed-style'
+  | 'database'
+  | 'redis'
+  | 'network'
+  | 'filesystem';
+
+export interface CapabilityHit {
+  item: string;
+  capability: OutOfScopeCapability;
+  /** 1-based prompt line; omitted when license text cannot be located. */
+  line?: number;
+  /** Mixed item: assertable structure kept; only the clause is deferred. */
+  partial?: boolean;
+  /** Capability-gated clause text when partial. */
+  clause?: string;
+}
+
+/** Numbered (`1.` / `1)`) or bulleted (`-` / `*` / `•`) spec items only. */
+export const ITEM_LINE_RE = /^\s*(?:\d+[.)]\s+|[-*•]\s+)/;
+
+/**
+ * Assertion verbs/units that license capability keywords inside backticks /
+ * quoted HTML. Bare nouns (e.g. viewport in `<meta name="viewport">`) do not.
+ */
+const ASSERTION_CONTEXT_RE =
+  /\b(?:computed(?:\s*styles?)?|getComputedStyle|viewport\s*[≥≤<>]=?\s*\d*|axe-core|axe\.run|focus\s*ring|\d+px(?:\s*(?:at|@|wide|breakpoint))?)\b/i;
+
+const CAPABILITY_PATTERNS: { capability: OutOfScopeCapability; re: RegExp }[] = [
+  { capability: 'computed-style', re: /\b(computed\s*styles?|getComputedStyle|viewport|focus\s*ring|\d+px\b|axe-core|axe\.run)\b/i },
+  { capability: 'browser', re: /\b(document\.|window\.|localStorage|sessionStorage|DOMContentLoaded|querySelector|playwright|puppeteer|jsdom|browsers?\b)\b/i },
+  { capability: 'database', re: /\b(CREATE\s+TABLE|ALTER\s+TABLE|BIGSERIAL|tsvector|postgres|postgresql|mysql|sqlite|prisma|drizzle|SELECT\s+.+\s+FROM)\b/i },
+  { capability: 'redis', re: /\b(redis|ioredis|sliding\s+window)\b/i },
+  { capability: 'network', re: /\b(SMTP|sendmail|nodemailer|TCP\b|WebSocket|favicon|Content-Type:\s*(image|font|audio|video)\/|fetch\(|axios|http\.createServer|listen\(\s*\d+)\b/i },
+  { capability: 'filesystem', re: /\b(fs\.promises|readFileSync|writeFileSync|createWriteStream|path\.join\([^)]*process\.cwd)\b/i },
+];
+
+/** Split backtick / simple quoted-HTML spans from plain prose. */
+function splitCodeFragments(line: string): { plain: string; code: string } {
+  let plain = '';
+  let code = '';
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i]!;
+    if (c === '`') {
+      const end = line.indexOf('`', i + 1);
+      if (end < 0) { plain += line.slice(i); break; }
+      code += ` ${line.slice(i + 1, end)}`;
+      plain += ' ';
+      i = end + 1;
+      continue;
+    }
+    // Quoted HTML attribute blobs: "...<meta name="viewport">..." is rare;
+    // treat double-quoted runs that look like HTML tags as code fragments.
+    if (c === '"' || c === "'") {
+      const q = c;
+      const end = line.indexOf(q, i + 1);
+      if (end > i && /<\/?[A-Za-z]/.test(line.slice(i, end + 1))) {
+        code += ` ${line.slice(i + 1, end)}`;
+        plain += ' ';
+        i = end + 1;
+        continue;
+      }
+    }
+    plain += c;
+    i++;
+  }
+  return { plain, code };
+}
+
+/** Tier-1-assertable HTML/DOM structure (string harness can check). */
+export function hasAssertableStructure(line: string): boolean {
+  if (/`[^`]*<\/?[A-Za-z][^`]*>/.test(line)) return true;
+  if (/\b(?:returns?\s+(?:an?\s+)?HTML|innerHTML|outerHTML|textContent|markup|DOM\s+structure|className|data-[\w-]+)\b/i.test(line)) {
+    return true;
+  }
+  // Verb + object — not bare nouns like "page render".
+  if (/\b(?:renders?|contains?|includes?)\s+[`'"<\w]/i.test(line)) return true;
+  return false;
+}
+
+/** Pull a readable capability clause from a mixed item line. */
+function extractCapabilityClause(line: string, capability: OutOfScopeCapability): string {
+  const body = line.replace(ITEM_LINE_RE, '').trim();
+  const patterns: RegExp[] = [];
+  if (capability === 'computed-style') {
+    patterns.push(
+      /(?:when\s+)?viewport\s*[≥≤<>]=?\s*\d+\s*px[^.;]*/i,
+      /computed\s*styles?[^.;]*/i,
+      /getComputedStyle[^.;]*/i,
+      /focus\s*ring[^.;]*/i,
+      /axe-core[^.;]*/i,
+      /\d+px(?:\s*(?:at|@|wide|breakpoint)[^.;]*)?/i,
+    );
+  } else {
+    const row = CAPABILITY_PATTERNS.find(p => p.capability === capability);
+    if (row) patterns.push(row.re);
+  }
+  for (const re of patterns) {
+    const m = re.exec(body);
+    if (m) return m[0]!.trim().slice(0, 120);
+  }
+  return body.slice(0, 120);
+}
+
+/**
+ * Context-aware match: keywords inside backticks / quoted HTML do not fire
+ * unless assertion verbs + units are present on the line.
+ */
+function lineMatchesCapability(line: string, re: RegExp): boolean {
+  const { plain, code } = splitCodeFragments(line);
+  if (re.test(plain)) return true;
+  if (!code.trim()) return false;
+  // Code-fragment hits require assertion context (computed / viewport≥ / px-at-…).
+  if (!ASSERTION_CONTEXT_RE.test(line)) return false;
+  // Still require the capability pattern itself somewhere (usually in plain
+  // assertion clause, or assertion-qualified code).
+  return re.test(plain + ' ' + code) && ASSERTION_CONTEXT_RE.test(plain + ' ' + code);
+}
+
+/**
+ * Locate a license / edge string in the raw prompt (SET 18g.i).
+ * Returns 1-based line number, or undefined when not found (never invent line 1).
+ */
+export function findPromptLineNumber(rawPrompt: string, license: string): number | undefined {
+  const needle = license.trim();
+  if (!needle) return undefined;
+  const lines = rawPrompt.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const stripped = raw.replace(ITEM_LINE_RE, '').trim();
+    if (raw.includes(needle) || stripped === needle || stripped.includes(needle) || needle.includes(stripped) && stripped.length >= 8) {
+      return i + 1;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Scan a raw prompt (or licensing text) for capabilities outside Tier 1's
+ * in-memory library harness. Zero LLM — pattern table only.
+ *
+ * SET 15: multi-line prompts only scan numbered/bulleted items (prose skipped).
+ * Single-line text (plan-gate licenses) is always scanned.
+ * Mixed assertable+capability lines yield `partial: true` hits.
+ */
+export function scanCapabilities(text: string): CapabilityHit[] {
+  const hits: CapabilityHit[] = [];
+  const lines = text.split(/\r?\n/);
+  const multi = lines.length > 1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!line.trim()) continue;
+    if (multi && !ITEM_LINE_RE.test(line)) continue;
+    for (const { capability, re } of CAPABILITY_PATTERNS) {
+      if (!lineMatchesCapability(line, re)) continue;
+      const item = line.trim().slice(0, 80);
+      const assertable = hasAssertableStructure(line);
+      if (assertable) {
+        hits.push({
+          item,
+          capability,
+          line: i + 1,
+          partial: true,
+          clause: extractCapabilityClause(line, capability),
+        });
+      } else {
+        hits.push({ item, capability, line: i + 1 });
+      }
+      break; // one capability tag per line
+    }
+  }
+  return hits;
+}
+
+// ---------------------------------------------------------------------------
+// SET 5 — index-bound fill helpers (name echo / body wrap from small models)
+// ---------------------------------------------------------------------------
+
+/**
+ * Strip listing-format echoes the model copies into the `name` field:
+ * `[N]`, `it('…')` / `test("…")` wrappers, `kind=behavior|edge|integration`.
+ */
+export function normalizeCaseName(raw: string): string {
+  let s = raw.trim();
+  s = s.replace(/^\[\d+\]\s*/, '');
+  s = s.replace(/\s*kind=(behavior|edge|integration)\s*$/i, '');
+  s = s.trim();
+  const wrapped = s.match(/^(?:it|test)\s*\(\s*(['"`])([\s\S]*?)\1\s*\)\s*$/);
+  if (wrapped) s = wrapped[2]!;
+  else {
+    const prefix = s.match(/^(?:it|test)\s*\(\s*(['"`])([\s\S]*?)\1\s*\)\s*/);
+    if (prefix) s = prefix[2]!;
+  }
+  s = s.trim();
+  if (s.length >= 2) {
+    const a = s[0]!;
+    const b = s[s.length - 1]!;
+    if ((a === "'" && b === "'") || (a === '"' && b === '"')) s = s.slice(1, -1);
+  }
+  return s.trim();
+}
+
+/** True when two case names refer to the same planned case after normalization. */
+export function caseNamesMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  return normalizeCaseName(a) === normalizeCaseName(b);
+}
+
+/**
+ * If the model returned a full `it('name', () => { … })` / `test(…)` call
+ * instead of the bare callback body, unwrap the inner body. Accept only when
+ * the inner text parses.
+ */
+export function unwrapCaseBody(body: string): { body: string; unwrapped: boolean } {
+  const trimmed = body.trim().replace(/;?\s*$/, '');
+  const head = /^(?:it|test)\s*\(\s*(['"`])/.exec(trimmed);
+  if (!head) return { body, unwrapped: false };
+  let i = head.index + head[0].length;
+  const q = head[1]!;
+  while (i < trimmed.length) {
+    const c = trimmed[i]!;
+    if (c === '\\') { i += 2; continue; }
+    if (c === q) { i++; break; }
+    i++;
+  }
+  const rest = trimmed.slice(i);
+  const arrow = rest.match(/^\s*,\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\{/);
+  const fn = rest.match(/^\s*,\s*(?:async\s+)?function\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{/);
+  const match = arrow || fn;
+  if (!match) return { body, unwrapped: false };
+  const openIdx = i + match[0].length - 1;
+  let depth = 0;
+  let inStr: string | null = null;
+  for (let j = openIdx; j < trimmed.length; j++) {
+    const c = trimmed[j]!;
+    if (inStr) {
+      if (c === '\\') { j++; continue; }
+      if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+    if (c === '{') depth++;
+    else if (c === '}') {
+      depth--;
+      if (depth === 0) {
+        const after = trimmed.slice(j + 1).trim();
+        if (after !== '' && !/^\)\s*;?\s*$/.test(after)) return { body, unwrapped: false };
+        const inner = trimmed.slice(openIdx + 1, j).trim();
+        if (caseSyntaxErrors([{ name: '_', body: inner }]).length) return { body, unwrapped: false };
+        return { body: inner, unwrapped: true };
+      }
+    }
+  }
+  return { body, unwrapped: false };
+}
+
+/**
+ * SET 5a — bind fixTestCases results by INDEX. Returned `name` is advisory;
+ * overwrite with the requested/planned name. Applies body unwrap. Prefix-only
+ * when the model returns fewer cases than requested.
+ */
+export function bindFixTestCases<T extends { name: string; kind: string; body: string }>(
+  requested: { name: string; kind: string }[],
+  returned: T[],
+): { cases: T[]; unwrapFixes: number } {
+  const n = Math.min(requested.length, returned.length);
+  const cases: T[] = [];
+  let unwrapFixes = 0;
+  for (let i = 0; i < n; i++) {
+    const req = requested[i]!;
+    const fc = returned[i]!;
+    const uw = unwrapCaseBody(fc.body);
+    if (uw.unwrapped) unwrapFixes++;
+    cases.push({ ...fc, name: req.name, kind: req.kind as T['kind'], body: uw.body });
+  }
+  return { cases, unwrapFixes };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Lessons — classKey-matched idioms in, distilled lessons out
+// ---------------------------------------------------------------------------
+
+/** Lessons whose classKey matches (exact, or same class prefix). */
+export function matchLessons(lessons: Tier1Lesson[], classKeys: string[]): Tier1Lesson[] {
+  const keys = new Set(classKeys);
+  const prefixes = new Set(classKeys.map(k => k.split('|')[0]));
+  const seen = new Set<string>();
+  const out: Tier1Lesson[] = [];
+  for (const l of lessons) {
+    const hit = keys.has(l.classKey) || prefixes.has(l.classKey.split('|')[0]);
+    const id = `${l.classKey}|${l.idiom}`;
+    if (hit && !seen.has(id)) {
+      seen.add(id);
+      out.push(l);
+    }
+  }
+  return out.slice(0, 12);
+}
+
+/** Prompt block for matched lessons — apply mechanically, do not rediscover. */
+export function checkedIdiomsText(matched: Tier1Lesson[]): string {
+  if (!matched.length) return '';
+  return [
+    'Checked idioms from prior runs (apply mechanically when they match — do not rediscover):',
+    ...matched.map(l => `- ${l.idiom} → ${l.resolution}`),
+  ].join('\n');
+}
+
+/** Distill a lesson from a healed failure class. */
+export function distillLesson(classKey: string, exampleMessage: string, resolution: string): Tier1Lesson {
+  return {
+    classKey,
+    idiom: exampleMessage.split('\n')[0].slice(0, 160),
+    resolution: resolution.slice(0, 200),
+    ts: new Date().toISOString(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 4. Serial resolution — one failure class per draw
+// ---------------------------------------------------------------------------
+
+const KIND_PRIORITY: FailureKind[] = [
+  'transpile', 'duplicate-decl', 'regex-literal', 'crash', 'unresolved-import', 'undefined-symbol',
+  'is-not-a-function', 'runtime', 'throw-mismatch', 'assertion',
+];
+
+/** Pick the single class to resolve this pass: structural before behavioral,
+ *  then largest group. Returns its members. */
+export function dominantClass(failures: ClassifiedFailure[]): ClassifiedFailure[] {
+  if (!failures.length) return [];
+  const groups = new Map<string, ClassifiedFailure[]>();
+  for (const f of failures) {
+    groups.set(f.classKey, [...(groups.get(f.classKey) ?? []), f]);
+  }
+  const ranked = [...groups.values()].sort((a, b) => {
+    const pa = KIND_PRIORITY.indexOf(a[0].kind);
+    const pb = KIND_PRIORITY.indexOf(b[0].kind);
+    if (pa !== pb) return pa - pb;
+    return b.length - a.length;
+  });
+  return ranked[0];
+}

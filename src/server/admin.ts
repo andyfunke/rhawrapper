@@ -4,20 +4,31 @@
  * Two independent gates:
  *   1. The URL slug (ADMIN_SLUG) — the panel is mounted at /<slug>/ and is
  *      un-discoverable without it. Unknown paths 404 like any other.
- *   2. A password (ADMIN_PASSWORD), checked with a timing-safe comparison,
- *      exchanged for a short-lived in-memory bearer token.
+ *   2. A password, checked either against ADMIN_PASSWORD (timing-safe
+ *      comparison) or against a scrypt hash persisted at
+ *      data/admin-auth.json, exchanged for a short-lived in-memory bearer
+ *      token.
  *
- * If either env var is unset, one is generated at boot and printed to the
- * server console so the self-hoster (and only they) learns it.
+ * There is NO hardcoded or auto-generated password: this repo is public and
+ * the panel can push patches fleet-wide, so a leaked default would be a
+ * supply-chain risk. On first launch (no ADMIN_PASSWORD, no admin-auth.json)
+ * the panel makes the owner create one, which is hashed and saved to disk.
+ * If ADMIN_SLUG is unset, one is generated at boot and printed to the server
+ * console so the self-hoster (and only they) learns it.
  *
- * The panel shows telemetry counters and lets the owner replace the bundled
- * Chrome extension with a new .zip. It exposes nothing else.
+ * The panel shows telemetry counters, lets the owner tune runtime config
+ * knobs, and lets the owner replace the bundled Chrome extension with a new
+ * .zip. It exposes nothing else.
  */
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import express, { type Request, type Response, type Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Telemetry } from './telemetry';
+import {
+  getConfigStatus, resetConfigOverrides, writeConfigOverrides, type RuntimeConfig,
+} from '../core/config';
+import { listSev1, sev1Count } from '../core/alerts';
 import {
   applyUpdateFromUrl,
   compareVersions,
@@ -33,9 +44,15 @@ import {
 } from './update';
 import { VERSION } from '../version';
 
+export type AdminPasswordState = 'env' | 'saved' | 'unset';
+
 export interface AdminConfig {
   slug: string;
-  password: string;
+  /** The env password when passwordState === 'env'; otherwise null (never the plaintext of a saved hash). */
+  password: string | null;
+  passwordState: AdminPasswordState;
+  /** Path to the persisted { algo, salt, hash, createdAt } credential file. */
+  authPath: string;
   /** Path where an uploaded override zip is stored (takes precedence over the folder). */
   extensionOverridePath: string;
 }
@@ -45,21 +62,80 @@ export interface AdminPaths {
   dataDir: string;
 }
 
-/** Resolve slug/password from env, generating + logging any that are missing. */
+interface AdminAuthFile {
+  algo: 'scrypt';
+  salt: string;
+  hash: string;
+  createdAt: string;
+}
+
+function readAdminAuthFile(authPath: string): AdminAuthFile | null {
+  try {
+    if (!fs.existsSync(authPath)) return null;
+    return JSON.parse(fs.readFileSync(authPath, 'utf8')) as AdminAuthFile;
+  } catch {
+    return null;
+  }
+}
+
+function writeAdminAuthFile(authPath: string, password: string): void {
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64);
+  const data: AdminAuthFile = {
+    algo: 'scrypt',
+    salt: salt.toString('hex'),
+    hash: hash.toString('hex'),
+    createdAt: new Date().toISOString(),
+  };
+  fs.mkdirSync(path.dirname(authPath), { recursive: true });
+  fs.writeFileSync(authPath, JSON.stringify(data, null, 2) + '\n');
+}
+
+function verifyAdminAuthFile(authPath: string, password: string): boolean {
+  const data = readAdminAuthFile(authPath);
+  if (!data) return false;
+  try {
+    const salt = Buffer.from(data.salt, 'hex');
+    const expected = Buffer.from(data.hash, 'hex');
+    const actual = scryptSync(password, salt, expected.length);
+    if (actual.length !== expected.length) return false;
+    return timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+/** Resolve slug + password state from env/disk, generating + logging the slug if missing. */
 export function resolveAdminConfig(dataDir: string): AdminConfig {
   let slug = process.env.ADMIN_SLUG?.trim();
-  let password = process.env.ADMIN_PASSWORD?.trim();
   const generated: string[] = [];
   if (!slug) { slug = randomBytes(6).toString('hex'); generated.push(`ADMIN_SLUG=${slug}`); }
-  if (!password) { password = randomBytes(9).toString('base64url'); generated.push(`ADMIN_PASSWORD=${password}`); }
   if (generated.length) {
     // eslint-disable-next-line no-console
-    console.log(`\n  ⚑ admin panel: /${slug}   (set these in .env to persist)\n     ${generated.join('\n     ')}\n`);
+    console.log(`\n  ⚑ admin panel: /${slug}   (set ADMIN_SLUG in .env to persist)\n     ${generated.join('\n     ')}\n`);
   } else {
     // eslint-disable-next-line no-console
     console.log(`  ⚑ admin panel mounted at /${slug}`);
   }
-  return { slug, password, extensionOverridePath: path.join(dataDir, 'extension-override.zip') };
+
+  const authPath = path.join(dataDir, 'admin-auth.json');
+  const envPassword = process.env.ADMIN_PASSWORD?.trim();
+  let passwordState: AdminPasswordState;
+  let password: string | null;
+  if (envPassword) {
+    passwordState = 'env';
+    password = envPassword;
+  } else if (fs.existsSync(authPath)) {
+    passwordState = 'saved';
+    password = null;
+  } else {
+    passwordState = 'unset';
+    password = null;
+    // eslint-disable-next-line no-console
+    console.log(`  ⚑ no admin password set yet — visit /${slug} to create one (first launch only)`);
+  }
+
+  return { slug, password, passwordState, authPath, extensionOverridePath: path.join(dataDir, 'extension-override.zip') };
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -110,10 +186,47 @@ export function createAdminRouter(cfg: AdminConfig, telemetry: Telemetry, paths:
     );
   });
 
+  // Unauth (the slug already gates discovery): lets the UI decide whether to
+  // show first-run setup or the normal unlock form.
+  router.get('/state', (_req, res) => {
+    res.json({ configured: cfg.passwordState !== 'unset' });
+  });
+
+  // First-run only: create the persisted password. 409s once configured.
+  router.post('/setup', express.json(), (req, res) => {
+    if (cfg.passwordState !== 'unset') {
+      res.status(409).json({ error: 'already configured' });
+      return;
+    }
+    const password = String(req.body?.password ?? '');
+    if (password.length < 8) {
+      res.status(400).json({ error: 'password must be at least 8 characters' });
+      return;
+    }
+    try {
+      writeAdminAuthFile(cfg.authPath, password);
+    } catch (e) {
+      res.status(500).json({ error: `write failed: ${e instanceof Error ? e.message : String(e)}` });
+      return;
+    }
+    cfg.passwordState = 'saved';
+    res.json({ token: issue() });
+  });
+
   router.post('/auth', express.json(), (req, res) => {
     const password = String(req.body?.password ?? '');
-    if (!timingSafeEqualStr(password, cfg.password)) {
-      res.status(401).json({ error: 'incorrect password' });
+    if (cfg.passwordState === 'env') {
+      if (!cfg.password || !timingSafeEqualStr(password, cfg.password)) {
+        res.status(401).json({ error: 'incorrect password' });
+        return;
+      }
+    } else if (cfg.passwordState === 'saved') {
+      if (!verifyAdminAuthFile(cfg.authPath, password)) {
+        res.status(401).json({ error: 'incorrect password' });
+        return;
+      }
+    } else {
+      res.status(401).json({ error: 'no admin password configured yet — set one up first' });
       return;
     }
     res.json({ token: issue() });
@@ -121,6 +234,55 @@ export function createAdminRouter(cfg: AdminConfig, telemetry: Telemetry, paths:
 
   router.get('/telemetry', requireAuth, (_req, res) => {
     res.json(telemetry.snapshot());
+  });
+
+  router.get('/sev1', requireAuth, (_req, res) => {
+    res.json({ count: sev1Count(), recent: listSev1(30) });
+  });
+
+  // Owner token for fetching consented bug reports from rha.software (KV-backed).
+  const bugCfgPath = () => path.join(paths.dataDir, 'bug-report-config.json');
+  router.get('/bug-report-config', requireAuth, (_req, res) => {
+    try {
+      if (!fs.existsSync(bugCfgPath())) {
+        res.json({ token: '', host: 'https://rha.software' });
+        return;
+      }
+      const j = JSON.parse(fs.readFileSync(bugCfgPath(), 'utf8')) as { token?: string; host?: string };
+      res.json({ token: typeof j.token === 'string' ? j.token : '', host: j.host || 'https://rha.software' });
+    } catch (e) {
+      res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  router.post('/bug-report-config', requireAuth, express.json(), (req, res) => {
+    try {
+      const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+      const host = typeof req.body?.host === 'string' && req.body.host.trim()
+        ? req.body.host.trim().replace(/\/$/, '')
+        : 'https://rha.software';
+      fs.mkdirSync(paths.dataDir, { recursive: true });
+      fs.writeFileSync(bugCfgPath(), JSON.stringify({ token, host }, null, 2) + '\n');
+      res.json({ ok: true, host, hasToken: !!token });
+    } catch (e) {
+      res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  router.get('/config', requireAuth, (_req, res) => {
+    res.json(getConfigStatus());
+  });
+
+  router.post('/config', requireAuth, express.json(), (req, res) => {
+    try {
+      const effective = writeConfigOverrides((req.body ?? {}) as Partial<RuntimeConfig>);
+      res.json(effective);
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  router.post('/config/reset', requireAuth, express.json(), (_req, res) => {
+    res.json(resetConfigOverrides());
   });
 
   router.get('/release', requireAuth, (_req, res) => {
@@ -393,12 +555,28 @@ const ADMIN_HTML = `<!doctype html>
   a { color:var(--accent); }
   em.legacy { color:var(--warn); font-style:normal; font-weight:700; }
   code.hash { font-size:11px; word-break:break-all; color:var(--frost); }
+  .field { display:flex; flex-direction:column; gap:5px; }
+  .field label { font-size:11.5px; color:var(--dim); }
+  .field .fieldrow { display:flex; align-items:center; gap:8px; }
+  .field .fieldrow input[type=checkbox] { width:auto; }
+  .cfggrid { display:grid; grid-template-columns:repeat(2,1fr); gap:14px; }
+  @media (max-width:520px) { .cfggrid { grid-template-columns:1fr; } }
+  details.advanced { margin-top:14px; }
+  details.advanced summary { cursor:pointer; color:var(--dim); font-size:12px; }
 </style></head><body>
 <div class="wrap">
   <a class="brand" href="/landing.html" title="RHA Wrapper — home"><img src="/logo.svg" alt="RHA Wrapper" width="34" height="34"><h1>__BRAND__</h1></a>
   <div class="sub">telemetry &amp; distribution — <code>__VERSION__</code> — <a href="/privacy.html" target="_blank">privacy policy</a></div>
 
-  <div id="login" class="card">
+  <div id="setup" class="card hidden">
+    <div class="note" style="margin-top:0">First launch — there is no default password. Create one now; it's hashed with scrypt and saved to <code>data/admin-auth.json</code> (never the plaintext).</div>
+    <div class="row" style="margin-top:12px"><input id="newpw" type="password" placeholder="new password (min 8 chars)" autofocus></div>
+    <div class="row" style="margin-top:10px"><input id="newpw2" type="password" placeholder="confirm password">
+    <button id="setupgo">Create password</button></div>
+    <div id="setuperr" class="err"></div>
+  </div>
+
+  <div id="login" class="card hidden">
     <div class="row"><input id="pw" type="password" placeholder="admin password" autofocus>
     <button id="go">Unlock</button></div>
     <div id="loginerr" class="err"></div>
@@ -409,8 +587,56 @@ const ADMIN_HTML = `<!doctype html>
     <div class="sec">success / failure</div>
     <div class="grid" style="grid-template-columns:repeat(3,1fr)" id="ratiorow"></div>
 
+    <div class="sec">SEV1 — algorithm breakdown</div>
+    <div class="card" id="sev1card">
+      <div class="row" style="justify-content:space-between">
+        <div><b id="sev1count" style="color:var(--bad);font-size:22px">0</b> <span class="note">recorded</span></div>
+      </div>
+      <div id="sev1list" class="note" style="margin-top:10px">none yet</div>
+    </div>
+
     <div class="sec">daily (last 14 days)</div>
     <div style="overflow-x:auto"><table id="daily"></table></div>
+
+    <div class="sec">runtime configuration</div>
+    <div class="card">
+      <div class="cfggrid">
+        <div class="field"><label for="cfg_model">model</label><input id="cfg_model" type="text" placeholder="claude-opus-4-8"></div>
+        <div class="field"><label for="cfg_effort">effort</label>
+          <select id="cfg_effort">
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
+          </select>
+        </div>
+        <div class="field"><label for="cfg_concurrency">concurrency (1–16) — max parallel LLM calls</label><input id="cfg_concurrency" type="number" min="1" max="16" step="1"></div>
+        <div class="field"><label for="cfg_swarmWidth">swarm width (1–8) — fresh-take candidates on stall</label><input id="cfg_swarmWidth" type="number" min="1" max="8" step="1"></div>
+        <div class="field"><label for="cfg_maxPasses">max passes (1–100) — bounded-loop ceiling</label><input id="cfg_maxPasses" type="number" min="1" max="100" step="1"></div>
+        <div class="field"><label for="cfg_maxEpisodes">max episodes (1–200) — RHA episode ceiling</label><input id="cfg_maxEpisodes" type="number" min="1" max="200" step="1"></div>
+        <div class="field"><label for="cfg_maxAttempts">max attempts (1–100) — attempts per node</label><input id="cfg_maxAttempts" type="number" min="1" max="100" step="1"></div>
+        <div class="field"><label for="cfg_stallLimit">stall limit (1–10) — stall → escalate</label><input id="cfg_stallLimit" type="number" min="1" max="10" step="1"></div>
+        <div class="field"><label for="cfg_progressStall">progress stall (1–20) — plateau → escalate</label><input id="cfg_progressStall" type="number" min="1" max="20" step="1"></div>
+        <div class="field"><label for="cfg_gateRounds">gate rounds (1–10) — input-gate reassess cap</label><input id="cfg_gateRounds" type="number" min="1" max="10" step="1"></div>
+        <div class="field" style="justify-content:flex-end">
+          <div class="fieldrow"><input id="cfg_autopilotDefault" type="checkbox"><label for="cfg_autopilotDefault" style="color:var(--ink)">autopilot pre-checked by default</label></div>
+        </div>
+        <div class="field"><label for="cfg_sev1IrFraction">SEV1 IR escalation fraction (0.1–1.0) — halt when escalations ≥ this share of features</label><input id="cfg_sev1IrFraction" type="number" min="0.1" max="1.0" step="0.05"></div>
+      </div>
+      <details class="advanced">
+        <summary>advanced</summary>
+        <div class="field" style="margin-top:10px; max-width:320px">
+          <label for="cfg_swarmTempCeiling">swarm temp ceiling (0.2–1.0) — scales the repair-retry diversity ladder only, not normal generation</label>
+          <input id="cfg_swarmTempCeiling" type="number" min="0.2" max="1.0" step="0.05">
+        </div>
+      </details>
+      <div class="row" style="margin-top:14px">
+        <button id="cfgsave">Save configuration</button>
+        <button id="cfgreset" class="ghost">Reset to defaults</button>
+      </div>
+      <div id="cfgmsg" class="err"></div>
+    </div>
 
     <div class="sec">fleet upgrade (this instance as origin)</div>
     <div class="card">
@@ -453,6 +679,22 @@ const ADMIN_HTML = `<!doctype html>
       <div class="note">Replaces the .zip served at <code>/api/extension.zip</code>. Must be a valid Chrome extension folder zipped at its root (manifest.json at top level).</div>
       <div id="extmsg" class="err"></div>
     </div>
+
+    <div class="sec">Bug reports</div>
+    <div class="card">
+      <div class="note" style="margin-top:0">
+        Consented reports land in KV on <code>rha.software</code>. Enter the Pages secret
+        (<code>BUG_REPORT_TOKEN</code>) once — stored in <code>data/bug-report-config.json</code>.
+      </div>
+      <div class="row" style="margin-top:10px">
+        <input id="brtoken" type="password" placeholder="BUG_REPORT_TOKEN" style="flex:1">
+        <button id="brsave" class="ghost">Save token</button>
+        <button id="brlist" class="ghost">Refresh list</button>
+      </div>
+      <div id="brmsg" class="err"></div>
+      <div id="brkeys" class="note" style="margin-top:10px">no list loaded</div>
+      <pre id="brdetail" class="note" style="margin-top:10px;white-space:pre-wrap;max-height:280px;overflow:auto"></pre>
+    </div>
   </div>
 </div>
 <script>
@@ -467,17 +709,43 @@ async function api(pathname, opts={}) {
 }
 const LABEL = { hits:'human hits', botHits:'bot hits', pluginDownloads:'plugin downloads', runsExecuted:'runs executed', runsSucceeded:'runs succeeded', runsFailed:'runs failed' };
 
+function enterPanel(t) {
+  token = t;
+  $('setup').classList.add('hidden');
+  $('login').classList.add('hidden');
+  $('panel').classList.remove('hidden');
+  load();
+}
+
 $('go').onclick = async () => {
   $('loginerr').textContent = '';
   try {
     const r = await api('/auth', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ password: $('pw').value }) });
-    token = r.token;
-    $('login').classList.add('hidden');
-    $('panel').classList.remove('hidden');
-    load();
+    enterPanel(r.token);
   } catch (e) { $('loginerr').textContent = e.message; }
 };
 $('pw').addEventListener('keydown', e => { if (e.key==='Enter') $('go').click(); });
+
+$('setupgo').onclick = async () => {
+  $('setuperr').textContent = '';
+  const p1 = $('newpw').value, p2 = $('newpw2').value;
+  if (p1.length < 8) { $('setuperr').textContent = 'password must be at least 8 characters'; return; }
+  if (p1 !== p2) { $('setuperr').textContent = 'passwords do not match'; return; }
+  try {
+    const r = await api('/setup', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ password: p1 }) });
+    enterPanel(r.token);
+  } catch (e) { $('setuperr').textContent = e.message; }
+};
+$('newpw2').addEventListener('keydown', e => { if (e.key==='Enter') $('setupgo').click(); });
+
+(async function boot() {
+  try {
+    const s = await api('/state');
+    $(s.configured ? 'login' : 'setup').classList.remove('hidden');
+  } catch {
+    $('login').classList.remove('hidden');
+  }
+})();
 
 async function load() {
   const t = await api('/telemetry', { headers:{ Authorization:'Bearer '+token } });
@@ -496,7 +764,137 @@ async function load() {
     '<thead><tr><th>day</th>'+cols.map(c=>'<th>'+c.replace('Hits','').replace('runs','').replace('plugin','plug.')+'</th>').join('')+'</tr></thead>' +
     '<tbody>'+days.map(d=>'<tr><td>'+d+'</td>'+cols.map(c=>'<td>'+(t.daily[d][c]||0)+'</td>').join('')+'</tr>').join('')+'</tbody>';
   await loadRelease();
+  await loadConfig();
+  await loadSev1();
+  await loadBugReports();
 }
+
+let brHost = 'https://rha.software';
+let brToken = '';
+
+async function loadBugReports() {
+  try {
+    const c = await api('/bug-report-config', { headers:{ Authorization:'Bearer '+token } });
+    brHost = c.host || 'https://rha.software';
+    brToken = c.token || '';
+    $('brtoken').value = brToken;
+    if (brToken) await refreshBugList();
+    else $('brkeys').textContent = 'save a token to load reports from '+brHost;
+  } catch (e) {
+    $('brmsg').textContent = 'bug-report config: '+(e.message||e);
+  }
+}
+
+$('brsave').onclick = async () => {
+  $('brmsg').textContent = '';
+  try {
+    const r = await api('/bug-report-config', {
+      method:'POST',
+      headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
+      body: JSON.stringify({ token: $('brtoken').value.trim() }),
+    });
+    brToken = $('brtoken').value.trim();
+    $('brmsg').style.color = 'var(--ok)';
+    $('brmsg').textContent = r.hasToken ? 'token saved' : 'token cleared';
+    if (brToken) await refreshBugList();
+  } catch (e) { $('brmsg').style.color = 'var(--bad)'; $('brmsg').textContent = e.message; }
+};
+
+$('brlist').onclick = () => void refreshBugList();
+
+async function refreshBugList() {
+  $('brmsg').textContent = '';
+  $('brdetail').textContent = '';
+  if (!brToken) { $('brkeys').textContent = 'no token saved'; return; }
+  try {
+    const r = await fetch(brHost + '/api/bug-report?list=1', {
+      headers: { Authorization: 'Bearer ' + brToken },
+    });
+    const j = await r.json().catch(()=>({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP '+r.status));
+    const keys = j.keys || [];
+    if (!keys.length) { $('brkeys').textContent = 'no reports yet'; return; }
+    $('brkeys').innerHTML = keys.map(k =>
+      '<div class="row" style="margin:4px 0"><code>'+k+'</code> '
+      + '<button class="ghost" data-brid="'+k+'">Open</button></div>'
+    ).join('');
+    $('brkeys').querySelectorAll('[data-brid]').forEach(btn => {
+      btn.onclick = () => void openBugReport(btn.getAttribute('data-brid'));
+    });
+  } catch (e) {
+    $('brmsg').style.color = 'var(--bad)';
+    $('brmsg').textContent = e.message||e;
+    $('brkeys').textContent = 'failed to list';
+  }
+}
+
+async function openBugReport(id) {
+  $('brdetail').textContent = 'loading…';
+  try {
+    const r = await fetch(brHost + '/api/bug-report?id=' + encodeURIComponent(id), {
+      headers: { Authorization: 'Bearer ' + brToken },
+    });
+    const j = await r.json().catch(()=>({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP '+r.status));
+    $('brdetail').textContent = JSON.stringify(j, null, 2);
+  } catch (e) {
+    $('brdetail').textContent = e.message||e;
+  }
+}
+
+async function loadSev1() {
+  try {
+    const s = await api('/sev1', { headers:{ Authorization:'Bearer '+token } });
+    $('sev1count').textContent = String(s.count||0);
+    const rows = s.recent||[];
+    if (!rows.length) { $('sev1list').textContent = 'none yet'; return; }
+    $('sev1list').innerHTML = rows.slice(0,12).map(r =>
+      '<div style="margin:6px 0;border-bottom:1px solid var(--line);padding-bottom:6px">'
+      + '<b style="color:var(--bad)">'+r.code+'</b> · job <code>'+r.jobId+'</code>'
+      + (r.feature ? ' · '+r.feature : '')
+      + '<br><span style="color:var(--dim)">'+r.ts+' — '+(r.message||'').slice(0,120)+'</span></div>'
+    ).join('');
+  } catch (e) {
+    $('sev1list').textContent = 'failed to load: '+(e.message||e);
+  }
+}
+
+const CFG_NUM_KEYS = ['concurrency','swarmWidth','maxPasses','maxEpisodes','maxAttempts','stallLimit','progressStall','gateRounds','swarmTempCeiling','sev1IrFraction'];
+
+async function loadConfig() {
+  const c = await api('/config', { headers:{ Authorization:'Bearer '+token } });
+  const eff = c.effective;
+  $('cfg_model').value = eff.model;
+  $('cfg_effort').value = eff.effort;
+  for (const k of CFG_NUM_KEYS) $('cfg_'+k).value = eff[k];
+  $('cfg_autopilotDefault').checked = !!eff.autopilotDefault;
+}
+
+$('cfgsave').onclick = async () => {
+  $('cfgmsg').textContent = '';
+  const body = {
+    model: $('cfg_model').value.trim(),
+    effort: $('cfg_effort').value,
+    autopilotDefault: $('cfg_autopilotDefault').checked,
+  };
+  for (const k of CFG_NUM_KEYS) body[k] = Number($('cfg_'+k).value);
+  try {
+    await api('/config', { method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify(body) });
+    $('cfgmsg').style.color = 'var(--ok)';
+    $('cfgmsg').textContent = 'saved — takes effect on the next job, no restart needed';
+    await loadConfig();
+  } catch (e) { $('cfgmsg').style.color = 'var(--bad)'; $('cfgmsg').textContent = e.message; }
+};
+
+$('cfgreset').onclick = async () => {
+  $('cfgmsg').textContent = '';
+  try {
+    await api('/config/reset', { method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body:'{}' });
+    $('cfgmsg').style.color = 'var(--warn)';
+    $('cfgmsg').textContent = 'reset to env/defaults';
+    await loadConfig();
+  } catch (e) { $('cfgmsg').style.color = 'var(--bad)'; $('cfgmsg').textContent = e.message; }
+};
 
 async function loadRelease() {
   const r = await api('/release', { headers:{ Authorization:'Bearer '+token } });

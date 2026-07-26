@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RHA Wiki — Non-blocking work-stealing</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<style>
+  body{font:14px/1.6 system-ui,sans-serif;max-width:70ch;margin:40px auto;padding:0 20px;color:#e8e2f7;background:#08060f}
+  a{color:#5fd7ee} h1{font-size:22px} h2{font-size:15px;margin-top:24px;color:#9990b3}
+  code{background:#130f1e;padding:1px 5px;border-radius:4px;font-size:12.5px}
+  .note{color:#9990b3;border-left:3px solid #2b2440;padding:8px 12px;margin:16px 0}
+</style></head><body>
+<p><a href="/wiki/index.html">← Wiki</a> · <a href="/">App</a></p>
+<h1>Non-blocking work-stealing</h1>
+<p>Escalation between two Operators is <b>enqueue-and-continue</b>, never stop-and-wait. When Operator A stalls on a node, it enqueues that node and returns to its own partition; whichever Operator frees up first steals the queued item and retries it fresh — different temperature, different draw, decorrelated by construction.</p>
+<p>Every enqueue, steal, and resolution is a ledger row. If the late resolution has upstream effects, RHA's normal re-sweep over the forward dependency pointers catches them — the substrate reconciles what concurrency defers. I/O discipline: the two Operators are never serialized against each other.</p>
+</body></html>
