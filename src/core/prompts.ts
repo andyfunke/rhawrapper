@@ -284,6 +284,8 @@ export function buildUser(
   frozenTest: string,
   depContext: GeneratedFile[],
   avoid?: string,
+  /** SET 36d — build-stage superbuffer (templates/lessons/sibling impls). */
+  context?: string,
 ): string {
   return [
     `Product: ${spec.title}`,
@@ -301,6 +303,9 @@ export function buildUser(
     '```',
     depContext.length ? `\nAlready-built dependency files (read-only context):` : ``,
     ...depContext.map(d => `--- ${d.path} ---\n${d.content}`),
+    context
+      ? `\n${context}`
+      : ``,
     avoid
       ? `\nTABU — oracle facts from DISCARDED earlier attempts (you are a fresh implementation; the old code is deliberately withheld). These behaviors were observed failing and must NOT recur:\n${avoid}`
       : ``,

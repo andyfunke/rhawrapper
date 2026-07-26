@@ -349,7 +349,7 @@ export class ClaudeClient implements LlmClient {
       'build',
       feature.id,
       BUILD_SYSTEM,
-      buildUser(spec, feature, frozenTest, dependencyContext, opts?.avoid),
+      buildUser(spec, feature, frozenTest, dependencyContext, opts?.avoid, opts?.context),
       FILES_SCHEMA,
       opts?.temperature,
     );

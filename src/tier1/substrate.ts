@@ -52,12 +52,39 @@ export interface ClassifiedFailure {
     file?: string;
     /** SET 35a — case name from execution-position attribution. */
     caseName?: string;
+    /** SET 36f — assertion / throw-mismatch expected vs received. */
+    expected?: string;
+    received?: string;
+    /** SET 36f — throw-mismatch: whether the suite expected a throw. */
+    expectedThrow?: boolean;
+    threw?: boolean;
+    thrownMessage?: string;
   };
 }
 
 /** SET 20 — crash classes that must not naked-fall-through to K draws. */
 export function isCrashClass(kind: FailureKind | undefined | null): boolean {
   return kind === 'crash' || kind === 'duplicate-decl' || kind === 'regex-literal';
+}
+
+/**
+ * SET 36f — render expected vs received (and throw/no-throw) into the repair
+ * prompt so semantic classes do not fly blind.
+ */
+export function formatAssertionDiff(failure: ClassifiedFailure): string | null {
+  if (failure.kind === 'assertion') {
+    if (failure.detail.expected == null && failure.detail.received == null) return null;
+    return `assertion diff (${failure.detail.matcher ?? 'matcher'}): expected ${failure.detail.expected ?? '(missing)'} , received ${failure.detail.received ?? '(missing)'}`;
+  }
+  if (failure.kind === 'throw-mismatch') {
+    const want = failure.detail.expectedThrow === false ? 'no-throw' : 'throw';
+    const got = failure.detail.threw
+      ? `threw: ${failure.detail.thrownMessage ?? failure.detail.received ?? '(unknown)'}`
+      : 'no-throw';
+    return `throw-mismatch: expected ${want} vs actual ${got}`
+      + (failure.detail.expected != null ? ` (matcher expected: ${failure.detail.expected})` : '');
+  }
+  return null;
 }
 
 /** Normalized crash signature for quarantine / external-fault (SET 20c/20d). */
@@ -99,18 +126,25 @@ export interface Tier1Lesson {
 export function classifyFailure(name: string, message: string): ClassifiedFailure {
   const first = message.split('\n')[0];
 
-  // SET 35a — execution-position attribution (may wrap a deeper message).
+  // SET 35a/36a — execution-position / load-line attribution (may wrap a deeper message).
   const execPos = parseExecutionCrash(message);
   if (execPos) {
-    const nested = message.split('\n').filter(l => !/^\s*at\s/.test(l) && !/^crash while executing /.test(l)).join('\n').trim();
+    const nested = message.split('\n').filter(l =>
+      !/^\s*at\s/.test(l)
+      && !/^crash while executing /.test(l)
+      && !/^crash while loading /.test(l)).join('\n').trim();
     const inner = nested ? classifyFailure(name, nested) : null;
-    const fileHint = execPos.caseName
-      ? (execPos.module.endsWith('.test') || /tests?\//.test(execPos.module)
-        ? (execPos.module.endsWith('.ts') ? execPos.module : `${execPos.module}.ts`)
-        : undefined)
-      : (execPos.module !== '(unknown)' && execPos.module !== '(suite)'
-        ? (execPos.module.endsWith('.ts') ? execPos.module : `${execPos.module}.ts`)
-        : undefined);
+    const fileHint = execPos.localLine != null
+      ? (execPos.module.endsWith('.ts') || execPos.module.endsWith('.js')
+        ? execPos.module
+        : `${execPos.module}.ts`)
+      : execPos.caseName
+        ? (execPos.module.endsWith('.test') || /tests?\//.test(execPos.module)
+          ? (execPos.module.endsWith('.ts') ? execPos.module : `${execPos.module}.ts`)
+          : undefined)
+        : (execPos.module !== '(unknown)' && execPos.module !== '(suite)'
+          ? (execPos.module.endsWith('.ts') ? execPos.module : `${execPos.module}.ts`)
+          : undefined);
     if (inner && inner.kind !== 'runtime' && inner.kind !== 'crash') {
       return {
         ...inner,
@@ -124,9 +158,11 @@ export function classifyFailure(name: string, message: string): ClassifiedFailur
     }
     return {
       kind: 'crash',
-      classKey: execPos.caseName
-        ? `crash|exec|${execPos.caseName.slice(0, 40)}`
-        : `crash|exec|${execPos.module.slice(0, 40)}`,
+      classKey: execPos.localLine != null
+        ? `crash|load|${(fileHint ?? execPos.module).slice(0, 40)}`
+        : execPos.caseName
+          ? `crash|exec|${execPos.caseName.slice(0, 40)}`
+          : `crash|exec|${execPos.module.slice(0, 40)}`,
       name, message,
       detail: { file: fileHint, caseName: execPos.caseName ?? undefined },
     };
@@ -159,9 +195,26 @@ export function classifyFailure(name: string, message: string): ClassifiedFailur
 
   m = /expect\(\.\.\.\)\.((?:not\.)?[A-Za-z]+) failed/.exec(first);
   if (m) {
-    const matcher = m[1];
+    const matcher = m[1]!;
     const kind: FailureKind = matcher.includes('toThrow') ? 'throw-mismatch' : 'assertion';
-    return { kind, classKey: `${kind}|${matcher}`, name, message, detail: { matcher } };
+    // SET 36f — capture expected vs received (harness: actual: X, expected: Y).
+    const actualM = /actual:\s*(.*?)(?:,\s*expected:|$)/.exec(first);
+    const expectedM = /,\s*expected:\s*(.*)$/.exec(first);
+    const received = actualM ? actualM[1]!.trim() : undefined;
+    const expected = expectedM ? expectedM[1]!.trim() : undefined;
+    const detail: ClassifiedFailure['detail'] = { matcher, expected, received };
+    if (kind === 'throw-mismatch') {
+      const negated = matcher.startsWith('not.');
+      detail.expectedThrow = !negated;
+      // actual side holds thrown message when a throw occurred, or a sentinel.
+      if (received && received !== 'undefined' && received !== '(resolved)') {
+        detail.threw = true;
+        detail.thrownMessage = received;
+      } else {
+        detail.threw = false;
+      }
+    }
+    return { kind, classKey: `${kind}|${matcher}`, name, message, detail };
   }
 
   m = /^([A-Za-z_$][\w$]*) is not defined/.exec(first);

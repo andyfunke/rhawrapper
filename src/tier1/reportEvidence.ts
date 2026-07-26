@@ -29,18 +29,61 @@ export function formatSeamDumpLine(d: SeamDump): string {
   return `seam-dump: ${d.leftPath} ⨝ ${d.rightPath} · «${d.snippet}»`;
 }
 
+/**
+ * SET 36g — sync fingerprint of a program state for seam-dump dedupe.
+ * Not cryptographic; only needs collision resistance within one run.
+ */
+export function programStateHash(files: { path: string; content: string }[], test: { path: string; content: string }): string {
+  const s = [...files, test].map(f => `${f.path}\0${f.content}`).join('\n');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * SET 36g — seam dumps are for genuine parse-class attribution-miss only.
+ * Runtime/load crashes (36a position payload) suppress them entirely.
+ */
+export function shouldEmitSeamDumps(crashMessage: string): boolean {
+  const first = (crashMessage.split('\n')[0] ?? '').trim();
+  if (/^crash while loading /.test(first)) return false;
+  if (/^crash while executing /.test(first)) return false;
+  // Position-attributed wrappers already carry the stack; seams add noise.
+  if (/\bat\s+.+:\d+/.test(crashMessage) && /Invalid regular expression|is not defined|TypeError|ReferenceError/i.test(crashMessage)) {
+    return false;
+  }
+  return true;
+}
+
 /** Verbatim crash + seam dumps attached to an attribution-miss claim. */
 export function formatAttributionMissEvidence(opts: {
   miss: string;
   crashMessage: string;
   seams: SeamDump[];
+  /** SET 36g — program hash; first emission carries dumps, repeats reference it. */
+  programHash?: string;
+  /** SET 36g — when true, omit dumps (runtime/load position payload replaces them). */
+  suppressSeams?: boolean;
+  /** SET 36g — prior emission of the same program hash; emit a reference only. */
+  seamRefHash?: string;
 }): string[] {
   const crash = opts.crashMessage.replace(/\s+/g, ' ').trim().slice(0, 240);
-  return [
-    opts.miss,
-    `crash: ${crash}`,
-    ...opts.seams.map(formatSeamDumpLine),
-  ];
+  const lines = [opts.miss, `crash: ${crash}`];
+  if (opts.suppressSeams || !shouldEmitSeamDumps(opts.crashMessage)) {
+    return lines;
+  }
+  if (opts.seamRefHash) {
+    lines.push(`seam-dump: (see program ${opts.seamRefHash})`);
+    return lines;
+  }
+  if (opts.programHash) {
+    lines.push(`seam-dump-program: ${opts.programHash}`);
+  }
+  lines.push(...opts.seams.map(formatSeamDumpLine));
+  return lines;
 }
 
 export function formatParseEvidence(
@@ -180,6 +223,7 @@ const EVIDENCE_PREFIXES = [
   'attribution-miss:',
   'crash:',
   'seam-dump:',
+  'seam-dump-program:',
   'spec:',
   'buffer had templates:',
   'planner bypass:',

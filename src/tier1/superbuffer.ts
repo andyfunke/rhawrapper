@@ -24,6 +24,11 @@ export interface SuperbufferContext {
   lessons: Tier1Lesson[];
   /** Sibling features' frozen IR parts (same run). */
   siblingParts: Map<string, IRParts>;
+  /**
+   * SET 36d — sibling implementations already in the artifact (build stage).
+   * Packed under the same token cap as case siblings.
+   */
+  siblingImpls?: GeneratedFile[];
   /** Case name or classKey the buffer is for. */
   target: string;
   /** Optional signature for similarity scoring. */
@@ -34,6 +39,8 @@ export interface SuperbufferAssembly {
   templates: { id: string; family: string; body: string; score: number }[];
   lessons: Tier1Lesson[];
   siblingCases: { featureId: string; name: string; body: string; score: number }[];
+  /** SET 36d — sibling impl snippets packed into the buffer. */
+  siblingImpls: { path: string; body: string }[];
   frozenCases: { name: string; body: string }[];
   stubSignatures: string[];
   /** Count of stub signatures actually packed into promptBlock (≤ stubSignatures.length). */
@@ -209,7 +216,23 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
   siblingCases.sort((a, b) => b.score - a.score);
   const topSiblings = siblingCases.slice(0, 6);
 
-  // Pack under token cap (priority: stubs → frozen → templates → lessons → siblings).
+  // SET 36d — sibling implementations (build stage) scored by path/symbol overlap.
+  const scoredImpls = (ctx.siblingImpls ?? [])
+    .filter(f => !ctx.feature.files.includes(f.path))
+    .map(f => ({
+      path: f.path,
+      body: f.content.slice(0, 280),
+      score: Math.max(
+        nameTokenOverlap(f.path, ctx.target),
+        nameTokenOverlap(f.path, symbolHint),
+        nameTokenOverlap(f.content.slice(0, 120), symbolHint),
+      ),
+    }))
+    .filter(f => f.score > 0.05 || (ctx.siblingImpls?.length ?? 0) <= 4)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4);
+
+  // Pack under token cap (priority: stubs → frozen → templates → lessons → siblings → impls).
   const lines: string[] = [
     'Superbuffer — verified correctness algorithms for similar structures.',
     'Enumerate idiopathic edge cases / apply the analogous strategy to THIS node.',
@@ -249,6 +272,12 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
   for (const s of topSiblings) {
     if (take(`Sibling ${s.featureId} "${s.name}":\n${s.body}`)) keptSiblings.push(s);
   }
+  const keptImpls: { path: string; body: string }[] = [];
+  for (const impl of scoredImpls) {
+    if (take(`Sibling impl ${impl.path}:\n${impl.body}`)) {
+      keptImpls.push({ path: impl.path, body: impl.body });
+    }
+  }
 
   const promptBlock = lines.join('\n');
   // SET 34f — name WHICH templates/lessons were pulled (ids/family names,
@@ -264,15 +293,17 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
   const lessonProv = keptLessons.length
     ? `${keptLessons.length} lessons [${lessonNames.join(', ')}]`
     : `${keptLessons.length} lessons`;
+  const implProv = keptImpls.length ? `, ${keptImpls.length} impls` : '';
   const logLine =
     `superbuffer: assembled (${keptStubCount} stubs, ${keptFrozen.length} frozen, `
     + `${tplProv}, ${lessonProv}, `
-    + `${keptSiblings.length} siblings) for "${ctx.target}"`;
+    + `${keptSiblings.length} siblings${implProv}) for "${ctx.target}"`;
 
   return {
     templates: keptTemplates,
     lessons: keptLessons,
     siblingCases: keptSiblings,
+    siblingImpls: keptImpls,
     frozenCases: keptFrozen,
     stubSignatures,
     packedStubCount: keptStubCount,

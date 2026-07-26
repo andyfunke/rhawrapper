@@ -28,9 +28,11 @@ import {
   caseSyntaxErrors,
   dumpConcatenationSeams,
   dynamicEvalLint,
+  findTranspilePlaceholders,
   probeModuleEval,
   probeWholeArtifactEval,
   suiteSyntaxError,
+  vetArtifactWrites,
 } from './testExec';
 import type { SuiteRunner } from './testExec';
 import {
@@ -41,8 +43,10 @@ import {
   formatSpecHashLine,
   formatSuperbufferEfficacy,
   formatUnparseableDropReason,
+  programStateHash,
   resolveSpecHashMatch,
   sha256Hex8,
+  shouldEmitSeamDumps,
 } from './reportEvidence';
 import type { EfficacyBucket } from './reportEvidence';
 import {
@@ -56,6 +60,7 @@ import {
   distillLesson,
   dominantClass,
   findPromptLineNumber,
+  formatAssertionDiff,
   healCaseBody,
   isCrashClass,
   matchLessons,
@@ -104,12 +109,15 @@ import type { MetaloopPhase, WorldSignature } from './fillRelay';
 import { classifyCaseClade, cladeRatio, rebindCladeBody } from './clades';
 import {
   PERMUTATION_TEMPS,
+  defaultBatchParams,
+  escalateBatchParams,
+  escalateEntropyEvent,
   incumbentKeptEvent,
   isStrictImprovement,
   permutationEvent,
   selectPermutation,
 } from './permutation';
-import type { PermutationCandidate } from './permutation';
+import type { BatchParams, PermutationCandidate } from './permutation';
 
 /** SET 16d — prepend oracle hint to every fixTestCases error list. */
 function withOracleHints(
@@ -1049,15 +1057,40 @@ export async function runTier1Job(opts: {
       .flatMap(id => spec.features.find(f => f.id === id)?.files ?? [])
       .map(p => built.get(p))
       .filter((f): f is GeneratedFile => f != null);
-    const files = await opts.llm.generateImplementation(spec, feature, frozen, depContext);
+    // SET 36d — pack build prompts with superbuffer (templates/lessons/sibling impls).
+    const siblingImpls = [...built.values()].filter(f => !feature.files.includes(f.path));
+    const buildSb = assembleSuperbuffer({
+      spec,
+      feature,
+      parts: irPartsByFeature.get(feature.id) ?? null,
+      stubs: feature.stubs,
+      lessons: opts.lessons ?? [],
+      siblingParts: irPartsByFeature,
+      siblingImpls,
+      target: `build|${feature.id}`,
+      signature: feature.exports[0]
+        ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
+        : null,
+    });
+    emit('build', feature.id, buildSb.logLine);
+    metrics.superbufferDraws++;
+    const files = await opts.llm.generateImplementation(spec, feature, frozen, depContext, {
+      context: formatSuperbufferForPrompt(buildSb),
+      purpose: `build: ${feature.files.join(', ')}`,
+    });
     const violations = boundaryViolations(files, feature);
     if (violations.length) {
       // Enforce the write boundary deterministically: drop out-of-boundary files.
       emit('build', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
     }
-    for (const f of files) {
-      if (feature.files.includes(f.path)) built.set(f.path, f);
+    // SET 36c — build gate: transpile + lint (probe deferred to auth/substrate).
+    const owned = files.filter(f => feature.files.includes(f.path));
+    const baseArt = [...built.values()];
+    const vetted = vetArtifactWrites(owned, baseArt, 'build');
+    for (const r of vetted.rejected) {
+      emit('build', feature.id, `build draw rejected: ${r.reason} in ${r.path}`);
     }
+    for (const f of vetted.ok) built.set(f.path, f);
     emit('build', feature.id, `built ${feature.files.filter(p => built.has(p)).length}/${feature.files.length} owned files`);
   }
 
@@ -1090,6 +1123,8 @@ export async function runTier1Job(opts: {
   if (opts.runSuite) {
     /** SET 20b — parked features (blocked-crash); re-measure when artifact changes. */
     const parked = new Map<string, { sig: string }>();
+    /** SET 36g — seam-dump sets already emitted, keyed by program hash. */
+    const seamDumpEmitted = new Set<string>();
 
     interface AuthErr { name: string; message: string; crash?: boolean; cls?: ClassifiedFailure }
     const describeErrs = (errs: AuthErr[], total: number) =>
@@ -1108,6 +1143,13 @@ export async function runTier1Job(opts: {
         const cls = classifyFailure(e.name, e.message);
         const isCrash = 'crash' in e && !!e.crash;
         if (isCrash && !cls.detail.file) {
+          // SET 36b — placeholder in artifact → transpile|<file>, never unattributed.
+          const placeholders = findTranspilePlaceholders(artifactFiles());
+          if (placeholders.length === 1) {
+            cls.detail.file = placeholders[0]!.path;
+            cls.kind = 'transpile';
+            cls.classKey = `transpile|${placeholders[0]!.path}`;
+          }
           // SET 25c/25d — use detailed attribution; surface the miss event so
           // callers see WHY the invariant tripped rather than a silent refusal.
           const detailed = attributeEvalCrashDetailed(
@@ -1115,25 +1157,37 @@ export async function runTier1Job(opts: {
             { path: feature.testFile, content: frozenContent },
             e.message,
           );
-          if (detailed.file) cls.detail.file = detailed.file;
-          else if (detailed.miss) {
-            // SET 34a — attribution-miss carries verbatim crash + seam dump.
-            const seams = dumpConcatenationSeams(
-              artifactFiles(),
-              { path: feature.testFile, content: frozenContent },
-            );
+          if (detailed.file) {
+            cls.detail.file = detailed.file;
+            if (placeholders.some(p => p.path === detailed.file)) {
+              cls.kind = 'transpile';
+              cls.classKey = `transpile|${detailed.file}`;
+            }
+          } else if (detailed.miss) {
+            // SET 34a/36g — attribution-miss evidence; seam dumps only for
+            // parse-class misses, deduped by program hash.
+            const suiteFile = { path: feature.testFile, content: frozenContent };
+            const arts = artifactFiles();
+            const ph = programStateHash(arts, suiteFile);
+            const suppress = !shouldEmitSeamDumps(e.message);
+            const seams = suppress ? [] : dumpConcatenationSeams(arts, suiteFile);
+            const seamRef = !suppress && seamDumpEmitted.has(ph) ? ph : undefined;
+            if (!suppress && !seamRef) seamDumpEmitted.add(ph);
             noteEvidence('rha', feature.id, formatAttributionMissEvidence({
               miss: detailed.miss,
               crashMessage: e.message,
-              seams,
+              seams: seamRef ? [] : seams,
+              programHash: seamRef ? undefined : ph,
+              suppressSeams: suppress,
+              seamRefHash: seamRef,
             }));
             // SET 31b — recursive seam attribution (no heal yet — that
             // happens where mechanical fixes are applied). Setting
             // detail.file to the left module of the pair pins the ladder
             // to a real target rather than leaving the crash unattributed.
             const boundary = attributeBoundaryFault(
-              artifactFiles(),
-              { path: feature.testFile, content: frozenContent },
+              arts,
+              suiteFile,
               e.message,
               null,
             );
@@ -1276,15 +1330,21 @@ export async function runTier1Job(opts: {
         if (detailed.file) {
           liveCls.detail.file = detailed.file;
         } else if (detailed.miss) {
-          // SET 34a — quarantine attribution-miss payload (crash + seam dump).
-          const seams = dumpConcatenationSeams(
-            artifactFiles(),
-            { path: sample.testFile, content: frozenContent },
-          );
+          // SET 34a/36g — quarantine attribution-miss; seam dumps deduped / suppressed.
+          const suiteFileQ = { path: sample.testFile, content: frozenContent };
+          const artsQ = artifactFiles();
+          const phQ = programStateHash(artsQ, suiteFileQ);
+          const suppressQ = !shouldEmitSeamDumps(live.crashed);
+          const seams = suppressQ ? [] : dumpConcatenationSeams(artsQ, suiteFileQ);
+          const seamRefQ = !suppressQ && seamDumpEmitted.has(phQ) ? phQ : undefined;
+          if (!suppressQ && !seamRefQ) seamDumpEmitted.add(phQ);
           noteEvidence('rha', null, formatAttributionMissEvidence({
             miss: detailed.miss,
             crashMessage: live.crashed,
-            seams,
+            seams: seamRefQ ? [] : seams,
+            programHash: seamRefQ ? undefined : phQ,
+            suppressSeams: suppressQ,
+            seamRefHash: seamRefQ,
           }));
           // SET 31b — recursive seam attribution + spot-heal (0 tok). If the
           // fix survives whole-program re-probe, propagate + un-park.
@@ -1434,6 +1494,10 @@ export async function runTier1Job(opts: {
       let lastTotal = 0;
       let prevClasses = new Map<string, string>();
       let lastAction = '';
+      // SET 36e — stall-adaptive entropy escalation (before entropy reset).
+      let batchParams: BatchParams = defaultBatchParams();
+      let noImproveStreak = 0;
+      let lastFocusKey = '';
 
       // After quarantine: skip ladder when already clean (repair passes = 0).
       {
@@ -1555,10 +1619,26 @@ export async function runTier1Job(opts: {
         return errs;
       };
 
-      const applyFiles = (fresh: GeneratedFile[]) => {
+      /**
+       * Apply owned files into the shared artifact.
+       * SET 36c — when `vet` is true, reject writes that fail transpile /
+       * module-probe / dynamic-eval lint (incumbent kept for rejected paths).
+       */
+      const applyFiles = (fresh: GeneratedFile[], opts?: { vet?: boolean; label?: string }): boolean => {
         const violations = boundaryViolations(fresh, feature);
         if (violations.length) emit('rha', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
-        for (const f of fresh) if (feature.files.includes(f.path)) built.set(f.path, f);
+        const owned = fresh.filter(f => feature.files.includes(f.path));
+        if (opts?.vet) {
+          const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
+          const { ok, rejected } = vetArtifactWrites(owned, base);
+          for (const r of rejected) {
+            emit('rha', feature.id, `${opts.label ?? 'draw'} rejected: ${r.reason} in ${r.path}`);
+          }
+          for (const f of ok) built.set(f.path, f);
+          return rejected.length === 0;
+        }
+        for (const f of owned) built.set(f.path, f);
+        return true;
       };
 
       const findingsOf = (errs: AuthErr[]): Finding[] => errs.map(e => {
@@ -1568,9 +1648,12 @@ export async function runTier1Job(opts: {
           || e.cls?.kind === 'duplicate-decl'
           || e.cls?.kind === 'transpile'
           || (e.cls?.kind === 'crash' && !!e.cls.detail.file);
+        // SET 36f — fold expected/received into the finding message for repair.
+        const diff = e.cls ? formatAssertionDiff(e.cls) : null;
+        const message = diff && !e.message.includes(diff) ? `${e.message}\n${diff}` : e.message;
         return syntaxish
-          ? { bugClass: 'syntax' as const, file, line: null, message: e.message, featureId: feature.id }
-          : { bugClass: 'test-failure' as const, file: feature.files[0] ?? '', line: null, message: e.message, featureId: feature.id, testName: e.name };
+          ? { bugClass: 'syntax' as const, file, line: null, message, featureId: feature.id }
+          : { bugClass: 'test-failure' as const, file: feature.files[0] ?? '', line: null, message, featureId: feature.id, testName: e.name };
       });
 
       const parkFeature = (sig: string): boolean => {
@@ -1916,18 +1999,36 @@ export async function runTier1Job(opts: {
             : errs;
           const idioms = checkedIdiomsText(matchLessons(opts.lessons ?? [], focus.map(f => f.classKey)));
           const oracleHint = formatRepairOracleHint(focus[0]?.classKey);
+          // SET 36f — assertion / throw-mismatch diffs into the repair prompt.
+          const assertionDiffs = focusErrs
+            .map(e => (e.cls ? formatAssertionDiff(e.cls) : null))
+            .filter((x): x is string => !!x);
           let superbufferBlock = '';
           /** SET 34d — template presence for this repair-pass superbuffer. */
           let rhaSbHadTemplates: boolean | null = null;
-          const focusKey = focus[0]?.classKey;
+          const focusKey = focus[0]?.classKey ?? '';
           const focusIsCrash = focus[0] ? isCrashClass(focus[0].kind) : false;
+
+          // SET 36e — after 2 consecutive no-improvement passes on the same
+          // finding, escalate batch structure before another identical pass.
+          if (
+            focusKey
+            && focusKey === lastFocusKey
+            && noImproveStreak >= 2
+            && !batchParams.escalated
+          ) {
+            batchParams = escalateBatchParams(batchParams);
+            emit('rha', feature.id, escalateEntropyEvent(pass, 'spread widened'));
+          }
+
           if (!focusIsCrash && isNoHandlerClass(focusKey)) {
             const assembly = assembleSuperbuffer({
               spec, feature, parts,
               stubs: feature.stubs,
               lessons: opts.lessons ?? [],
               siblingParts: irPartsByFeature,
-              target: focusKey ?? focusErrs[0]?.name ?? 'freeform',
+              siblingImpls: artifactFiles().filter(f => !feature.files.includes(f.path)),
+              target: focusKey || focusErrs[0]?.name || 'freeform',
               signature: feature.exports[0]
                 ? {
                   name: feature.exports[0].symbol,
@@ -1945,7 +2046,7 @@ export async function runTier1Job(opts: {
           emit('rha', feature.id,
             `repair pass ${pass}: ${focusErrs.length}/${errs.length} findings`
             + `${focus[0] ? ` [${focus[0].classKey}]` : ''}${idioms ? ' + checked idioms' : ''}`
-            + `${superbufferBlock ? ' + superbuffer' : ''}, permutation K=${PERMUTATION_TEMPS.length}`);
+            + `${superbufferBlock ? ' + superbuffer' : ''}, permutation K=${batchParams.k}`);
           const input: RepairInput = {
             spec,
             feature,
@@ -1954,7 +2055,13 @@ export async function runTier1Job(opts: {
             frozenTest: frozen!,
             ownedFiles: [],
             dependencyContext: depContextOf(feature),
-            failureOutput: [oracleHint, superbufferBlock, idioms, [...tabu].slice(-30).join('\n')].filter(Boolean).join('\n\n'),
+            failureOutput: [
+              oracleHint,
+              ...assertionDiffs,
+              superbufferBlock,
+              idioms,
+              [...tabu].slice(-30).join('\n'),
+            ].filter(Boolean).join('\n\n'),
             attempt: pass,
             lineage: [`tier1 authenticate pass ${pass}: ${errs.length} findings`],
           };
@@ -1974,8 +2081,8 @@ export async function runTier1Job(opts: {
             : null;
           try {
             metrics.permBatches++;
-            for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
-              const t = PERMUTATION_TEMPS[ci]!;
+            for (let ci = 0; ci < batchParams.k; ci++) {
+              const t = batchParams.temps[ci] ?? batchParams.temps[batchParams.temps.length - 1]!;
               bail();
               restoreOwned();
               metrics.permutationDraws++;
@@ -1983,12 +2090,12 @@ export async function runTier1Job(opts: {
               metrics.repairDraws++;
               let fresh = await opts.llm.repair(input, {
                 temperature: t,
-                candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length },
+                candidate: { n: ci + 1, k: batchParams.k },
                 attempt: pass,
                 attemptLabel: 'pass',
-                purpose: focusKey ?? 'all',
+                purpose: focusKey || 'all',
               });
-              applyFiles(fresh);
+              applyFiles(fresh); // trial write — restored between candidates
               let r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
               if (r.crashed && /transpile |Invalid or unexpected token|Unexpected token|Invalid regular expression/i.test(r.crashed)) {
                 let polished = false;
@@ -2040,11 +2147,18 @@ export async function runTier1Job(opts: {
                 emit('rha', feature.id, permutationEvent(pick));
                 emit('rha', feature.id, incumbentKeptEvent(pass));
                 if (rhaSbHadTemplates != null) noteSbEfficacy(rhaSbHadTemplates, false);
+                // SET 36e — track identical-finding no-improvement streak.
+                if (focusKey === lastFocusKey) noImproveStreak++;
+                else { lastFocusKey = focusKey; noImproveStreak = 1; }
               } else {
                 metrics.permImproved++;
                 emit('rha', feature.id, permutationEvent(pick));
                 restoreOwned();
-                applyFiles(pick.picked.value);
+                // SET 36c — permanent winner write is vetted.
+                applyFiles(pick.picked.value, { vet: true, label: 'repair winner' });
+                noImproveStreak = 0;
+                lastFocusKey = focusKey;
+                batchParams = defaultBatchParams();
                 if (superbufferBlock) {
                   metrics.superbufferWins++;
                   const pk = freeformPatternKey({ classKey: focusKey, caseName: focusErrs[0]?.name });
@@ -2098,24 +2212,43 @@ export async function runTier1Job(opts: {
           emit('rha', feature.id, `entropy reset @ pass ${pass}: fresh implementation from frozen contract`);
           try {
             metrics.freshDraws++;
+            const resetSb = assembleSuperbuffer({
+              spec, feature, parts,
+              stubs: feature.stubs,
+              lessons: opts.lessons ?? [],
+              siblingParts: irPartsByFeature,
+              siblingImpls: artifactFiles().filter(f => !feature.files.includes(f.path)),
+              target: `entropy-reset|${feature.id}`,
+              signature: feature.exports[0]
+                ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
+                : null,
+            });
             const fresh = await opts.llm.generateImplementation(
               spec, feature, frozen!, depContextOf(feature),
               {
                 temperature: 1.0,
                 avoid: [...tabu].slice(-20).map(t => `- ${t}`).join('\n'),
+                context: formatSuperbufferForPrompt(resetSb),
                 purpose: `entropy reset: ${feature.files.join(', ')}`,
                 attempt: pass,
                 attemptLabel: 'pass',
               },
             );
-            // SET 35e — entropy resets inherit 35b lint before acceptance.
-            const poison = fresh.find(f => dynamicEvalLint(f.content));
-            if (poison) {
+            // SET 36c — full vet gate (transpile + probe + 35b lint).
+            const owned = fresh.filter(f => feature.files.includes(f.path));
+            const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
+            const { rejected } = vetArtifactWrites(owned, base);
+            if (rejected.length) {
+              const r0 = rejected[0]!;
               emit('rha', feature.id,
-                `entropy reset rejected @ pass ${pass}: ${dynamicEvalLint(poison.content)} in ${poison.path}`);
+                `reset draw rejected: ${r0.reason} in ${r0.path}`);
+              emit('rha', feature.id,
+                `entropy reset rejected @ pass ${pass}: ${r0.reason} in ${r0.path}`);
               return false;
             }
-            applyFiles(fresh);
+            applyFiles(fresh, { vet: true, label: 'reset draw' });
+            batchParams = defaultBatchParams();
+            noImproveStreak = 0;
             return true;
           } catch (e) {
             emit('rha', feature.id, `entropy reset draw failed: ${e instanceof Error ? e.message : String(e)}`);

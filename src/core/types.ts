@@ -427,6 +427,12 @@ export interface FeatureProbe {
 export interface DrawOpts {
   temperature?: number;
   avoid?: string;
+  /**
+   * SET 36d — extra self-contained prompt context (e.g. build-stage
+   * superbuffer). Each call remains conversation-stateless; this is only
+   * additional user-message content for THIS request.
+   */
+  context?: string;
   /** SET 28a — overrides the call's default purpose label when the caller knows better (e.g. a repair draw's focus classKey). */
   purpose?: string;
   /** SET 28a — K-of-N position within a permutation-select batch. */

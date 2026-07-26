@@ -4,6 +4,9 @@
  */
 export const PERMUTATION_TEMPS = [0.3, 0.7, 1.0] as const;
 
+/** SET 36e — widened temp within common OpenAI-compat provider limits (0..2). */
+export const ESCALATED_TEMP = 1.2;
+
 export interface PermutationCandidate<T> {
   value: T;
   temp: number;
@@ -17,6 +20,39 @@ export interface PermutationCandidate<T> {
 export interface PermutationResult<T> {
   picked: PermutationCandidate<T>;
   candidates: PermutationCandidate<T>[];
+}
+
+/** SET 36e — batch structure for a repair pass (temps + K). */
+export interface BatchParams {
+  temps: number[];
+  k: number;
+  /** True after stall-adaptive escalation widened/raised the batch. */
+  escalated: boolean;
+}
+
+export function defaultBatchParams(): BatchParams {
+  return { temps: [...PERMUTATION_TEMPS], k: PERMUTATION_TEMPS.length, escalated: false };
+}
+
+/**
+ * SET 36e — after 2 consecutive no-improvement passes on the same finding,
+ * escalate BEFORE the next identical batch: widen temp spread (+1.2) and
+ * raise K by 1. Entropy reset remains the final rung (converge.onStall).
+ */
+export function escalateBatchParams(prev: BatchParams): BatchParams {
+  const temps = prev.temps.includes(ESCALATED_TEMP)
+    ? [...prev.temps]
+    : [...prev.temps, ESCALATED_TEMP];
+  const k = Math.max(temps.length, prev.k + 1);
+  while (temps.length < k) {
+    // Pad with ceiling temp so raised-K draws stay at the wide end.
+    temps.push(ESCALATED_TEMP);
+  }
+  return { temps: temps.slice(0, k), k, escalated: true };
+}
+
+export function escalateEntropyEvent(pass: number, kind: 'spread widened' | 'K raised' | 're-scoped' = 'spread widened'): string {
+  return `pass ${pass}: escalating entropy (${kind})`;
 }
 
 /**

@@ -216,44 +216,336 @@ function transformModuleJs(path: string, source: string): string {
  */
 export function registerModuleSource(key: string, js: string): string {
   // SET 35a — wrap factory so load-time crashes name the module.
+  // SET 36a — stash __RHA_LAST__ before finally clears the cursor (load throws
+  // clear __RHA_CURRENT__ before the outer catch can read it).
   return `;(function(){ __register(${JSON.stringify(key)}, function (require, module, exports) {
 var __rhaPrev = globalThis.__RHA_CURRENT__;
 globalThis.__RHA_CURRENT__ = { module: ${JSON.stringify(key)}, caseName: ( __rhaPrev && __rhaPrev.caseName) || null };
 try {
 ${js}
+} catch (__rhaE) {
+  globalThis.__RHA_LAST__ = globalThis.__RHA_CURRENT__;
+  throw __rhaE;
 } finally {
   globalThis.__RHA_CURRENT__ = __rhaPrev;
 }
 }); })();`;
 }
 
+/** SET 36a — module line span in the assembled program (1-based, inclusive). */
+export interface ModuleLineSpan {
+  path: string;
+  key: string;
+  startLine: number;
+  endLine: number;
+}
+
+/** Parse `<anonymous>:N` / `eval ...:N` program line from a stack or message. */
+export function extractAnonymousProgramLine(stackOrMessage: string): number | null {
+  const patterns = [
+    /<anonymous>:(\d+)/,
+    /eval\s*(?:at\s+[^\n]*?)?:(\d+)/,
+    /\(eval[^)]*:(\d+):\d+\)/,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(stackOrMessage);
+    if (m) return parseInt(m[1]!, 10);
+  }
+  return null;
+}
+
+/** Map a 1-based program line onto `<file>:<local line>` via the line table. */
+export function locateProgramLine(
+  spans: ModuleLineSpan[],
+  line: number,
+): { path: string; localLine: number } | null {
+  for (const s of spans) {
+    if (line >= s.startLine && line <= s.endLine) {
+      return { path: s.path, localLine: line - s.startLine + 1 };
+    }
+  }
+  return null;
+}
+
+/**
+ * SET 36a — assemble the program and the module line-offset table together so
+ * stack frames like `<anonymous>:708` resolve to `src/foo.ts:12`.
+ */
+export function assembleTestProgram(
+  files: GeneratedFile[],
+  test: GeneratedFile,
+): { program: string; spans: ModuleLineSpan[] } {
+  const preamble = [
+    '"use strict";',
+    HARNESS,
+    RESOLVER,
+    String.raw`
+const __registry = new Map();
+const __instances = new Map();
+function __register(key, factory) { __registry.set(key, factory); }
+function __nl() { return String.fromCharCode(10); }
+function __stackTop3(err) {
+  if (!err || !err.stack) return [];
+  return String(err.stack).split(__nl()).slice(1).map(function (l) { return l.trim(); }).filter(Boolean).slice(0, 3);
+}
+function __locateFromFrames(frames, table) {
+  if (!table || !table.length) return null;
+  for (var i = 0; i < frames.length; i++) {
+    var m = /<anonymous>:(\d+)/.exec(frames[i]) || /:(\d+):\d+/.exec(frames[i]);
+    if (!m) continue;
+    var line = parseInt(m[1], 10);
+    for (var j = 0; j < table.length; j++) {
+      var s = table[j];
+      if (line >= s.startLine && line <= s.endLine) {
+        return { path: s.path, localLine: line - s.startLine + 1 };
+      }
+    }
+  }
+  return null;
+}
+function __formatExecCrash(err) {
+  var cur = globalThis.__RHA_CURRENT__ || globalThis.__RHA_LAST__;
+  var mod = (cur && cur.module) || '(unknown)';
+  var caseLabel = (cur && cur.caseName) ? ('"' + cur.caseName + '"') : '"(load)"';
+  var frames = __stackTop3(err);
+  var msg = err instanceof Error ? err.message : String(err);
+  var nl = __nl();
+  var table = globalThis.__RHA_LINE_TABLE__;
+  // SET 36a — load-time / cleared-cursor: map program line → file:localLine.
+  if ((!cur || !cur.caseName) && (mod === '(unknown)' || !cur || !cur.caseName)) {
+    var loc = __locateFromFrames(frames, table);
+    if (loc) {
+      var headLoad = 'crash while loading ' + loc.path + ':' + loc.localLine;
+      return frames.length ? (headLoad + nl + '  ' + frames.join(nl + '  ') + nl + msg) : (headLoad + nl + msg);
+    }
+  }
+  var head = 'crash while executing ' + mod + ' # ' + caseLabel;
+  return frames.length ? (head + nl + '  ' + frames.join(nl + '  ') + nl + msg) : (head + nl + msg);
+}
+function __isAssertFail(e) {
+  return e && e.constructor && e.constructor.name === '__Fail';
+}
+function __isRuntimePoison(e) {
+  if (!e) return false;
+  if (e.name === 'SyntaxError') return true;
+  var msg = e instanceof Error ? e.message : String(e);
+  return /Invalid regular expression|Invalid or unexpected token/i.test(msg);
+}
+function __require(from, spec) {
+  const key = __resolve(from, spec);
+  if (key === 'vitest') return { describe, it, test, expect, beforeEach, afterEach, vi, jest };
+  if (__instances.has(key)) return __instances.get(key).exports;
+  const factory = __registry.get(key);
+  if (!factory) throw new Error('unresolved import ' + spec + ' (from ' + from + ')');
+  const module = { exports: {} };
+  __instances.set(key, module);
+  factory((s) => __require(key, s), module, module.exports);
+  return module.exports;
+}
+`,
+  ].join('\n');
+
+  const moduleChunks: string[] = [];
+  const register = (path: string, source: string) => {
+    const key = path.replace(/\.(ts|js)$/, '');
+    moduleChunks.push(registerModuleSource(key, transformModuleJs(path, source)));
+  };
+  for (const f of files) register(f.path, f.content);
+  register(test.path, test.content);
+
+  const testKey = test.path.replace(/\.(ts|js)$/, '');
+  const epilogue = String.raw`
+globalThis.__RHA_LINE_TABLE__ = [];
+globalThis.__RHA_RUN__ = async function () {
+  const failures = [];
+  globalThis.__RHA_SUITE_MODULE__ = ${JSON.stringify(testKey)};
+  globalThis.__RHA_LAST__ = null;
+  try {
+    __require('.', ${JSON.stringify('./' + testKey)});
+  } catch (e) {
+    return { total: 0, failures: [], crashed: __formatExecCrash(e) };
+  }
+  for (const c of __cases) {
+    // SET 35a — set cursor in the runner loop so finally-blocks inside case
+    // wrappers cannot clear it before we format a crash.
+    globalThis.__RHA_CURRENT__ = {
+      module: globalThis.__RHA_SUITE_MODULE__ || '(suite)',
+      caseName: c.name,
+    };
+    try {
+      for (const b of __beforeEach) await b();
+      await c.fn();
+      for (const a of __afterEach) await a();
+    } catch (e) {
+      // SET 35a — runtime-poison detonations escalate to program crash with
+      // execution-position attribution (assertions stay soft failures).
+      if (!__isAssertFail(e) && __isRuntimePoison(e)) {
+        return { total: __cases.length, failures, crashed: __formatExecCrash(e) };
+      }
+      failures.push({ name: c.name, message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      globalThis.__RHA_CURRENT__ = null;
+    }
+  }
+  return { total: __cases.length, failures };
+};
+`;
+
+  const modulesBlock = moduleChunks.join('\n');
+  const program = [preamble, modulesBlock, epilogue].join('\n');
+  const finalSpans: ModuleLineSpan[] = [];
+  let searchFrom = 0;
+  for (let i = 0; i < moduleChunks.length; i++) {
+    const chunk = moduleChunks[i]!;
+    const abs = program.indexOf(chunk, searchFrom);
+    if (abs < 0) continue;
+    const startLine = program.slice(0, abs).split('\n').length;
+    const endLine = startLine + chunk.split('\n').length - 1;
+    const path = i < files.length ? files[i]!.path : test.path;
+    const key = path.replace(/\.(ts|js)$/, '');
+    finalSpans.push({ path, key, startLine, endLine });
+    searchFrom = abs + chunk.length;
+  }
+  const patched = program.replace(
+    /globalThis\.__RHA_LINE_TABLE__ = \[\];/,
+    `globalThis.__RHA_LINE_TABLE__ = ${JSON.stringify(finalSpans.map(s => ({
+      path: s.path,
+      startLine: s.startLine,
+      endLine: s.endLine,
+    })))};`,
+  );
+  return { program: patched, spans: finalSpans };
+}
+
+/**
+ * Build the self-contained program. When evaluated (any host), it defines
+ * globalThis.__RHA_RUN__: () => Promise<SuiteRunResult-shaped object>.
+ */
+export function buildTestProgram(files: GeneratedFile[], test: GeneratedFile): string {
+  return assembleTestProgram(files, test).program;
+}
+
 /**
  * SET 35a — format a program crash with the execution-position cursor and
  * the top 3 stack frames (bounded). Deterministic, 0 tokens.
+ * SET 36a — optional line table maps load-time stack lines → file:localLine.
  */
 export function formatExecutionCrash(
   err: unknown,
   current?: { module?: string | null; caseName?: string | null } | null,
+  spans?: ModuleLineSpan[],
 ): string {
   const msg = err instanceof Error ? err.message : String(err);
-  const mod = current?.module || '(unknown)';
-  const caseLabel = current?.caseName ? `"${current.caseName}"` : '"(load)"';
   const stack = err instanceof Error && err.stack
     ? err.stack.split('\n').slice(1).map(l => l.trim()).filter(Boolean).slice(0, 3)
     : [];
+  const stackText = [err instanceof Error ? err.stack ?? '' : '', ...stack].join('\n');
+  const mod = current?.module || '(unknown)';
+  const caseName = current?.caseName ?? null;
+
+  if ((!caseName || mod === '(unknown)') && spans?.length) {
+    const line = extractAnonymousProgramLine(stackText);
+    const loc = line != null ? locateProgramLine(spans, line) : null;
+    if (loc) {
+      const head = `crash while loading ${loc.path}:${loc.localLine}`;
+      return stack.length ? `${head}\n  ${stack.join('\n  ')}\n${msg}` : `${head}\n${msg}`;
+    }
+  }
+
+  const caseLabel = caseName ? `"${caseName}"` : '"(load)"';
   const head = `crash while executing ${mod} # ${caseLabel}`;
   return stack.length ? `${head}\n  ${stack.join('\n  ')}\n${msg}` : `${head}\n${msg}`;
 }
 
-/** Parse SET 35a attribution from a crash message (module + optional case). */
+/** Parse SET 35a/36a attribution from a crash message (module + optional case). */
 export function parseExecutionCrash(message: string): {
   module: string;
   caseName: string | null;
+  localLine?: number;
 } | null {
-  const m = /^crash while executing (.+?) # "([^"]*)"/.exec(message.split('\n')[0] ?? '');
+  const first = message.split('\n')[0] ?? '';
+  const load = /^crash while loading (.+):(\d+)\s*$/.exec(first);
+  if (load) {
+    return { module: load[1]!, caseName: null, localLine: parseInt(load[2]!, 10) };
+  }
+  const m = /^crash while executing (.+?) # "([^"]*)"/.exec(first);
   if (!m) return null;
   const caseName = m[2] === '(load)' ? null : m[2]!;
   return { module: m[1]!, caseName };
+}
+
+/**
+ * SET 36b — true when source cannot transpile and would become an
+ * error-throwing placeholder inside the assembled program.
+ */
+export function isTranspilePlaceholder(path: string, content: string): boolean {
+  try {
+    transform(content, { transforms: ['typescript', 'imports'] });
+    return false;
+  } catch {
+    void path;
+    return true;
+  }
+}
+
+/** SET 36b — impl files in the artifact that sit as transpile placeholders. */
+export function findTranspilePlaceholders(files: GeneratedFile[]): GeneratedFile[] {
+  return files.filter(f => !/\.test\.(ts|js)$/.test(f.path) && isTranspilePlaceholder(f.path, f.content));
+}
+
+export type ArtifactVetMode = 'build' | 'full';
+
+/**
+ * SET 36c — gate every artifact write.
+ * - `build`: 35b lint; transpile failures are placeholder-flagged (36b) and
+ *   ALLOWED so authenticate can attribute/heal. Probe deferred to substrate.
+ * - `full` (reset / repair winner): lint + transpile-clean + module probe —
+ *   a failed reset must not replace the incumbent with a crash-bomb.
+ * Returns a rejection reason or null when accepted.
+ */
+export function vetArtifactWrite(
+  candidate: GeneratedFile,
+  artifactWithCandidate: GeneratedFile[],
+  mode: ArtifactVetMode = 'full',
+): string | null {
+  const lint = dynamicEvalLint(candidate.content);
+  if (lint) return lint;
+  const syn = suiteSyntaxError(candidate.content);
+  if (syn) {
+    if (mode === 'build') return null; // SET 36b — placeholder-flagged, keep
+    return `transpile failed: ${syn.split('\n')[0]!.slice(0, 120)}`;
+  }
+  if (mode === 'full') {
+    const probe = probeModuleEval(artifactWithCandidate, candidate.path);
+    if (probe) return `module probe: ${probe.split('\n')[0]!.slice(0, 120)}`;
+  }
+  return null;
+}
+
+/**
+ * Vet a batch of owned-file writes. Each candidate is probed against the base
+ * artifact with ONLY itself substituted — a co-owned poison sibling must not
+ * reject a clean file (build/repair batches often mix good+bad owned paths).
+ */
+export function vetArtifactWrites(
+  candidates: GeneratedFile[],
+  baseArtifact: GeneratedFile[],
+  mode: ArtifactVetMode = 'full',
+): { ok: GeneratedFile[]; rejected: { path: string; reason: string }[] } {
+  const ok: GeneratedFile[] = [];
+  const rejected: { path: string; reason: string }[] = [];
+  const candPaths = new Set(candidates.map(c => c.path));
+  for (const c of candidates) {
+    const trial = [
+      ...baseArtifact.filter(f => f.path !== c.path && !candPaths.has(f.path)),
+      ...ok,
+      c,
+    ];
+    const reason = vetArtifactWrite(c, trial, mode);
+    if (reason) rejected.push({ path: c.path, reason });
+    else ok.push(c);
+  }
+  return { ok, rejected };
 }
 
 /**
@@ -301,102 +593,6 @@ export function rewriteJestToVi(content: string): string | null {
 }
 
 /**
- * Build the self-contained program. When evaluated (any host), it defines
- * globalThis.__RHA_RUN__: () => Promise<SuiteRunResult-shaped object>.
- */
-export function buildTestProgram(files: GeneratedFile[], test: GeneratedFile): string {
-  const modules: string[] = [];
-  const register = (path: string, source: string) => {
-    const key = path.replace(/\.(ts|js)$/, '');
-    modules.push(registerModuleSource(key, transformModuleJs(path, source)));
-  };
-  for (const f of files) register(f.path, f.content);
-  register(test.path, test.content);
-  const testKey = test.path.replace(/\.(ts|js)$/, '');
-
-  return [
-    '"use strict";',
-    HARNESS,
-    RESOLVER,
-    String.raw`
-const __registry = new Map();
-const __instances = new Map();
-function __register(key, factory) { __registry.set(key, factory); }
-function __nl() { return String.fromCharCode(10); }
-function __stackTop3(err) {
-  if (!err || !err.stack) return [];
-  return String(err.stack).split(__nl()).slice(1).map(function (l) { return l.trim(); }).filter(Boolean).slice(0, 3);
-}
-function __formatExecCrash(err) {
-  var cur = globalThis.__RHA_CURRENT__;
-  var mod = (cur && cur.module) || '(unknown)';
-  var caseLabel = (cur && cur.caseName) ? ('"' + cur.caseName + '"') : '"(load)"';
-  var head = 'crash while executing ' + mod + ' # ' + caseLabel;
-  var frames = __stackTop3(err);
-  var msg = err instanceof Error ? err.message : String(err);
-  var nl = __nl();
-  return frames.length ? (head + nl + '  ' + frames.join(nl + '  ') + nl + msg) : (head + nl + msg);
-}
-function __isAssertFail(e) {
-  return e && e.constructor && e.constructor.name === '__Fail';
-}
-function __isRuntimePoison(e) {
-  if (!e) return false;
-  if (e.name === 'SyntaxError') return true;
-  var msg = e instanceof Error ? e.message : String(e);
-  return /Invalid regular expression|Invalid or unexpected token/i.test(msg);
-}
-function __require(from, spec) {
-  const key = __resolve(from, spec);
-  if (key === 'vitest') return { describe, it, test, expect, beforeEach, afterEach, vi, jest };
-  if (__instances.has(key)) return __instances.get(key).exports;
-  const factory = __registry.get(key);
-  if (!factory) throw new Error('unresolved import ' + spec + ' (from ' + from + ')');
-  const module = { exports: {} };
-  __instances.set(key, module);
-  factory((s) => __require(key, s), module, module.exports);
-  return module.exports;
-}
-`,
-    modules.join('\n'),
-    String.raw`
-globalThis.__RHA_RUN__ = async function () {
-  const failures = [];
-  globalThis.__RHA_SUITE_MODULE__ = ${JSON.stringify(testKey)};
-  try {
-    __require('.', ${JSON.stringify('./' + testKey)});
-  } catch (e) {
-    return { total: 0, failures: [], crashed: __formatExecCrash(e) };
-  }
-  for (const c of __cases) {
-    // SET 35a — set cursor in the runner loop so finally-blocks inside case
-    // wrappers cannot clear it before we format a crash.
-    globalThis.__RHA_CURRENT__ = {
-      module: globalThis.__RHA_SUITE_MODULE__ || '(suite)',
-      caseName: c.name,
-    };
-    try {
-      for (const b of __beforeEach) await b();
-      await c.fn();
-      for (const a of __afterEach) await a();
-    } catch (e) {
-      // SET 35a — runtime-poison detonations escalate to program crash with
-      // execution-position attribution (assertions stay soft failures).
-      if (!__isAssertFail(e) && __isRuntimePoison(e)) {
-        return { total: __cases.length, failures, crashed: __formatExecCrash(e) };
-      }
-      failures.push({ name: c.name, message: e instanceof Error ? e.message : String(e) });
-    } finally {
-      globalThis.__RHA_CURRENT__ = null;
-    }
-  }
-  return { total: __cases.length, failures };
-};
-`,
-  ].join('\n');
-}
-
-/**
  * Syntax gates — sucrase is already aboard; use it as the IR freeze gate the
  * doctrine requires (Tier 2 uses the ts compiler; this is its browser twin).
  */
@@ -429,16 +625,23 @@ ${c.body}
  */
 export function makeEvalSuiteRunner(): SuiteRunner {
   return async (files, test) => {
-    const program = buildTestProgram(files, test);
+    const { program, spans } = assembleTestProgram(files, test);
     const g = globalThis as Record<string, unknown>;
     delete g.__RHA_RUN__;
+    delete g.__RHA_LINE_TABLE__;
+    delete g.__RHA_LAST__;
     try {
       // eslint-disable-next-line no-new-func
       new Function(program)();
     } catch (e) {
       // SET 6a — malformed regex literals fail at Function construct time
       // (nested bodies are parsed eagerly), not inside __RHA_RUN__.
-      return { total: 0, failures: [], crashed: e instanceof Error ? e.message : String(e) };
+      // SET 36a — attribute construct-time crashes via the line-offset table.
+      return {
+        total: 0,
+        failures: [],
+        crashed: formatExecutionCrash(e, null, spans),
+      };
     }
     const run = g.__RHA_RUN__ as (() => Promise<SuiteRunResult>) | undefined;
     if (!run) return { total: 0, failures: [], crashed: 'program did not define __RHA_RUN__' };
@@ -446,6 +649,8 @@ export function makeEvalSuiteRunner(): SuiteRunner {
       return await run();
     } finally {
       delete g.__RHA_RUN__;
+      delete g.__RHA_LINE_TABLE__;
+      delete g.__RHA_LAST__;
     }
   };
 }
@@ -502,10 +707,12 @@ function __require(from, spec) {
   }
 }
 
-/** Strip SET 35a execution-position wrapper so probes can match program crashes. */
+/** Strip SET 35a/36a execution-position wrapper so probes can match program crashes. */
 function crashCoreMessage(msg: string): string {
-  if (!/^crash while executing /.test(msg.split('\n')[0] ?? '')) return msg;
-  const lines = msg.split('\n').filter(l => !/^crash while executing /.test(l) && !/^\s*at\s/.test(l));
+  const first = msg.split('\n')[0] ?? '';
+  if (!/^crash while (?:executing|loading) /.test(first)) return msg;
+  const lines = msg.split('\n').filter(l =>
+    !/^crash while (?:executing|loading) /.test(l) && !/^\s*at\s/.test(l));
   return lines.join('\n').trim() || msg;
 }
 
@@ -612,9 +819,49 @@ export function attributeEvalCrashDetailed(
 ): AttributeEvalCrashResult {
   const all = [...files, test];
   const probed = new Set<string>();
+
+  // SET 36b — known transpile placeholder is the PRESUMED offender; never
+  // park crash|unattributed while a broken file sits in the program.
+  const placeholders = findTranspilePlaceholders(files);
+  if (placeholders.length === 1) {
+    return { file: placeholders[0]!.path };
+  }
+
+  // SET 36a — crash while loading path:line → attribute without probes.
+  const execPos = parseExecutionCrash(crashMessage);
+  if (execPos?.localLine != null && execPos.module) {
+    const hint = execPos.module.endsWith('.ts') || execPos.module.endsWith('.js')
+      ? execPos.module
+      : `${execPos.module}.ts`;
+    const hit = all.find(f => f.path === hint || f.path.replace(/\.(ts|js)$/, '') === execPos.module);
+    if (hit) return { file: hit.path };
+  }
+
+  // SET 36a — stack program line → module via line-offset table.
+  const line = extractAnonymousProgramLine(crashMessage);
+  if (line != null) {
+    const { spans } = assembleTestProgram(files, test);
+    const loc = locateProgramLine(spans, line);
+    if (loc) {
+      const hit = all.find(f => f.path === loc.path);
+      if (hit) return { file: hit.path };
+    }
+  }
+
+  // SET 36b — multiple placeholders: prefer one named by stack/exec pos, else first.
+  if (placeholders.length > 1) {
+    if (execPos?.module && execPos.module !== '(unknown)') {
+      const hint = execPos.module.endsWith('.ts') || execPos.module.endsWith('.js')
+        ? execPos.module
+        : `${execPos.module}.ts`;
+      const hit = placeholders.find(f => f.path === hint || f.path.replace(/\.(ts|js)$/, '') === execPos.module);
+      if (hit) return { file: hit.path };
+    }
+    return { file: placeholders[0]!.path };
+  }
+
   // SET 35a — if execution-position already names a module path, prefer it
   // when that file is in the program set (still verify via probe when possible).
-  const execPos = parseExecutionCrash(crashMessage);
   if (execPos?.module && execPos.module !== '(unknown)' && execPos.module !== '(suite)') {
     const hint = execPos.module.endsWith('.ts') || execPos.module.endsWith('.js')
       ? execPos.module

@@ -320,9 +320,12 @@ describe('SET 28c stub scaffolding precedes first-case superbuffer packing', () 
 
     // 31d: *Model anchors are substrate-templated — zero model-draw holes,
     // so the IR fill path never packs a superbuffer for this feature.
+    // SET 36d — build-stage superbuffer is expected; IR freeform packing is not.
     expect(events.some(m => /^plan: \d+ cases \(\d+ substrate-templated, 0 model draws\)/.test(m))).toBe(true);
     expect(events.some(m => m.includes('templated CategoryModel via model-schema-construct'))).toBe(true);
-    expect(events.filter(m => m.startsWith('superbuffer: assembled'))).toHaveLength(0);
+    const irSb = events.filter(m =>
+      m.startsWith('superbuffer: assembled') && !m.includes('for "build|'));
+    expect(irSb).toHaveLength(0);
   });
 
   it('a non-Model interface-only export reports stub count > 0 on its first (only) case', async () => {
