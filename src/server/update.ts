@@ -10,6 +10,8 @@ import path from 'node:path';
 import { VERSION } from '../version';
 
 export const LARGE_THRESHOLD_KB = 8;
+/** Part 7d — keep the last N install snapshots under `patches/` for Revert. */
+export const PATCH_RING_DEPTH = 5;
 
 const SKIP_DIRS = new Set([
   'node_modules', '.git', 'workspaces', 'data', 'dist', 'patches', 'releases',
@@ -215,7 +217,7 @@ export function isLegacyInstall(root: string): boolean {
   return compareVersions(VERSION, newest) < 0;
 }
 
-/** Snapshot current source tree into patches/<version>/ (ring buffer of 5). */
+/** Snapshot current source tree into patches/<version>/ (5-deep ring buffer). */
 export function snapshotCurrent(root: string, version = VERSION): string {
   const dest = path.join(root, 'patches', version);
   fs.mkdirSync(dest, { recursive: true });
@@ -230,8 +232,7 @@ export function snapshotCurrent(root: string, version = VERSION): string {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(from, to);
   }
-  // Also keep the version module as recorded
-  evictOldPatches(root, 5);
+  evictOldPatches(root, PATCH_RING_DEPTH);
   return dest;
 }
 
