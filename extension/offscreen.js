@@ -225,14 +225,6 @@ function pushProviderEvent(message) {
 }
 
 /**
- * SET 29a — toolbar badge lifecycle. Best-effort: a badge failure (or the SW
- * being asleep and slow to wake) must never affect the run.
- */
-function setTier1Badge(running) {
-  void chrome.runtime.sendMessage({ action: 'tier1:badge', running }).catch(() => {});
-}
-
-/**
  * SET 29c — the SW notification path used to fail with an empty catch. Its
  * `tier1:notify` response now always reports what happened; surface that
  * into the pipeline event log so a blocked/misconfigured OS notification
@@ -279,9 +271,6 @@ async function tier1Run(payload) {
   tier1.paused = false;
   tier1.pauseWaiters = [];
   startHeartbeat();
-  // SET 29a — toolbar badge for the duration of the job (cleared in `finally`
-  // below on every exit path: finish, cancel, or fail).
-  setTier1Badge(true);
   // Continuation: re-encode with the delivered baseline as context so the
   // new spec KEEPS every shipped feature and adds the new requirements.
   // RAW user prompt stays in tier1.prompt (silence); contract is appended
@@ -315,9 +304,6 @@ async function tier1Run(payload) {
     let lastPhase = '';
     const notifyPhase = (e) => {
       tier1.events.push(e);
-      // SET 29a — advance the (optional) animated toolbar icon on every
-      // pipeline event tick; never a wall-clock SW timer.
-      void chrome.runtime.sendMessage({ action: 'tier1:badge-tick' }).catch(() => {});
       if (e.phase !== lastPhase) {
         lastPhase = e.phase;
         const labels = {
@@ -441,8 +427,6 @@ async function tier1Run(payload) {
         ? tier1.error.slice(0, 120)
         : `${tier1.result?.spec?.title ?? ''} — download or continue the project in the app.`,
     );
-    // SET 29a — clear the badge on finish/cancel/fail (all paths land here).
-    setTier1Badge(false);
     try { await saveRun(); } catch { /* persistence is best-effort */ }
   }
 }

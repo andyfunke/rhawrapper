@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   aggregateInstallStats,
+  aggregateProjectStats,
   buildMetricsGrid,
   classifyRunOutcome,
   emptyStatsTotals,
@@ -167,6 +168,55 @@ describe('aggregateInstallStats', () => {
       expect(summary.totalsRuns).toBe(2);
       expect(summary.facets.tokensTotal.lifetime).toBe(2000);
     });
+  });
+});
+
+// SET 33b.2 — Tier1View's "this project" scope: aggregate only records that
+// belong to one project (root run founds it; continuations share its id).
+describe('aggregateProjectStats', () => {
+  const projA: RunRecordLike[] = [
+    rec({
+      id: 'a-root', ts: '2026-07-26T10:00:00.000Z', projectId: 'a-root',
+      metrics: { tokensIn: 100, tokensOut: 50, llmCalls: 1, passesTotal: 2 },
+    }),
+    rec({
+      id: 'a-cont', ts: '2026-07-26T11:00:00.000Z', projectId: 'a-root',
+      metrics: { tokensIn: 40, tokensOut: 20, llmCalls: 1, passesTotal: 1 },
+    }),
+  ];
+  const projB: RunRecordLike[] = [
+    rec({
+      id: 'b-root', ts: '2026-07-26T09:00:00.000Z', projectId: 'b-root',
+      metrics: { tokensIn: 900, tokensOut: 900, llmCalls: 5, passesTotal: 9 },
+    }),
+  ];
+  const all = [...projA, ...projB];
+
+  it('only sums records belonging to the given project', () => {
+    const summary = aggregateProjectStats(all, 'a-root');
+    expect(summary.totalsRuns).toBe(2);
+    expect(summary.facets.tokensTotal.lifetime).toBe(210); // (100+50)+(40+20)
+    expect(summary.latestId).toBe('a-cont');
+  });
+
+  it('a project with a single (root) run aggregates to just that run', () => {
+    const summary = aggregateProjectStats(all, 'b-root');
+    expect(summary.totalsRuns).toBe(1);
+    expect(summary.facets.tokensTotal.lifetime).toBe(1800);
+    expect(summary.latestId).toBe('b-root');
+  });
+
+  it('an unknown projectId aggregates to zero, not a crash', () => {
+    const summary = aggregateProjectStats(all, 'no-such-project');
+    expect(summary.totalsRuns).toBe(0);
+    expect(summary.latestId).toBeNull();
+  });
+
+  it('a root run with no explicit projectId is scoped by its own id', () => {
+    const rootOnly = [rec({ id: 'solo', ts: '2026-07-26T08:00:00.000Z', projectId: null, metrics: { tokensIn: 5, tokensOut: 5 } })];
+    const summary = aggregateProjectStats(rootOnly, 'solo');
+    expect(summary.totalsRuns).toBe(1);
+    expect(summary.facets.tokensTotal.lifetime).toBe(10);
   });
 });
 

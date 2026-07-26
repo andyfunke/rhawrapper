@@ -1,7 +1,7 @@
 /**
- * SET 28b — fill-attempt honesty. Every fill attempt must log the cases it
- * targets, and every drop message must state the TRUE attempt count — never
- * claim retries that didn't happen.
+ * SET 28b / 32e — fill-attempt honesty. Every fill attempt must log the cases
+ * it targets, and every drop message must state the TRUE draw / batch counts
+ * — never claim retries that didn't happen.
  */
 
 /** `fill batch: targets ["A", "B"]` — emitted BEFORE a batch is drawn, so a
@@ -13,16 +13,30 @@ export function formatFillBatchTargets(names: string[], suffix?: string): string
 }
 
 /**
- * `attempts` = number of individual model draws that targeted this case name
- * (one per permutation-temp candidate, across every batch/redraw it appeared
- * in). `batchDraws` = number of distinct batch-draw events that targeted it.
- * Zero attempts means the case never even reached a draw — a materially
- * different (and more honest) failure than "tried and failed".
+ * SET 32e.i — one vocabulary for the drop line:
+ *   `planned case "X" unfilled after N draws (C candidate batch(es) + F fallback batch(es)) — dropped`
+ *
+ * `draws` = individual model calls (one per permutation-temp candidate, across
+ *   every batch/redraw that targeted this case).
+ * `candidateBatches` = K-draw permutation batches that TARGETED this case.
+ * `fallbackBatches` = plan-bound-fallback / redraw batches that TARGETED this
+ *   case (structural fallback + IR redraw sweeps).
+ *
+ * A case with zero draws was never actually reached — a materially different
+ * (and more honest) failure than "tried and failed".
  */
-export function formatFillDropMessage(name: string, attempts: number, batchDraws: number): string {
-  if (attempts <= 0) {
+export function formatFillDropMessage(
+  name: string,
+  draws: number,
+  candidateBatches: number,
+  fallbackBatches: number,
+): string {
+  if (draws <= 0) {
     return `planned case "${name}" never drawn — dropped (plan exceeded fill budget)`;
   }
-  return `planned case "${name}" unfilled after ${attempts} attempt${attempts === 1 ? '' : 's'} `
-    + `(${batchDraws} batch draw${batchDraws === 1 ? '' : 's'}) — dropped (coverage reduced)`;
+  const parts: string[] = [];
+  parts.push(`${candidateBatches} candidate batch${candidateBatches === 1 ? '' : 'es'}`);
+  parts.push(`${fallbackBatches} fallback batch${fallbackBatches === 1 ? '' : 'es'}`);
+  return `planned case "${name}" unfilled after ${draws} draw${draws === 1 ? '' : 's'} `
+    + `(${parts.join(' + ')}) — dropped`;
 }

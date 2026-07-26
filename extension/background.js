@@ -74,107 +74,6 @@ async function ensureInstallHash() {
 
 void ensureInstallHash();
 
-// ── SET 29a — toolbar badge/icon while a Tier 1 job runs ─────────────────────
-// Badge text/color is the load-bearing signal (cheap, always works). The
-// animated icon is a best-effort enhancement layered on top — frame advance
-// is driven by pipeline EVENT ticks from offscreen, NEVER a wall-clock SW
-// timer (a service worker can't hold one across its own idle restarts).
-
-const BADGE_RUNNING_KEY = 'tier1BadgeRunning';
-const BADGE_COLOR = '#b14dff';
-const BADGE_ICON_SIZES = [16, 32, 48, 128];
-const BADGE_SPIN_FRAMES = 4;
-
-let badgeSpinFrameCache = null;
-/** Render N rotated-arc frames per icon size with OffscreenCanvas (SW-safe, no files). */
-function getBadgeSpinFrames() {
-  if (badgeSpinFrameCache) return badgeSpinFrameCache;
-  if (typeof OffscreenCanvas === 'undefined') return null;
-  try {
-    badgeSpinFrameCache = Array.from({ length: BADGE_SPIN_FRAMES }, (_, frame) => {
-      const imageData = {};
-      for (const size of BADGE_ICON_SIZES) {
-        const canvas = new OffscreenCanvas(size, size);
-        const ctx = canvas.getContext('2d');
-        const cx = size / 2, cy = size / 2, r = size * 0.34;
-        ctx.clearRect(0, 0, size, size);
-        ctx.lineWidth = Math.max(1, size * 0.16);
-        ctx.lineCap = 'round';
-        ctx.strokeStyle = '#2b2440';
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.stroke();
-        const start = (frame / BADGE_SPIN_FRAMES) * Math.PI * 2;
-        ctx.strokeStyle = BADGE_COLOR;
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, start, start + Math.PI * 1.1);
-        ctx.stroke();
-        imageData[size] = ctx.getImageData(0, 0, size, size);
-      }
-      return imageData;
-    });
-  } catch {
-    badgeSpinFrameCache = null;
-  }
-  return badgeSpinFrameCache;
-}
-
-let badgeFrameIdx = 0;
-/** Advance the toolbar icon one spinner frame — called on pipeline event ticks only. */
-async function advanceBadgeIconFrame() {
-  const frames = getBadgeSpinFrames();
-  if (!frames) return; // OffscreenCanvas unsupported in this Chromium build — badge text still shows
-  try {
-    badgeFrameIdx = (badgeFrameIdx + 1) % frames.length;
-    await chrome.action.setIcon({ imageData: frames[badgeFrameIdx] });
-  } catch { /* icon animation is enhancement-only — never affect the run */ }
-}
-
-async function resetBadgeIcon() {
-  badgeFrameIdx = 0;
-  try {
-    await chrome.action.setIcon({
-      path: { 16: 'icons/icon16.png', 48: 'icons/icon48.png', 128: 'icons/icon128.png' },
-    });
-  } catch { /* ignore */ }
-}
-
-/** Set/clear the running badge. Persists the flag so SW restarts can reconcile it. */
-async function setJobBadge(running) {
-  try {
-    if (running) {
-      await chrome.action.setBadgeText({ text: '⟳' });
-      await chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR });
-    } else {
-      await chrome.action.setBadgeText({ text: '' });
-      await resetBadgeIcon();
-    }
-  } catch { /* action API best-effort — must never affect the run */ }
-}
-
-/**
- * SW boot (module top-level re-execution after idle restart, or after an
- * extension reload which DOES reset the action's badge/icon): re-apply the
- * badge from the persisted flag. Cross-checks against the offscreen document's
- * live status so a crash can never leave an orphan badge after the job it
- * described has actually finished.
- */
-async function reconcileBadgeOnBoot() {
-  try {
-    const { [BADGE_RUNNING_KEY]: flagged } = await chrome.storage.local.get(BADGE_RUNNING_KEY);
-    if (!flagged) { await setJobBadge(false); return; }
-    let stillRunning = true;
-    try {
-      const st = await forwardTier1({ action: 'tier1:status' });
-      stillRunning = !!st?.running;
-    } catch { /* no offscreen doc yet (fresh boot) — trust the flag until the next tick */ }
-    await setJobBadge(stillRunning);
-    if (!stillRunning) await chrome.storage.local.set({ [BADGE_RUNNING_KEY]: false });
-  } catch { /* best-effort — badge is cosmetic */ }
-}
-
-void reconcileBadgeOnBoot();
-
 // ── SET 9 — OpenRouter pricing feed (public, cached) ─────────────────────────
 
 const PRICING_URL = 'https://openrouter.ai/api/v1/models';
@@ -1299,20 +1198,6 @@ async function handle(msg, sender) {
       }
     }
 
-    // SET 29a — badge lifecycle, driven by offscreen's job start/finish/cancel/fail.
-    case 'tier1:badge': {
-      const running = !!msg.running;
-      await chrome.storage.local.set({ [BADGE_RUNNING_KEY]: running });
-      await setJobBadge(running);
-      return { ok: true };
-    }
-
-    // SET 29a — advance the (optional) animated icon on a pipeline event tick.
-    case 'tier1:badge-tick': {
-      await advanceBadgeIconFrame();
-      return { ok: true };
-    }
-
     case 'tier1:persist': {
       const rec = msg.record;
       if (!rec?.id) return { error: 'no record' };
@@ -1454,6 +1339,14 @@ async function handle(msg, sender) {
         ts: record.ts,
         model: record.model ?? null,
         events: Array.isArray(record.events) ? record.events : [],
+        // SET 33b.2 — "this project" metrics grid needs the full stats-shape
+        // fields too (not just events); read-only, same storage read as above.
+        mode: record.mode ?? null,
+        problems: record.problems ?? null,
+        error: record.error ?? null,
+        metrics: record.metrics ?? null,
+        cost: record.cost ?? null,
+        projectId: record.projectId ?? null,
       };
     }
 

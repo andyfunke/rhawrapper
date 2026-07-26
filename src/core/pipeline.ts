@@ -485,7 +485,9 @@ export async function runEncodingAndIR(
     summary: `encode prompt into feature-coded spec`,
   });
 
-  let spec = await llm.encodeFeatures(job.prompt);
+  // SET 32a — pin encode to temperature 0. Deterministic spec carve is a
+  // pre-condition for longitudinal comparison / bisectability.
+  let spec = await llm.encodeFeatures(job.prompt, undefined, { temperature: 0 });
   // Part P2: pre-sanitize BEFORE the first validate — mechanical fixes never
   // trigger a re-encode. Part P3: the gate never calls encodeFeatures again.
   preSanitizeSpec(spec);

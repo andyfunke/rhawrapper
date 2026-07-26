@@ -5,7 +5,7 @@
 
 import { formatHms } from './metricsHelpers';
 
-export type RunOutcome = 'successful' | 'partial' | 'failed' | 'cancelled';
+export type RunOutcome = 'successful' | 'partial' | 'failed' | 'cancelled' | 'running';
 
 export interface RunRecordLike {
   id?: string;
@@ -16,10 +16,17 @@ export interface RunRecordLike {
   result?: unknown;
   metrics?: Record<string, unknown> | null;
   cost?: { usdTotal?: number | null } | null;
+  /** SET 32e.ii — set on live in-progress snapshots so classifyRunOutcome
+   *  returns `running` (never a terminal disposition). Persisted records
+   *  never carry this — they always have a terminal outcome. */
+  live?: boolean;
+  running?: boolean;
+  /** SET 33b.2 — project-scope aggregation key. Root run's own id founds the project. */
+  projectId?: string | null;
 }
 
 export interface StatsTotals {
-  runs: { total: number; successful: number; partial: number; failed: number; cancelled: number };
+  runs: { total: number; successful: number; partial: number; failed: number; cancelled: number; running: number };
   byMode: Record<string, number>;
   tokens: {
     inSum: number; outSum: number; totalSum: number;
@@ -100,7 +107,7 @@ function numOrNull(v: unknown): number | null {
 
 export function emptyStatsTotals(): StatsTotals {
   return {
-    runs: { total: 0, successful: 0, partial: 0, failed: 0, cancelled: 0 },
+    runs: { total: 0, successful: 0, partial: 0, failed: 0, cancelled: 0, running: 0 },
     byMode: { rha: 0, vanilla: 0, referee: 0 },
     tokens: {
       inSum: 0, outSum: 0, totalSum: 0,
@@ -131,11 +138,16 @@ export function emptyStatsTotals(): StatsTotals {
 }
 
 export function classifyRunOutcome(rec: RunRecordLike): RunOutcome {
+  // SET 32e.ii — live in-progress snapshots must never classify as terminal.
+  // Callers building a live metrics grid mark the snapshot with `live: true`
+  // (or `running: true`); those get `running`, not `failed`, mid-run. Without
+  // this the Runs → Failed cell showed 1 for any healthy in-progress run.
+  if (rec.live || rec.running) return 'running';
   const err = String(rec.error || '').toLowerCase();
   if (err.includes('cancelled')) return 'cancelled';
   if (rec.error) return 'failed';
   const n = rec.problems;
-  if (n == null) return rec.result ? 'successful' : 'failed';
+  if (n == null) return rec.result ? 'successful' : 'running';
   if (n === 0) return 'successful';
   return 'partial';
 }
@@ -167,12 +179,16 @@ export function runSnapshot(rec: RunRecordLike): Record<string, number | null> {
   const mech = num(m.mechanicalFixes);
   const model = num(m.repairDraws);
   const fixes = num(m.substrateFixes) || mech;
+  // SET 32e.ii — live snapshots leave disposition cells NULL (not 0), so the
+  // grid never shows a terminal classification for an in-progress run.
+  const isRunning = outcome === 'running';
   return {
     runsTotal: 1,
-    runsClean: outcome === 'successful' ? 1 : 0,
-    runsPartial: outcome === 'partial' ? 1 : 0,
-    runsFailed: outcome === 'failed' ? 1 : 0,
-    runsCancelled: outcome === 'cancelled' ? 1 : 0,
+    runsClean: isRunning ? null : (outcome === 'successful' ? 1 : 0),
+    runsPartial: isRunning ? null : (outcome === 'partial' ? 1 : 0),
+    runsFailed: isRunning ? null : (outcome === 'failed' ? 1 : 0),
+    runsCancelled: isRunning ? null : (outcome === 'cancelled' ? 1 : 0),
+    runsRunning: isRunning ? 1 : 0,
     modeRha: mode === 'rha' ? 1 : 0,
     modeVanilla: mode === 'vanilla' ? 1 : 0,
     modeReferee: mode === 'referee' ? 1 : 0,
@@ -206,6 +222,9 @@ export function runSnapshot(rec: RunRecordLike): Record<string, number | null> {
 export function contributeRunToTotals(totals: StatsTotals, rec: RunRecordLike): StatsTotals {
   const t = totals;
   const outcome = classifyRunOutcome(rec);
+  // SET 32e.ii — live snapshots never contribute to persisted totals; they
+  // are transient views of an in-flight run, not history.
+  if (outcome === 'running') return t;
   t.runs.total += 1;
   t.runs[outcome] = (t.runs[outcome] || 0) + 1;
   const mode = rec.mode || 'rha';
@@ -503,6 +522,21 @@ export function aggregateInstallStats(
     ringSize: eligible.length,
     totalsRuns: life.runs.total,
   };
+}
+
+/**
+ * SET 33b.2 — "this project" scope: aggregate only the records belonging to
+ * one project (root run founds the project; continuations share its id via
+ * `projectId`). Pure filter + delegate to `aggregateInstallStats` — no
+ * lifetime carry-over (that concept is install-wide, not per-project).
+ */
+export function aggregateProjectStats(
+  records: RunRecordLike[],
+  projectId: string,
+  opts?: { pricingAvailable?: boolean },
+): InstallStatsSummary {
+  const filtered = records.filter(rec => !!rec && (rec.projectId || rec.id) === projectId);
+  return aggregateInstallStats(filtered, null, opts);
 }
 
 const GRID_SPEC: {

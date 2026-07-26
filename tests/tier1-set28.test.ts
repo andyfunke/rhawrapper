@@ -172,7 +172,7 @@ describe('SET 28a LocalLlmClient threads purpose/candidate/attempt/tokens into l
 // test proving every dropped planned case has ≥1 attempt event naming it, and
 // drop messages never overstate the retry count.
 // ---------------------------------------------------------------------------
-describe('SET 28b formatFillBatchTargets / formatFillDropMessage', () => {
+describe('SET 28b / 32e.i formatFillBatchTargets / formatFillDropMessage', () => {
   it('lists every targeted case name, quoted', () => {
     expect(formatFillBatchTargets(['UserModel', 'CategoryModel']))
       .toBe('fill batch: targets ["UserModel", "CategoryModel"]');
@@ -183,17 +183,22 @@ describe('SET 28b formatFillBatchTargets / formatFillDropMessage', () => {
   });
 
   it('N=0 → "never drawn" — never claims a retry that did not happen', () => {
-    const msg = formatFillDropMessage('X', 0, 0);
+    const msg = formatFillDropMessage('X', 0, 0, 0);
     expect(msg).toBe('planned case "X" never drawn — dropped (plan exceeded fill budget)');
-    expect(msg).not.toMatch(/attempt/);
+    expect(msg).not.toMatch(/draws\)/);
     expect(msg).not.toMatch(/retries/);
   });
 
-  it('N>0 → honest attempt + batch-draw counts, singular/plural agreement', () => {
-    expect(formatFillDropMessage('X', 1, 1))
-      .toBe('planned case "X" unfilled after 1 attempt (1 batch draw) — dropped (coverage reduced)');
-    expect(formatFillDropMessage('X', 5, 2))
-      .toBe('planned case "X" unfilled after 5 attempts (2 batch draws) — dropped (coverage reduced)');
+  it('SET 32e.i vocabulary: draws + candidate batches + fallback batches, singular/plural agreement', () => {
+    expect(formatFillDropMessage('X', 1, 1, 0)).toBe(
+      'planned case "X" unfilled after 1 draw (1 candidate batch + 0 fallback batches) — dropped',
+    );
+    expect(formatFillDropMessage('X', 5, 1, 1)).toBe(
+      'planned case "X" unfilled after 5 draws (1 candidate batch + 1 fallback batch) — dropped',
+    );
+    expect(formatFillDropMessage('X', 9, 2, 3)).toBe(
+      'planned case "X" unfilled after 9 draws (2 candidate batches + 3 fallback batches) — dropped',
+    );
   });
 });
 
@@ -245,7 +250,7 @@ describe('SET 28b fill-attempt honesty — full pipeline', () => {
       // (the K-loop alone draws PERMUTATION_TEMPS.length times), so it must
       // NOT be the zero-attempt "never drawn" phrasing.
       expect(dropMsg).not.toMatch(/never drawn/);
-      expect(dropMsg).toMatch(/unfilled after \d+ attempts? \(\d+ batch draws?\) — dropped/);
+      expect(dropMsg).toMatch(/unfilled after \d+ draws? \(\d+ candidate batch(?:es)? \+ \d+ fallback batch(?:es)?\) — dropped/);
 
       // Requirement 3: an attempt event naming this case exists BEFORE the drop.
       const namingIdx = events.findIndex((m, i) =>
@@ -264,7 +269,7 @@ describe('SET 28b fill-attempt honesty — full pipeline', () => {
   it('a case with zero fill attempts drops with the honest "never drawn" message (no fabricated retries)', () => {
     // Direct unit-level proof of the zero-attempt path the pipeline falls
     // back to for any case a batch never reaches (e.g. plan exceeds budget).
-    const msg = formatFillDropMessage('NeverTouched', 0, 0);
+    const msg = formatFillDropMessage('NeverTouched', 0, 0, 0);
     expect(msg).toBe('planned case "NeverTouched" never drawn — dropped (plan exceeded fill budget)');
   });
 });

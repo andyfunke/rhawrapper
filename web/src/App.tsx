@@ -3,6 +3,7 @@ import { getDeployFolderStatus, syncJobToDeployFolder } from './deployFolderSync
 import { downloadRunLogZip } from './exportRunLog';
 import { downloadPromptMd } from './downloadPrompt';
 import { AdminView } from './AdminView';
+import { InstallStatsPanel } from './InstallStatsPanel';
 import { MetricsGridTable } from './MetricsGridTable';
 import {
   CyclesPerFeatureChart,
@@ -19,7 +20,16 @@ import {
   SPIN_FAVICON_FRAMES,
 } from './tier1Metrics';
 import { formatPageNotifyLog, formatSwNotifyLog, type PageNotifyResult } from './notifyLog';
-import { buildRunMetricsGrid, classifyRunOutcome, runSnapshot, type RunOutcome } from '../../src/tier1/statsAggregate';
+import {
+  aggregateProjectStats,
+  buildMetricsGrid,
+  buildRunMetricsGrid,
+  classifyRunOutcome,
+  runSnapshot,
+  type InstallStatsSummary,
+  type RunOutcome,
+  type RunRecordLike,
+} from '../../src/tier1/statsAggregate';
 import { VERSION as APP_VERSION } from '../../src/version';
 
 // --- API types (mirrors src/core/types.ts, trimmed to what the UI renders) --
@@ -708,6 +718,12 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   const logRef = useRef<HTMLDivElement | null>(null);
   const faviconFrameRef = useRef(0);
   const [priorEvents, setPriorEvents] = useState<Record<string, Tier1LogEvent[]>>({});
+  // SET 33b.2 — "this project" metrics scope needs the full stats-shape of
+  // every prior epoch (metrics/cost/mode/problems), not just its events.
+  const [priorRunRecords, setPriorRunRecords] = useState<Record<string, RunRecordLike>>({});
+  // SET 33b.2 — "global" metrics scope: the install-wide aggregate (same
+  // source AdminView's old "Your install" grid used), shown alongside.
+  const [globalStats, setGlobalStats] = useState<InstallStatsSummary | null>(null);
   const [logOpen, setLogOpen] = useState(!!t1?.running || !t1?.summary);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportConsent, setReportConsent] = useState(false);
@@ -792,7 +808,11 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
     const el = logRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [events.length, priorEvents, logOpen]);
-  // Lazy-load prior epoch event blocks from SW storage (never hydrate offscreen).
+  // Lazy-load prior epoch event blocks (+ the record fields "this project"
+  // metrics need — SET 33b.2) from SW storage; never hydrate offscreen.
+  // Events are only READ when the log is opened (cheap either way, but the
+  // metrics-grid fields below load unconditionally so the project scope
+  // populates without the user expanding the pipeline log).
   const pipelineEpochKey = pipelineEpochs.map(e => `${e.id}:${e.isCurrent ? 1 : 0}`).join('|');
   useEffect(() => {
     if (!logOpen) return;
@@ -817,6 +837,60 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by pipelineEpochKey
   }, [logOpen, pipelineEpochKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      for (const ep of pipelineEpochs) {
+        if (ep.isCurrent) continue;
+        try {
+          const r = await extSendMessage<{
+            ts?: string; mode?: string | null; problems?: number | null; error?: string | null;
+            metrics?: Record<string, unknown> | null; cost?: { usdTotal?: number | null } | null;
+            projectId?: string | null;
+          }>({ action: 'tier1:record', runId: ep.id });
+          if (cancelled) return;
+          setPriorRunRecords(prev => (prev[ep.id] ? prev : {
+            ...prev,
+            [ep.id]: {
+              id: ep.id,
+              ts: r.ts ?? ep.ts,
+              mode: r.mode ?? undefined,
+              problems: r.problems ?? null,
+              error: r.error ?? null,
+              metrics: r.metrics ?? null,
+              cost: r.cost ?? null,
+              projectId: r.projectId ?? null,
+            },
+          }));
+        } catch {
+          if (cancelled) return;
+          setPriorRunRecords(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: { id: ep.id, ts: ep.ts, projectId: ep.id } }));
+        }
+      }
+    };
+    void load();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by pipelineEpochKey
+  }, [pipelineEpochKey]);
+
+  // SET 33b.2 — global (install-wide) aggregate, refreshed periodically like
+  // the panel it was moved from (AdminView's old "Your install" grid).
+  useEffect(() => {
+    let stop = false;
+    const tick = () => {
+      void extSendMessage<{
+        installHash?: string;
+        runs?: unknown;
+        facets?: unknown;
+      } & Record<string, unknown>>({ action: 'stats:local' })
+        .then(r => { if (!stop && r?.facets) setGlobalStats(r as unknown as InstallStatsSummary); })
+        .catch(() => { /* extension absent or older build — global scope just omits */ });
+    };
+    tick();
+    const t = setInterval(tick, 5000);
+    return () => { stop = true; clearInterval(t); };
+  }, []);
   const startTs = t1?.startedAt || t1?.metrics?.startedAt || events[0]?.ts || new Date().toISOString();
   // SET 29b — tab-stub indicator: prefix document.title while the run is
   // live (load-bearing — visible from any other tab). Restored the moment
@@ -847,6 +921,32 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   const pipelineEventCount = priorEventCount + events.length;
   const ongoing = !!(t1?.projectId && t1.id && t1.projectId !== t1.id);
   const cycles = cyclesFromMetrics(t1?.metrics);
+  // SET 33b.2 — "this project" scope: the current run's own record (from
+  // live t1 state) plus every prior epoch's persisted record, aggregated
+  // with the SAME facet catalogue as the global/run grids.
+  const pid = t1?.projectId || t1?.id || null;
+  const projectStats = useMemo(() => {
+    if (!pid) return null;
+    const currentRec: RunRecordLike | null = t1
+      ? {
+          id: t1.id ?? pid,
+          ts: t1.startedAt || t1.metrics?.startedAt || events[0]?.ts || new Date().toISOString(),
+          mode: t1.mode,
+          problems: t1.summary?.problems?.length ?? null,
+          error: t1.error ?? null,
+          result: t1.hasResult ? {} : undefined,
+          metrics: (t1.metrics as unknown as Record<string, unknown>) ?? null,
+          cost: t1.cost ? { usdTotal: t1.cost.usdTotal } : null,
+          live: !!t1.running,
+          projectId: pid,
+        }
+      : null;
+    const records = [
+      ...(currentRec ? [currentRec] : []),
+      ...Object.values(priorRunRecords),
+    ];
+    return aggregateProjectStats(records, pid);
+  }, [pid, t1, events, priorRunRecords]);
   const dot = <span style={{ color: 'var(--accent)', margin: '0 6px' }}>·</span>;
   return (
     <div style={{ flex: 1, overflow: 'auto' }}>
@@ -1039,6 +1139,8 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
         const ppfEntries = Object.entries(ppf);
         const hasPerCall = m.maxIn != null || m.maxOut != null || m.avgIn != null || m.avgOut != null;
         // SET 24b — shared grid (same facet catalogue as Admin's lifetime view).
+        // SET 32e.ii — live in-progress snapshots MUST be tagged `live: true`
+        // so classifyRunOutcome returns 'running', not 'failed', mid-run.
         const runSnap = runSnapshot({
           metrics: m as unknown as Record<string, unknown>,
           problems: t1.summary?.problems?.length ?? null,
@@ -1046,6 +1148,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
           result: t1.hasResult ? {} : undefined,
           cost: t1.cost ? { usdTotal: t1.cost.usdTotal } : null,
           mode: t1.mode,
+          live: !!t1.running,
         });
         const runGrid = buildRunMetricsGrid(runSnap);
         return (
@@ -1217,6 +1320,44 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
         </div>
         );
       })()}
+
+      {/* SET 33b.2 — project view = global + this-project scopes, alongside
+          the per-run grid above. Same GRID_SPEC/buildMetricsGrid catalogue,
+          two labeled scopes so they're never confused with each other. */}
+      {(globalStats || projectStats) && (
+        <div className="card" style={{ marginBottom: 14 }}>
+          <div className="cardhead"><b>Project &amp; install metrics</b></div>
+          {projectStats && (
+            <div style={{ marginBottom: globalStats ? 16 : 0 }}>
+              <div className="cardhead">
+                <b style={{ fontSize: 12.5 }}>this project</b>
+                <span className="dim small">
+                  {projectStats.totalsRuns} epoch{projectStats.totalsRuns === 1 ? '' : 's'} in this project
+                </span>
+              </div>
+              <MetricsGridTable
+                rows={buildMetricsGrid(projectStats)}
+                columns={['avg', 'min', 'max', 'lifetime']}
+                labels={{ lifetime: 'Project total' }}
+              />
+            </div>
+          )}
+          {globalStats && (
+            <div>
+              <div className="cardhead">
+                <b style={{ fontSize: 12.5 }}>global</b>
+                <span className="dim small">
+                  this install — {globalStats.totalsRuns} run{globalStats.totalsRuns === 1 ? '' : 's'} lifetime
+                </span>
+              </div>
+              <MetricsGridTable
+                rows={buildMetricsGrid(globalStats)}
+                columns={['avg', 'min', 'max', 'lifetime']}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {t1?.counterfactual && (
         <div className="card" style={{ marginBottom: 14, borderColor: 'var(--frost)' }}>
@@ -1397,18 +1538,22 @@ function cmpSemver(a: string, b: string): number {
   return 0;
 }
 
-/** SET 24e — sidebar disposition labels, tone-mapped to the design system. */
+/** SET 24e / 32e.ii — sidebar disposition labels, tone-mapped to the design
+ *  system. `running` covers live in-progress snapshots (never a terminal
+ *  disposition mid-run — the Runs → Failed regression). */
 const WEBRUN_DISPOSITION_LABEL: Record<RunOutcome, string> = {
   successful: 'clean',
   partial: 'partial',
   failed: 'failed',
   cancelled: 'cancelled',
+  running: 'running',
 };
 const WEBRUN_DISPOSITION_VAR: Record<RunOutcome, string> = {
   successful: 'var(--ok)',
   partial: 'var(--warn)',
   failed: 'var(--bad)',
   cancelled: 'var(--dim)',
+  running: 'var(--accent, var(--ok))',
 };
 
 /** SET 24e — day + date + time, e.g. "Sat 7/26/2026 · 8:02 AM". */
@@ -1443,6 +1588,9 @@ export function App() {
   const [t1, setT1] = useState<Tier1Status | null>(null);
   const [t1Open, setT1Open] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
+  // SET 33b.3 — "Your install" aggregate stats moved off Admin onto its own
+  // sidebar-opened panel; mutually exclusive with admin/t1 (one main-area view at a time).
+  const [installPanelOpen, setInstallPanelOpen] = useState(false);
   const [runMode, setRunMode] = useState<'rha' | 'vanilla'>('rha');
   const [webRuns, setWebRuns] = useState<{
     id: string; ts: string; title: string; problems: number | null;
@@ -1552,6 +1700,7 @@ export function App() {
   useEffect(() => {
     if (extRt?.running) {
       setAdminOpen(false);
+      setInstallPanelOpen(false);
       setT1Open(true);
     }
   }, [extRt?.running]);
@@ -1682,6 +1831,7 @@ export function App() {
         setPrompt('');
         setT1(null);
         setAdminOpen(false);
+        setInstallPanelOpen(false);
         setT1Open(true);
       } catch (e) {
         alert(e instanceof Error ? e.message : String(e));
@@ -1882,20 +2032,33 @@ export function App() {
           <div className="webruns">
             <h3 className="sechead" style={{ margin: '10px 0 4px' }}>Web runs</h3>
             {webRuns.length > 0 && (() => {
-              const counts: Record<RunOutcome, number> = { successful: 0, partial: 0, failed: 0, cancelled: 0 };
+              const counts: Record<RunOutcome, number> = { successful: 0, partial: 0, failed: 0, cancelled: 0, running: 0 };
               for (const r of webRuns) counts[classifyRunOutcome(r)] += 1;
+              // SET 33b.3 — this summary line IS the entry point into "Your
+              // install" aggregate stats (moved off Admin; local-only panel).
               return (
-                <p className="dim small" style={{ margin: '0 0 6px' }}>
-                  {webRuns.length} run{webRuns.length === 1 ? '' : 's'}
-                  {' — '}
-                  <span style={{ color: WEBRUN_DISPOSITION_VAR.successful }}>{counts.successful} clean</span>
-                  {' · '}
-                  <span style={{ color: WEBRUN_DISPOSITION_VAR.partial }}>{counts.partial} partial</span>
-                  {' · '}
-                  <span style={{ color: WEBRUN_DISPOSITION_VAR.failed }}>{counts.failed} failed</span>
-                  {' · '}
-                  <span style={{ color: WEBRUN_DISPOSITION_VAR.cancelled }}>{counts.cancelled} cancelled</span>
-                </p>
+                <button
+                  type="button"
+                  className="ghostbtn"
+                  style={{
+                    display: 'block', width: '100%', textAlign: 'left', margin: '0 0 6px',
+                    fontSize: 12, background: 'none', border: 'none', padding: 0, fontWeight: 400,
+                  }}
+                  title="Open your install&#8217;s aggregate stats (local only)"
+                  onClick={() => { setAdminOpen(false); setT1Open(false); setInstallPanelOpen(true); }}
+                >
+                  <span className="dim">
+                    {webRuns.length} run{webRuns.length === 1 ? '' : 's'}
+                    {' — '}
+                    <span style={{ color: WEBRUN_DISPOSITION_VAR.successful }}>{counts.successful} clean</span>
+                    {' · '}
+                    <span style={{ color: WEBRUN_DISPOSITION_VAR.partial }}>{counts.partial} partial</span>
+                    {' · '}
+                    <span style={{ color: WEBRUN_DISPOSITION_VAR.failed }}>{counts.failed} failed</span>
+                    {' · '}
+                    <span style={{ color: WEBRUN_DISPOSITION_VAR.cancelled }}>{counts.cancelled} cancelled</span>
+                  </span>
+                </button>
               );
             })()}
             {extRt?.running && (
@@ -1903,7 +2066,7 @@ export function App() {
                 type="button"
                 className="ghostbtn"
                 style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 4, fontSize: 12 }}
-                onClick={() => { setAdminOpen(false); setT1Open(true); }}
+                onClick={() => { setAdminOpen(false); setInstallPanelOpen(false); setT1Open(true); }}
               >
                 ⟳ compiling now…
                 <span style={{ color: 'var(--dim)', marginLeft: 6 }}>click to watch</span>
@@ -1932,7 +2095,7 @@ export function App() {
                         title={r.prompt || ''}
                         style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 3, fontSize: 12 }}
                         onClick={() => void extSendMessage({ action: 'tier1:open', runId: r.id })
-                          .then(() => { setT1(null); setAdminOpen(false); setT1Open(true); })
+                          .then(() => { setT1(null); setAdminOpen(false); setInstallPanelOpen(false); setT1Open(true); })
                           .catch(e => alert(e instanceof Error ? e.message : String(e)))}
                       >
                         #{i + 1} {(r.prompt || r.title).slice(0, 34)}{(r.prompt || r.title).length > 34 ? '…' : ''}
@@ -1963,6 +2126,7 @@ export function App() {
               e.preventDefault();
               setAdminOpen(true);
               setT1Open(false);
+              setInstallPanelOpen(false);
             }}
           >admin</a>
           <span>·</span>
@@ -1975,11 +2139,17 @@ export function App() {
         </div>
       </aside>
       <main className="main">
-        {adminOpen ? (
-          <AdminView
+        {installPanelOpen ? (
+          <InstallStatsPanel
             extSendMessage={extSendMessage}
             extPresent={extStatus === 'present' || extStatus === 'outdated'}
-            engineAdminHref={`${API_BASE || 'http://localhost:4100'}/admin`}
+            onClose={() => setInstallPanelOpen(false)}
+          />
+        ) : adminOpen ? (
+          <AdminView
+            // Engine section only renders when a local engine actually answered
+            // /api/meta — never a guessed/always-on link (SET 33b.1).
+            engineAdminHref={meta ? `${API_BASE || 'http://localhost:4100'}/admin` : undefined}
             onClose={() => setAdminOpen(false)}
           />
         ) : t1Open ? (

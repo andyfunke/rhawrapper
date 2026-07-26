@@ -320,6 +320,7 @@ a { color: var(--accent); }
 .admin-view { max-width: 100%; }
 .admin-section { margin-bottom: 16px; }
 .admin-section > .cardhead > b { color: var(--frost); }
+.admin-section-secondary { border-style: dashed; opacity: 0.92; }
 .admin-provenance { margin-top: 8px; }
 .admin-grid-wrap { overflow-x: auto; max-width: 100%; }
 .admin-grid { font-variant-numeric: tabular-nums; font-size: 12px; table-layout: fixed; width: 100%; }
@@ -330,6 +331,15 @@ a { color: var(--accent); }
 .admin-cat b { color: var(--accent); text-transform: uppercase; letter-spacing: 0.5px; font-size: 11px; }
 .btn.ghost { background: transparent; border: 1px solid var(--line); color: var(--dim); padding: 4px 10px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 12px; }
 .btn.ghost:hover { color: var(--ink); border-color: var(--frost); }
+
+/* SET 33b.1 — card-style number tiles (engine admin's 555da66 USER_ADMIN_HTML look,
+   re-idiomized onto the web design tokens: frost-blue headers, violet accents). */
+.metricgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 10px 0; }
+.metrictile { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 8px; text-align: center; }
+.metrictile b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; color: var(--ink); }
+.metrictile b.ok { color: var(--ok); }
+.metrictile span { color: var(--dim); font-size: 10.5px; }
+@media (max-width: 560px) { .metricgrid { grid-template-columns: repeat(2, 1fr); } }
 
 /* SET 21 — inline SVG run charts */
 .runcharts { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }

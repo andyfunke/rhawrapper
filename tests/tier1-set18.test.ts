@@ -251,13 +251,13 @@ describe('SET 18c token crash classification', () => {
 });
 
 describe('SET 18g planned-case message', () => {
-  it('uses coverage-reduced wording with an honest attempt count (SET 28b)', () => {
-    // SET 28b replaced the generic "unfilled after retries" claim (which could
-    // fire even when zero retries actually happened) with formatFillDropMessage,
-    // which states the TRUE attempt/batch-draw counts — see tests/tier1-set28.test.ts.
-    expect(formatFillDropMessage('X', 3, 1)).toBe(
-      'planned case "X" unfilled after 3 attempts (1 batch draw) — dropped (coverage reduced)',
+  it('uses the SET 32e.i vocabulary (draws + candidate/fallback batches)', () => {
+    // SET 28b replaced the generic "unfilled after retries" claim with true
+    // counts; SET 32e.i then unified the two counters into one vocabulary:
+    // `unfilled after N draws (X candidate batch(es) + Y fallback batch(es))`.
+    expect(formatFillDropMessage('X', 3, 1, 0)).toBe(
+      'planned case "X" unfilled after 3 draws (1 candidate batch + 0 fallback batches) — dropped',
     );
-    expect(formatFillDropMessage('X', 0, 0)).not.toContain('unfilled after retries');
+    expect(formatFillDropMessage('X', 0, 0, 0)).not.toContain('unfilled after retries');
   });
 });

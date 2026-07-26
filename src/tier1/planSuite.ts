@@ -32,23 +32,64 @@ export interface SuitePlan {
 const SIG_RE =
   /export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*:\s*([^{;]+)/;
 
-/** Extract a simple function signature from feature stubs. */
+/**
+ * Extract a simple function signature from feature stubs, OR (SET 32f) a
+ * class-constructor signature when the symbol is declared as `export class`.
+ * Class anchors seed the model-schema clade the runner leads batch 1 with.
+ */
 export function parseExportSignature(feature: FeatureNode, symbol: string): ParsedSig | null {
+  const esc = symbol.replace(/[$]/g, '\\$&');
   for (const stub of feature.stubs) {
-    const m = SIG_RE.exec(stub.content);
-    // Find the matching export — scan all matches
-    const re = new RegExp(
-      `export\\s+(?:async\\s+)?function\\s+(${symbol.replace(/[$]/g, '\\$&')})\\s*\\(([^)]*)\\)\\s*:\\s*([^{;]+)`,
+    const fnRe = new RegExp(
+      `export\\s+(?:async\\s+)?function\\s+(${esc})\\s*\\(([^)]*)\\)\\s*:\\s*([^{;]+)`,
     );
-    const hit = re.exec(stub.content);
-    if (!hit) continue;
-    const params = hit[2]!.split(',').map(p => p.trim()).filter(Boolean).map(p => {
-      const [n, t] = p.split(':').map(s => s.trim());
-      return { name: n || 'arg', type: (t || 'unknown').replace(/\s+/g, ' ') };
-    });
-    return { name: hit[1]!, params, returnType: hit[3]!.trim() };
+    const fnHit = fnRe.exec(stub.content);
+    if (fnHit) {
+      const params = fnHit[2]!.split(',').map(p => p.trim()).filter(Boolean).map(p => {
+        const [n, t] = p.split(':').map(s => s.trim());
+        return { name: n || 'arg', type: (t || 'unknown').replace(/\s+/g, ' ') };
+      });
+      return { name: fnHit[1]!, params, returnType: fnHit[3]!.trim() };
+    }
+    // SET 32f — class stub: parse the constructor(...) signature; when absent,
+    // return a zero-argument constructor so anchors can still be generated
+    // from `new X()`. Return type is the class itself.
+    const classRe = new RegExp(
+      `export\\s+class\\s+(${esc})\\b([^]*?)(?:\\n\\}|$)`,
+    );
+    const classHit = classRe.exec(stub.content);
+    if (classHit) {
+      const body = classHit[2] ?? '';
+      const ctorRe = /constructor\s*\(([^)]*)\)/;
+      const ctor = ctorRe.exec(body);
+      const paramText = ctor ? ctor[1]! : '';
+      const params = paramText.split(',').map(p => p.trim()).filter(Boolean).map(p => {
+        const [n, t] = p.split(':').map(s => s.trim());
+        return { name: n || 'arg', type: (t || 'unknown').replace(/\s+/g, ' ') };
+      });
+      return { name: classHit[1]!, params, returnType: classHit[1]! };
+    }
   }
   return null;
+}
+
+/** SET 32f — the set of exported symbols the feature OWNS across its stubs.
+ *  Function / class / const / let. Anchors are always drawn from this set. */
+export function ownedExportSymbols(feature: FeatureNode): string[] {
+  const out = new Set<string>();
+  const re = /export\s+(?:async\s+)?(?:function|class|const|let|interface|type)\s+([A-Za-z_$][\w$]*)/g;
+  for (const stub of feature.stubs) {
+    for (const m of stub.content.matchAll(re)) out.add(m[1]!);
+  }
+  for (const exp of feature.exports) out.add(exp.symbol);
+  return [...out];
+}
+
+/** SET 32f — true when the symbol is declared as `export class` in any stub. */
+export function isExportedClass(feature: FeatureNode, symbol: string): boolean {
+  const esc = symbol.replace(/[$]/g, '\\$&');
+  const re = new RegExp(`export\\s+class\\s+${esc}\\b`);
+  return feature.stubs.some(s => re.test(s.content));
 }
 
 /** Wiring imports — substrate-authored from this feature's exports + deps. */
@@ -74,6 +115,11 @@ export function wiringImports(spec: FeatureSpec, feature: FeatureNode): IRImport
 /**
  * Binding plan: 1 behavior per export, 1 edge per edgeCases entry (name
  * verbatim), 1 integration per dep. Imports come from the wiring contract.
+ *
+ * SET 32f — every plan MUST include ≥1 anchor case named after an owned
+ * export (class/function/const). When feature.exports is empty but a stub
+ * still exports an anchor symbol, injectClassAnchor (below) fills it in
+ * deterministically after this call.
  */
 export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
   const cases: PlannedCase[] = [];
@@ -113,6 +159,45 @@ export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
     });
   }
   return { imports: wiringImports(spec, feature), cases };
+}
+
+/**
+ * SET 32f — anchor invariant: every plan MUST contain ≥1 case named after
+ * an owned export (class/function/const). When the plan already has one
+ * (which is the common case — feature.exports produced behavior cases with
+ * matching names), returns the plan unchanged. Otherwise picks the first
+ * owned export symbol found in the stubs and prepends a behavior case for
+ * it — so `applyTemplates` may template it and it LEADS batch 1 downstream.
+ *
+ * Returns { plan, injected } — `injected` is the anchor case if one was
+ * added, else null (caller decides whether to bump event/metrics).
+ */
+export function injectClassAnchor(
+  plan: SuitePlan,
+  feature: FeatureNode,
+): { plan: SuitePlan; injected: PlannedCase | null } {
+  const owned = ownedExportSymbols(feature);
+  if (!owned.length) return { plan, injected: null };
+  const have = new Set(plan.cases.map(c => c.name));
+  const alreadyAnchored = owned.some(s => have.has(s));
+  if (alreadyAnchored) return { plan, injected: null };
+  const symbol = owned[0]!;
+  const sig = parseExportSignature(feature, symbol);
+  const anchor: PlannedCase = {
+    name: symbol,
+    kind: 'behavior',
+    license: symbol,
+    source: 'export',
+    symbol,
+    signature: sig,
+  };
+  // Prepend so the anchor LEADS batch 1 — anchor-led first batches went
+  // 3/3 across most of F4–F12 in the postmortem run and seeded the
+  // frozen-exemplar cascade; F1's anchor-less plan filled zero.
+  return {
+    plan: { imports: plan.imports, cases: [anchor, ...plan.cases] },
+    injected: anchor,
+  };
 }
 
 /** Every identifier a body calls must exist in wiring imports or stub exports. */

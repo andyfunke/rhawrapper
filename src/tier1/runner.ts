@@ -65,12 +65,28 @@ import {
 import type { CladePromotionProposal } from './superbuffer';
 import {
   allowedSymbols,
+  injectClassAnchor,
   planSuite,
   surfaceConformanceErrors,
 } from './planSuite';
 import type { PlannedCase } from './planSuite';
 import { applyTemplates } from './testgen';
 import { formatFillBatchTargets, formatFillDropMessage } from './fillHonesty';
+import {
+  deferralMessage,
+  dependencyUncoveredProblem,
+  effortFloor,
+  makeWorldSignature,
+  metaloop2Message,
+  metaloop3Message,
+  noCoverageProblem,
+  orderRootsFirst,
+  replanMessage,
+  skipNoTrackMessage,
+  uncoveredSummary,
+  worldChanged,
+} from './fillRelay';
+import type { MetaloopPhase, WorldSignature } from './fillRelay';
 import { classifyCaseClade, cladeRatio, rebindCladeBody } from './clades';
 import {
   PERMUTATION_TEMPS,
@@ -297,8 +313,14 @@ export async function runTier1Job(opts: {
   }
 
   // Phase A: encode + bounded structural repair.
+  // SET 32a — pin encode to temperature 0. Same prompt MUST produce the same
+  // spec carve; longitudinal comparison is meaningless while the spec re-rolls.
   emit('encode', null, 'encoding prompt into feature-coded spec');
-  const spec = await opts.llm.encodeFeatures(opts.encodePrompt ?? opts.prompt);
+  const spec = await opts.llm.encodeFeatures(
+    opts.encodePrompt ?? opts.prompt,
+    undefined,
+    { temperature: 0 },
+  );
   preSanitizeSpec(spec);
   resolveDependencyIds(spec);
   let problems = validateSpec(spec);
@@ -328,21 +350,56 @@ export async function runTier1Job(opts: {
   // Structured parts enable IR-case surgery during convergence (bounded
   // regeneration of individual cases — never whole-suite rewrites).
   const irPartsByFeature = new Map<string, IRParts>();
-  for (const feature of ordered) {
-    bail();
+  // SET 32h/32i — lessons available so far (tracked by classKey) — the third
+  // input to WorldSignature (frozen count, sibling case count, lesson count).
+  const lessonKeysSeen = new Set<string>((opts.lessons ?? []).map(l => l.classKey));
+  const origOnLesson = opts.onLesson;
+  const noteLesson = (l: Tier1Lesson): void => {
+    lessonKeysSeen.add(l.classKey);
+    origOnLesson?.(l);
+  };
+  // Override the opts.onLesson callback so world signatures track NEW lessons
+  // distilled during the run without changing every distillLesson call site.
+  opts = { ...opts, onLesson: noteLesson };
+
+  type FeatureFillOutcome =
+    | { status: 'frozen' }
+    | { status: 'skipped'; reason: string }    // out of Tier 1 scope
+    | { status: 'deferred'; reason: string };  // fill exhaustion — retry candidate
+
+  /** SET 32c/32g/32h/32i — attempt to fill + freeze ONE feature. Never
+   *  abandons here; callers decide (defer → metaloop 2/3 → 32d fan-out). */
+  const fillOneFeature = async (
+    feature: (typeof ordered)[number],
+    metaloopPhase: MetaloopPhase,
+  ): Promise<FeatureFillOutcome> => {
     let content: string | null = null;
     let parts: IRParts | undefined;
-    // SET 28b — honest fill-attempt accounting per planned case: every batch
-    // that TARGETS a case counts as one "batch draw"; every model call that
-    // actually attempted it (one per permutation temp) counts as one "attempt".
-    // Drop messages read from these maps — never claim retries that didn't happen.
-    const fillAttempts = new Map<string, number>();
-    const fillBatchDraws = new Map<string, number>();
+    // SET 28b / 32e — honest fill-attempt accounting per planned case:
+    //   fillDraws:     total individual model draws that targeted this case
+    //                  (one per permutation-temp candidate, across every batch)
+    //   fillCandBatch: K-draw permutation batches that targeted this case
+    //   fillFallBatch: fallback/redraw batches that targeted this case
+    // The drop message states the TRUE counts — never claim retries that
+    // didn't happen. Zero draws → "never drawn" (plan exceeded fill budget).
+    const fillDraws = new Map<string, number>();
+    const fillCandBatch = new Map<string, number>();
+    const fillFallBatch = new Map<string, number>();
 
     // SET 2a — binding plan (0 tokens). Model never authors the case list or imports.
     // SET 4c / 15 — drop fully deferred licenses; keep mixed items (partial clause).
     // SET 18g.i — carry ORIGINAL prompt line numbers (omit when not found).
+    // SET 32f — anchor invariant: every plan MUST carry ≥1 case named after an
+    // owned export. When feature.exports produced none (e.g. class-only stubs
+    // with no exports[] entry), inject one deterministically from the stub
+    // scaffold. The anchor leads batch 1 downstream.
     let plan = planSuite(spec, feature);
+    const anchored = injectClassAnchor(plan, feature);
+    plan = anchored.plan;
+    if (anchored.injected) {
+      emit('ir', feature.id,
+        `plan: injected class-anchor case "${anchored.injected.name}" (from owned stub)`);
+    }
     const keptCases: PlannedCase[] = [];
     for (const p of plan.cases) {
       const hits = scanCapabilities(p.license).map(hit => {
@@ -376,9 +433,9 @@ export async function runTier1Job(opts: {
     if (!plan.cases.length) {
       problems.push(`${feature.id}: abandoned — all planned cases deferred (out of Tier 1 scope)`);
       emit('ir', feature.id, 'abandoned — all planned cases deferred');
-      continue;
+      return { status: 'skipped', reason: 'all planned cases out-of-scope' };
     }
-    const fill = applyTemplates(plan, feature.edgeCases);
+    let fill = applyTemplates(plan, feature.edgeCases);
     metrics.templatedCases += fill.templated;
     emit('ir', feature.id,
       `plan: ${plan.cases.length} cases (${fill.templated} substrate-templated, ${fill.holes.length} model draws)`);
@@ -397,16 +454,49 @@ export async function runTier1Job(opts: {
       imports: plan.imports.map(i => ({ ...i, symbols: [...i.symbols] })),
       cases: fill.cases.map(c => ({ ...c })),
     };
-    const allowed = allowedSymbols(plan, feature);
+    let allowed = allowedSymbols(plan, feature);
 
+    // SET 32c/32g — per-feature effort floor: at least N candidate-batch
+    // CYCLES per feature (+1 per distinct dependent, capped). Between
+    // cycles we do ONE substrate-anchored replan (fresh planSuite + anchor
+    // injection + templates) — same finite parts, no bigger model. First
+    // cycle fills SOMETHING → we exit and move on; only zero-progress
+    // cycles trigger the replan → retry loop.
+    const floor = effortFloor(feature, ordered);
+    let candidateCycles = 0;
+    while (candidateCycles < floor) {
+      candidateCycles++;
+      if (candidateCycles > 1) {
+        // SET 32c — substrate-anchored replan: fresh plan → inject anchor →
+        // templates. Re-compute holes; anchor leads batch 1 again.
+        const freshBase = planSuite(spec, feature);
+        const freshAnchored = injectClassAnchor(freshBase, feature);
+        const scoped = freshAnchored.plan.cases.filter(c =>
+          keptCases.some(k => k.name === c.name) || c.name === freshAnchored.injected?.name);
+        const freshPlan = { ...freshAnchored.plan, cases: scoped };
+        const freshFill = applyTemplates(freshPlan, feature.edgeCases);
+        const templatedDelta = Math.max(0, freshFill.templated - fill.templated);
+        metrics.templatedCases += templatedDelta;
+        plan = freshPlan;
+        fill = freshFill;
+        allowed = allowedSymbols(plan, feature);
+        for (const c of freshFill.cases) {
+          if (!trialParts.cases.some(x => caseNamesMatch(x.name, c.name))) {
+            trialParts.cases.push({ ...c });
+          }
+        }
+        emit('ir', feature.id, replanMessage(freshPlan.cases.length, freshFill.templated));
+      }
     // SET 2c + 3a — per-case fill with permutation-select (K=3 temps).
-    for (let i = 0; i < fill.holes.length; i += 3) {
+    // Only draw for holes still unfilled (in trialParts).
+    const stillHoles = fill.holes.filter(h => !trialParts.cases.some(c => caseNamesMatch(c.name, h.name)));
+    for (let i = 0; i < stillHoles.length; i += 3) {
       bail();
-      const batch = fill.holes.slice(i, i + 3);
+      const batch = stillHoles.slice(i, i + 3);
       // SET 28b — name every case this batch targets BEFORE drawing, so a
       // dropped case always has ≥1 attempt event naming it even if every
       // draw in the batch subsequently throws.
-      for (const h of batch) fillBatchDraws.set(h.name, (fillBatchDraws.get(h.name) ?? 0) + 1);
+      for (const h of batch) fillCandBatch.set(h.name, (fillCandBatch.get(h.name) ?? 0) + 1);
       emit('ir', feature.id, formatFillBatchTargets(batch.map(h => h.name)));
       // SET 17 — freeform planned cases get a superbuffer instead of naked draws.
       let irSuperbuffer = '';
@@ -455,7 +545,7 @@ export async function runTier1Job(opts: {
           metrics.permutationDraws++;
           metrics.permCandidates++;
           metrics.irGenAttempts++;
-          for (const h of batch) fillAttempts.set(h.name, (fillAttempts.get(h.name) ?? 0) + 1);
+          for (const h of batch) fillDraws.set(h.name, (fillDraws.get(h.name) ?? 0) + 1);
           const fixed = await opts.llm.fixTestCases(
             spec, feature, holeReq, [], trialParts.imports,
             { temperature: temp, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
@@ -556,6 +646,9 @@ export async function runTier1Job(opts: {
           + `${e instanceof Error ? e.message : String(e)}`);
       }
     }
+      // SET 32g — filled anything this cycle? break; else replan on next.
+      if (trialParts.cases.length > 0) break;
+    }
 
     // Binding reject: missing planned cases that still have no body.
     const have = new Set(trialParts.cases.map(c => c.name));
@@ -567,10 +660,10 @@ export async function runTier1Job(opts: {
     let fixtureContent: string | null = null;
     if (missing.length) {
       emit('ir', feature.id, formatFillBatchTargets(missing.map(p => p.name), 'fallback'));
-      for (const p of missing) fillBatchDraws.set(p.name, (fillBatchDraws.get(p.name) ?? 0) + 1);
+      for (const p of missing) fillFallBatch.set(p.name, (fillFallBatch.get(p.name) ?? 0) + 1);
       for (let attempt = 0; attempt < gates.irAttempts; attempt++) {
         bail();
-        for (const p of missing) fillAttempts.set(p.name, (fillAttempts.get(p.name) ?? 0) + 1);
+        for (const p of missing) fillDraws.set(p.name, (fillDraws.get(p.name) ?? 0) + 1);
         const out = await opts.llm.generateTests(spec, feature,
           `Plan-bound fallback. Required cases: ${plan.cases.map(c => `${c.kind}:${c.name}`).join(', ')}`,
           { attempt: attempt + 1 });
@@ -606,7 +699,7 @@ export async function runTier1Job(opts: {
       frozenTests.push({ path: feature.testFile, content: fixtureContent });
       frozenByFeature.set(feature.id, fixtureContent);
       emit('ir', feature.id, `frozen suite ${feature.testFile} (fixture fallback)`);
-      continue;
+      return { status: 'frozen' };
     }
 
     // SET 1 heal pass on whatever we have, then drop residual broken cases.
@@ -636,8 +729,8 @@ export async function runTier1Job(opts: {
               return { name: c.name, kind: c.kind, errors: [pp.error] };
             });
             for (const r of redrawReq) {
-              fillAttempts.set(r.name, (fillAttempts.get(r.name) ?? 0) + 1);
-              fillBatchDraws.set(r.name, (fillBatchDraws.get(r.name) ?? 0) + 1);
+              fillDraws.set(r.name, (fillDraws.get(r.name) ?? 0) + 1);
+              fillFallBatch.set(r.name, (fillFallBatch.get(r.name) ?? 0) + 1);
             }
             const fixed = await opts.llm.fixTestCases(
               spec, feature, redrawReq, [], trialParts.imports,
@@ -672,20 +765,31 @@ export async function runTier1Job(opts: {
       }
     }
 
-    // SET 28b — the drop message states the TRUE attempt count; never claim
-    // retries that didn't happen. A case with 0 recorded attempts never had
-    // a batch draw target it at all (plan exceeded fill budget), which is a
-    // different, more honest failure than "tried and failed".
+    // SET 28b / 32e.i — drop message states the TRUE draw / candidate-batch /
+    // fallback-batch counts; never claim retries that didn't happen. Zero
+    // draws → "never drawn" (plan exceeded fill budget) — a materially
+    // different failure than "tried and failed".
     for (const m of plan.cases.filter(p => !trialParts.cases.some(c => c.name === p.name))) {
-      const msg = formatFillDropMessage(m.name, fillAttempts.get(m.name) ?? 0, fillBatchDraws.get(m.name) ?? 0);
+      const msg = formatFillDropMessage(
+        m.name,
+        fillDraws.get(m.name) ?? 0,
+        fillCandBatch.get(m.name) ?? 0,
+        fillFallBatch.get(m.name) ?? 0,
+      );
       problems.push(`${feature.id}: ${msg}`);
       emit('ir', feature.id, msg);
     }
 
     if (!trialParts.cases.length) {
-      problems.push(`${feature.id}: IR suite failed validation after ${gates.irAttempts} attempts`);
-      emit('ir', feature.id, 'IR suite abandoned');
-      continue;
+      // SET 32h — fill exhaustion DEFERS instead of abandoning. Metaloop 2
+      // will retry with a fresh anchor-injected plan against the warmer
+      // buffer; only a failed WARM retry may abandon (SET 32d fan-out).
+      const world = makeWorldSignature({
+        frozenByFeature, lessonKeys: lessonKeysSeen, irPartsByFeature,
+      });
+      emit('ir', feature.id,
+        deferralMessage({ frozenCount: world.frozenCount, siblingCaseCount: world.siblingCaseCount }));
+      return { status: 'deferred', reason: `fill exhaustion (cycles=${candidateCycles}, floor=${floor}, metaloop=${metaloopPhase})` };
     }
 
     let trialContent = assembleTestFile(feature, trialParts.imports, trialParts.cases);
@@ -705,9 +809,13 @@ export async function runTier1Job(opts: {
       }
     }
     if (errs.length || syntaxErr) {
-      problems.push(`${feature.id}: IR suite failed validation after ${gates.irAttempts} attempts`);
-      emit('ir', feature.id, 'IR suite abandoned');
-      continue;
+      // SET 32h — suite couldn't be assembled to parse; defer for warm retry.
+      const world = makeWorldSignature({
+        frozenByFeature, lessonKeys: lessonKeysSeen, irPartsByFeature,
+      });
+      emit('ir', feature.id,
+        `IR suite invalid (${errs.length || 1} shape/syntax finding) — ${deferralMessage({ frozenCount: world.frozenCount, siblingCaseCount: world.siblingCaseCount })}`);
+      return { status: 'deferred', reason: 'suite failed validation' };
     }
     content = trialContent;
     // SET 3b — ensure every frozen case carries a clade tag.
@@ -727,6 +835,108 @@ export async function runTier1Job(opts: {
     if (parts) irPartsByFeature.set(feature.id, parts);
     emit('ir', feature.id,
       `frozen suite ${feature.testFile} (clades ${ratio.schemad}:${ratio.freeform}; aggregate ${metrics.cladeRatio})`);
+    return { status: 'frozen' };
+  };
+
+  // ---------------------------------------------------------------------------
+  // SET 32h/32i — metaloop bracket (hard cap 3): sequential per-feature (M1)
+  // → deferred replay against warm buffer (M2) → final bracket pass (M3) →
+  // terminal abandonment fan-out (SET 32d).
+  // ---------------------------------------------------------------------------
+  const metaloopCount = new Map<string, number>();
+  const worldAtLastAttempt = new Map<string, WorldSignature>();
+  const bumpMetaloop = (fid: string): number => {
+    const n = (metaloopCount.get(fid) ?? 0) + 1;
+    metaloopCount.set(fid, n);
+    return n;
+  };
+  const captureWorld = (fid: string): void => {
+    worldAtLastAttempt.set(fid, makeWorldSignature({
+      frozenByFeature, lessonKeys: lessonKeysSeen, irPartsByFeature,
+    }));
+  };
+  const worldHasChangedFor = (fid: string): boolean => {
+    const prev = worldAtLastAttempt.get(fid);
+    if (!prev) return true;
+    const now = makeWorldSignature({
+      frozenByFeature, lessonKeys: lessonKeysSeen, irPartsByFeature,
+    });
+    return worldChanged(prev, now);
+  };
+
+  // Metaloop 1: normal sequential pass. Every feature gets ≥floor candidate
+  // cycles; a feature that still has zero surviving cases DEFERS (32h).
+  const deferredFromM1: string[] = [];
+  for (const feature of ordered) {
+    bail();
+    bumpMetaloop(feature.id);
+    captureWorld(feature.id);
+    const outcome = await fillOneFeature(feature, 1);
+    if (outcome.status === 'deferred') deferredFromM1.push(feature.id);
+  }
+
+  // Metaloop 2: deferred features retry at end-of-phase against the warmer
+  // buffer, dependency-roots first (root freezes lay track for downstream).
+  // Fresh anchor-injected plans; identical primitives — no bigger model.
+  const failedAfterM2: string[] = [];
+  if (deferredFromM1.length) {
+    const orderedRootsFirst = orderRootsFirst(deferredFromM1, spec.features);
+    emit('ir', null, metaloop2Message(orderedRootsFirst));
+    for (const fid of orderedRootsFirst) {
+      bail();
+      const feature = ordered.find(f => f.id === fid);
+      if (!feature) continue;
+      // Changed-world precondition (32i): substrate must have moved since
+      // metaloop 1 finished on this feature. Otherwise retry is variance.
+      if (!worldHasChangedFor(fid)) {
+        emit('ir', fid, skipNoTrackMessage());
+        failedAfterM2.push(fid);
+        continue;
+      }
+      bumpMetaloop(fid);
+      captureWorld(fid);
+      const outcome = await fillOneFeature(feature, 2);
+      if (outcome.status !== 'frozen') failedAfterM2.push(fid);
+    }
+  }
+
+  // Metaloop 3: ONE final bracket pass over every feature still failing.
+  // Same recipe; hard cap 3. Anything still failing after this is abandoned
+  // and dependents fan-out per SET 32d.
+  const abandonedIds: string[] = [];
+  if (failedAfterM2.length) {
+    const orderedRootsFirst3 = orderRootsFirst(failedAfterM2, spec.features);
+    emit('ir', null, metaloop3Message(orderedRootsFirst3));
+    for (const fid of orderedRootsFirst3) {
+      bail();
+      const feature = ordered.find(f => f.id === fid);
+      if (!feature) { abandonedIds.push(fid); continue; }
+      if (!worldHasChangedFor(fid)) {
+        emit('ir', fid, skipNoTrackMessage());
+        abandonedIds.push(fid);
+        continue;
+      }
+      bumpMetaloop(fid);
+      captureWorld(fid);
+      const outcome = await fillOneFeature(feature, 3);
+      if (outcome.status !== 'frozen') abandonedIds.push(fid);
+    }
+  }
+
+  // SET 32d — terminal abandonment fan-out. Feature marked no-coverage;
+  // every dependent's `uses <feature>` case is flagged `dependency
+  // uncovered`. Summary count surfaces in the final `done` event.
+  for (const fid of abandonedIds) {
+    if (!problems.some(p => p.startsWith(`${fid}: no-coverage`))) {
+      problems.push(noCoverageProblem(fid));
+    }
+    emit('ir', fid, `no-coverage — abandoned after metaloop 3`);
+    for (const dep of spec.features) {
+      if (!dep.deps.includes(fid)) continue;
+      const line = dependencyUncoveredProblem(dep.id, fid);
+      if (!problems.some(p => p === line)) problems.push(line);
+      emit('ir', dep.id, `uses ${fid} — dependency uncovered`);
+    }
   }
 
   // Phase C: build per feature in dependency order, boundary-enforced.
@@ -1808,9 +2018,15 @@ export async function runTier1Job(opts: {
   const faultSuffix = metrics.artifactFaultsRemaining > 0
     ? `, ${metrics.artifactFaultsRemaining} artifact fault${metrics.artifactFaultsRemaining === 1 ? '' : 's'} affecting ${remainingAffected} feature${remainingAffected === 1 ? '' : 's'}`
     : '';
+  // SET 32d — surface `N features uncovered` on the done line so the terminal
+  // fan-out is visible in the summary. `abandonedIds` was populated by the
+  // metaloop bracket (SET 32h/32i).
+  const uncoveredSuffix = abandonedIds.length > 0
+    ? `, ${uncoveredSummary(abandonedIds.length)}`
+    : '';
   emit('done', null,
     `${built.size} files built, ${frozenTests.length} suites frozen, ${problems.length} problems — `
-    + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched${faultSuffix}, `
+    + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched${faultSuffix}${uncoveredSuffix}, `
     + `${Math.round(metrics.elapsedMs / 1000)}s`);
   if (deferred.length) {
     const caps = [...new Set(deferred.map(d => d.capability))].sort().join(', ');
