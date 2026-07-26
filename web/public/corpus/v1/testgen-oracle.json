@@ -48,6 +48,28 @@
       "returnType": "string",
       "license": "roundtrip",
       "body": "expect(SYM('  ab  ')).toBe('ab');\nexpect(SYM('ab')).toBe('ab');"
+    },
+    {
+      "id": "model-schema-construct",
+      "family": "model-schema",
+      "branch": "state",
+      "paramCount": 1,
+      "paramTypes": [
+        "Record<string, unknown>"
+      ],
+      "returnType": "ArticleModel",
+      "license": "model-schema",
+      "body": "expect(() => new SYM({})).not.toThrow();\nexpect(new SYM({})).toBeInstanceOf(SYM);"
+    },
+    {
+      "id": "uses-dep-seam",
+      "family": "uses-dep",
+      "branch": "contract",
+      "paramCount": 0,
+      "paramTypes": [],
+      "returnType": "unknown",
+      "license": "uses-dep",
+      "body": "expect(SYM).toBeDefined();\nexpect(typeof SYM).toBe('function');"
     }
   ]
 }

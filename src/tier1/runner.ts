@@ -26,11 +26,24 @@ import {
   attributeEvalCrash,
   attributeEvalCrashDetailed,
   caseSyntaxErrors,
+  dumpConcatenationSeams,
   probeModuleEval,
   probeWholeArtifactEval,
   suiteSyntaxError,
 } from './testExec';
 import type { SuiteRunner } from './testExec';
+import {
+  countMatchingTemplatesForPlan,
+  encodeOutputCanonical,
+  formatAttributionMissEvidence,
+  formatPlannerBypass,
+  formatSpecHashLine,
+  formatSuperbufferEfficacy,
+  formatUnparseableDropReason,
+  resolveSpecHashMatch,
+  sha256Hex8,
+} from './reportEvidence';
+import type { EfficacyBucket } from './reportEvidence';
 import {
   acceptCaseBody,
   attemptMechanicalFix,
@@ -191,6 +204,12 @@ export interface Tier1Result {
   contractVersion?: string;
   /** SET 4b — out-of-scope prompt items disclosed by the capability scanner. */
   deferred?: CapabilityHit[];
+  /**
+   * SET 34 — claim-bound report evidence lines (seam dumps, spec hash,
+   * efficacy, planner-bypass). Also emitted on `log` for hosts that only
+   * surface events/problems.
+   */
+  evidence?: string[];
 }
 
 export interface Tier1Gates {
@@ -254,6 +273,12 @@ export async function runTier1Job(opts: {
    */
   runSuite?: SuiteRunner;
   onEvent?: (e: Tier1Event) => void;
+  /**
+   * SET 34c — prior encode-output hashes for the same prompt lineage.
+   * When the current sha256-8 matches, the report says `matches run <id>`;
+   * otherwise `NEW carve`.
+   */
+  priorSpecHashes?: { runId: string; hash: string }[];
 }): Promise<Tier1Result> {
   const gates = { ...TIER1_DEFAULT_GATES, ...opts.gates };
   const startedAt = Date.now();
@@ -271,6 +296,16 @@ export async function runTier1Job(opts: {
   const provenance: CaseProvenance[] = [];
   const log: Tier1Event[] = [];
   const deferred: CapabilityHit[] = [];
+  // SET 34 — claim-bound evidence lines (also mirrored onto log events).
+  const evidence: string[] = [];
+  // SET 34d — superbuffer efficacy: fills WITH templates vs WITHOUT.
+  const sbWithTpl: EfficacyBucket = { cases: 0, filled: 0 };
+  const sbNoTpl: EfficacyBucket = { cases: 0, filled: 0 };
+  const noteSbEfficacy = (hadTemplates: boolean, filled: boolean): void => {
+    const bucket = hadTemplates ? sbWithTpl : sbNoTpl;
+    bucket.cases++;
+    if (filled) bucket.filled++;
+  };
   // SET 18f — aggregate clade counts across features (do not overwrite per feature).
   let cladeSchemadTotal = 0;
   let cladeFreeformTotal = 0;
@@ -296,6 +331,17 @@ export async function runTier1Job(opts: {
       passesPerFeature: { ...metrics.passesPerFeature },
       elapsedMs: Date.now() - startedAt,
     });
+  };
+  /** SET 34 — record claim-bound evidence and mirror onto the event log. */
+  const noteEvidence = (
+    phase: Tier1Event['phase'],
+    featureId: string | null,
+    lines: string[],
+  ): void => {
+    for (const line of lines) {
+      evidence.push(line);
+      emit(phase, featureId, line);
+    }
   };
 
   // SET 4b / 15 — disclose out-of-scope prompt items before any model call.
@@ -341,6 +387,13 @@ export async function runTier1Job(opts: {
   emit('gate', null, problems.length
     ? `spec gate exhausted with ${problems.length} unresolved problems`
     : 'spec gate clean');
+
+  // SET 34c — encode-determinism tripwire (sha256-8 of encode output).
+  {
+    const hash8 = await sha256Hex8(encodeOutputCanonical(spec));
+    const matchId = resolveSpecHashMatch(hash8, opts.priorSpecHashes);
+    noteEvidence('encode', null, [formatSpecHashLine(hash8, matchId)]);
+  }
 
   const ordered = topoOrder(spec.features);
 
@@ -440,6 +493,14 @@ export async function runTier1Job(opts: {
     emit('ir', feature.id,
       `plan: ${plan.cases.length} cases (${fill.templated} substrate-templated, ${fill.holes.length} model draws)`);
     for (const ev of fill.events) emit('ir', feature.id, ev);
+    // SET 34e — planner-unwired tripwire: 0 substrate-templated while corpus
+    // still holds ≥1 matching template for this feature's planned cases.
+    if (fill.templated === 0) {
+      const unused = countMatchingTemplatesForPlan(plan.cases, feature.edgeCases);
+      if (unused >= 1) {
+        noteEvidence('ir', feature.id, [formatPlannerBypass(unused)]);
+      }
+    }
 
     // SET 3c — provenance chains (case → license → feature.description → prompt).
     // Uses the RAW / user-facing prompt — never the harness contract.
@@ -500,6 +561,8 @@ export async function runTier1Job(opts: {
       emit('ir', feature.id, formatFillBatchTargets(batch.map(h => h.name)));
       // SET 17 — freeform planned cases get a superbuffer instead of naked draws.
       let irSuperbuffer = '';
+      /** SET 34d — whether this batch's superbuffer carried templates. */
+      let irSbHadTemplates: boolean | null = null;
       {
         const freeHole = batch.find(h => !h.signature || h.kind === 'edge');
         if (freeHole) {
@@ -520,6 +583,7 @@ export async function runTier1Job(opts: {
           emit('ir', feature.id, assembly.logLine);
           irSuperbuffer = formatSuperbufferForPrompt(assembly);
           metrics.superbufferDraws++;
+          irSbHadTemplates = assembly.templates.length > 0;
         }
       }
       const holeReq = batch.map(h => ({
@@ -635,8 +699,10 @@ export async function runTier1Job(opts: {
                 emit('ir', feature.id, `case "${h.name}" rebound via clade (0 tok)`);
                 continue;
               }
-              problems.push(`${feature.id}: case "${h.name}" dropped — unparseable (coverage reduced)`);
-              emit('ir', feature.id, `case "${h.name}" dropped — unparseable (coverage reduced)`);
+              // SET 34b — drop carries first parse-error line + ≤80 snippet.
+              const dropReason = formatUnparseableDropReason('unparseable', '');
+              problems.push(`${feature.id}: case "${h.name}" ${dropReason} (coverage reduced)`);
+              emit('ir', feature.id, `case "${h.name}" ${dropReason} (coverage reduced)`);
             }
           }
         }
@@ -757,8 +823,11 @@ export async function runTier1Job(opts: {
         const kept = trialParts.cases.filter(c => !brokenNames.has(c.name) && acceptCaseBody(c.body));
         if (kept.length >= 1) {
           for (const pp of pinpoints) {
-            problems.push(`${feature.id}: case "${pp.name}" dropped — unparseable (coverage reduced)`);
-            emit('ir', feature.id, `case "${pp.name}" dropped — unparseable (coverage reduced)`);
+            // SET 34b — fallback-drop carries parse evidence.
+            const body = trialParts.cases.find(c => caseNamesMatch(c.name, pp.name))?.body ?? '';
+            const dropReason = formatUnparseableDropReason(pp.error, body);
+            problems.push(`${feature.id}: case "${pp.name}" ${dropReason} (coverage reduced)`);
+            emit('ir', feature.id, `case "${pp.name}" ${dropReason} (coverage reduced)`);
           }
           trialParts = { ...trialParts, cases: kept };
         }
@@ -1017,7 +1086,16 @@ export async function runTier1Job(opts: {
           );
           if (detailed.file) cls.detail.file = detailed.file;
           else if (detailed.miss) {
-            emit('rha', feature.id, detailed.miss);
+            // SET 34a — attribution-miss carries verbatim crash + seam dump.
+            const seams = dumpConcatenationSeams(
+              artifactFiles(),
+              { path: feature.testFile, content: frozenContent },
+            );
+            noteEvidence('rha', feature.id, formatAttributionMissEvidence({
+              miss: detailed.miss,
+              crashMessage: e.message,
+              seams,
+            }));
             // SET 31b — recursive seam attribution (no heal yet — that
             // happens where mechanical fixes are applied). Setting
             // detail.file to the left module of the pair pins the ladder
@@ -1167,7 +1245,16 @@ export async function runTier1Job(opts: {
         if (detailed.file) {
           liveCls.detail.file = detailed.file;
         } else if (detailed.miss) {
-          emit('rha', null, detailed.miss);
+          // SET 34a — quarantine attribution-miss payload (crash + seam dump).
+          const seams = dumpConcatenationSeams(
+            artifactFiles(),
+            { path: sample.testFile, content: frozenContent },
+          );
+          noteEvidence('rha', null, formatAttributionMissEvidence({
+            miss: detailed.miss,
+            crashMessage: live.crashed,
+            seams,
+          }));
           // SET 31b — recursive seam attribution + spot-heal (0 tok). If the
           // fix survives whole-program re-probe, propagate + un-park.
           if (tryBoundaryHeal(sample.id, sample.testFile, frozenContent, live.crashed)) {
@@ -1770,6 +1857,8 @@ export async function runTier1Job(opts: {
           const idioms = checkedIdiomsText(matchLessons(opts.lessons ?? [], focus.map(f => f.classKey)));
           const oracleHint = formatRepairOracleHint(focus[0]?.classKey);
           let superbufferBlock = '';
+          /** SET 34d — template presence for this repair-pass superbuffer. */
+          let rhaSbHadTemplates: boolean | null = null;
           const focusKey = focus[0]?.classKey;
           const focusIsCrash = focus[0] ? isCrashClass(focus[0].kind) : false;
           if (!focusIsCrash && isNoHandlerClass(focusKey)) {
@@ -1790,6 +1879,7 @@ export async function runTier1Job(opts: {
             emit('rha', feature.id, assembly.logLine);
             superbufferBlock = formatSuperbufferForPrompt(assembly);
             metrics.superbufferDraws++;
+            rhaSbHadTemplates = assembly.templates.length > 0;
           }
           lastAction = `LLM repair pass ${pass} (permutation) on ${focus[0]?.classKey ?? 'all'}`;
           emit('rha', feature.id,
@@ -1904,6 +1994,10 @@ export async function runTier1Job(opts: {
                   opts.onCladeCandidate?.(proposal);
                   emit('rha', feature.id, formatCladeCandidateMessage(proposal));
                 }
+              }
+              // SET 34d — repair-pass superbuffer efficacy sample.
+              if (rhaSbHadTemplates != null) {
+                noteSbEfficacy(rhaSbHadTemplates, pick.picked.score > preScore);
               }
             }
           } catch (e) {
@@ -2024,6 +2118,10 @@ export async function runTier1Job(opts: {
   const uncoveredSuffix = abandonedIds.length > 0
     ? `, ${uncoveredSummary(abandonedIds.length)}`
     : '';
+  // SET 34d — superbuffer efficacy block (only when any sb case was sampled).
+  if (sbWithTpl.cases + sbNoTpl.cases > 0) {
+    noteEvidence('done', null, [formatSuperbufferEfficacy(sbWithTpl, sbNoTpl)]);
+  }
   emit('done', null,
     `${built.size} files built, ${frozenTests.length} suites frozen, ${problems.length} problems — `
     + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched${faultSuffix}${uncoveredSuffix}, `
@@ -2038,5 +2136,6 @@ export async function runTier1Job(opts: {
     spec, files, frozenTests, problems, metrics, log, provenance,
     contractVersion: opts.contractVersion,
     deferred,
+    evidence,
   };
 }

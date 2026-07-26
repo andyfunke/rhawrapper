@@ -251,9 +251,22 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
   }
 
   const promptBlock = lines.join('\n');
+  // SET 34f — name WHICH templates/lessons were pulled (ids/family names,
+  // not contents) so clade efficacy is auditable per case.
+  const tplNames = [...new Set(keptTemplates.map(t => t.family))];
+  const lessonNames = [...new Set(keptLessons.map(l => {
+    const head = l.classKey.split('|')[0] ?? l.classKey;
+    return head.slice(0, 48);
+  }))];
+  const tplProv = keptTemplates.length
+    ? `${keptTemplates.length} templates [${tplNames.join(', ')}]`
+    : `${keptTemplates.length} templates`;
+  const lessonProv = keptLessons.length
+    ? `${keptLessons.length} lessons [${lessonNames.join(', ')}]`
+    : `${keptLessons.length} lessons`;
   const logLine =
     `superbuffer: assembled (${keptStubCount} stubs, ${keptFrozen.length} frozen, `
-    + `${keptTemplates.length} templates, ${keptLessons.length} lessons, `
+    + `${tplProv}, ${lessonProv}, `
     + `${keptSiblings.length} siblings) for "${ctx.target}"`;
 
   return {

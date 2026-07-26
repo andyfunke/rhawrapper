@@ -33,6 +33,7 @@ describe('exportRunLog', () => {
     expect(txt).toContain('[+1m05s] [auth] [F1] 1/2 passing');
     expect(txt).toContain('F1: remaining');
     expect(txt).toContain('"llmCalls": 2');
+    expect(txt).toContain('--- evidence ---');
   });
 
   it('json shape matches the machine-readable contract', () => {
@@ -41,8 +42,34 @@ describe('exportRunLog', () => {
     expect(j.prompt).toBe('build X');
     expect(Array.isArray(j.events)).toBe(true);
     expect(Array.isArray(j.problems)).toBe(true);
+    expect(Array.isArray(j.evidence)).toBe(true);
     expect(j.metrics).toEqual(base.metrics);
     expect(j.epochs).toEqual(base.epochs);
     expect(j.model).toBe('local-model');
+  });
+
+  it('SET 34 — evidence section includes seam-dump from attribution-miss events', () => {
+    const withMiss = {
+      ...base,
+      events: [
+        ...base.events,
+        {
+          ts: '2026-07-26T12:01:10.000Z',
+          phase: 'rha',
+          featureId: null,
+          message: 'attribution-miss: program crashed, 2/2 probes clean — probe set diff: none',
+        },
+        {
+          ts: '2026-07-26T12:01:10.000Z',
+          phase: 'rha',
+          featureId: null,
+          message: 'seam-dump: src/a.ts ⨝ src/b.ts · «join»',
+        },
+      ],
+    };
+    const txt = buildRunLogTxt(withMiss);
+    expect(txt).toContain('--- evidence ---');
+    expect(txt).toContain('seam-dump: src/a.ts ⨝ src/b.ts');
+    expect(txt).toContain('attribution-miss:');
   });
 });

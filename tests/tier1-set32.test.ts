@@ -665,11 +665,13 @@ describe('SET 32i metaloop bracket', () => {
   });
 
   it('hard cap 3: no feature is prosecuted more than 3 times (M1, M2, M3)', async () => {
-    // Two features so world CAN change between metaloops (F1 freezing lays
-    // track for F2, and F2's continued failure still won't unlock more
-    // prosecutions than the 3-metaloop cap).
+    // Two sibling features (no deps): F1 freezing lays track so F2's world
+    // changes between metaloops. F2 must NOT `uses` F1 — uses-dep is now
+    // substrate-templated (31d planner), which would freeze F2 without a
+    // model draw and hide the no-coverage / hard-cap path. Prove metaloop
+    // abandonment via a never-fill non-dep export hole instead.
     const f1 = makeFeature({ id: 'F1', name: 'canFill' });
-    const f2 = makeFeature({ id: 'F2', name: 'neverFills', deps: ['F1'] });
+    const f2 = makeFeature({ id: 'F2', name: 'neverFills' });
     const spec: FeatureSpec = { title: 'S', prompt: 'p', features: [f1, f2] };
     const attemptsByFeature: Record<string, number> = {};
     const { llm } = makeMockLlm(spec, {

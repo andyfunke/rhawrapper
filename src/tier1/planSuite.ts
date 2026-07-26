@@ -4,6 +4,12 @@
  */
 import type { FeatureNode, FeatureSpec } from '../core/types';
 import type { IRImport } from '../core/irScaffold';
+import {
+  isModelSchemaName,
+  MODEL_SCHEMA_CLADE,
+  plannedCladeFamily,
+  USES_DEP_CLADE,
+} from './clades';
 
 export type PlannedCaseKind = 'behavior' | 'edge' | 'integration';
 
@@ -16,6 +22,11 @@ export interface PlannedCase {
   symbol?: string;
   /** Parsed from the owning stub when available. */
   signature?: ParsedSig | null;
+  /**
+   * SET 31d planner half — structural clade family hint so applyTemplates can
+   * substrate-template model-schema / uses-dep without edge-text licenses.
+   */
+  cladeFamily?: string;
 }
 
 export interface ParsedSig {
@@ -124,6 +135,7 @@ export function wiringImports(spec: FeatureSpec, feature: FeatureNode): IRImport
 export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
   const cases: PlannedCase[] = [];
   for (const exp of feature.exports) {
+    const cladeFamily = isModelSchemaName(exp.symbol) ? MODEL_SCHEMA_CLADE : undefined;
     cases.push({
       name: exp.symbol,
       kind: 'behavior',
@@ -131,6 +143,7 @@ export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
       source: 'export',
       symbol: exp.symbol,
       signature: parseExportSignature(feature, exp.symbol),
+      cladeFamily,
     });
   }
   const primary = feature.exports[0];
@@ -145,6 +158,9 @@ export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
       source: 'edge',
       symbol: primary?.symbol,
       signature: primarySig,
+      // Edges named *Model (rare) still get the model-schema planner tag.
+      cladeFamily: plannedCladeFamily({ name, kind: 'edge', source: 'edge', symbol: primary?.symbol })
+        ?? undefined,
     });
   }
   for (const depId of feature.deps) {
@@ -156,6 +172,7 @@ export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
       license: dep.id,
       source: 'dep',
       symbol: dep.exports[0]?.symbol,
+      cladeFamily: USES_DEP_CLADE,
     });
   }
   return { imports: wiringImports(spec, feature), cases };
@@ -190,6 +207,7 @@ export function injectClassAnchor(
     source: 'export',
     symbol,
     signature: sig,
+    cladeFamily: isModelSchemaName(symbol) ? MODEL_SCHEMA_CLADE : undefined,
   };
   // Prepend so the anchor LEADS batch 1 — anchor-led first batches went
   // 3/3 across most of F4–F12 in the postmortem run and seeded the

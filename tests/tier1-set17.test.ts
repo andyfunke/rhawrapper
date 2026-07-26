@@ -86,8 +86,9 @@ describe('SET 17 superbuffer scoring', () => {
       target: 'freeform|slugify',
       signature: { name: 'slugify', params: ['string'], returnType: 'string' },
     });
+    // SET 34f — optional `[family, …]` provenance after template/lesson counts.
     expect(assembly.logLine).toMatch(
-      /^superbuffer: assembled \(\d+ stubs, \d+ frozen, \d+ templates, \d+ lessons, \d+ siblings\) for "/,
+      /^superbuffer: assembled \(\d+ stubs, \d+ frozen, \d+ templates(?: \[[^\]]*\])?, \d+ lessons(?: \[[^\]]*\])?, \d+ siblings\) for "/,
     );
     expect(assembly.logLine).toMatch(/^superbuffer: assembled \((?!0 stubs)/);
     expect(assembly.approxTokens).toBeLessThanOrEqual(SUPERBUFFER_TOKEN_CAP);

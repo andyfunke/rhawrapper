@@ -16,14 +16,50 @@ const FAMILY_BRANCH: Record<string, IRClade['branch']> = {
   'throws-on-invalid': 'contract',
   'rejects-empty': 'contract',
   'null-safety': 'contract',
+  'uses-dep': 'contract',
   'crud-lifecycle': 'state',
   expiry: 'state',
   'collision-uniqueness': 'state',
   ordering: 'state',
+  'model-schema': 'state',
   'empty-input': 'representation',
   'boundary-values': 'representation',
   unicode: 'representation',
 };
+
+/** SET 31d — template/planner family for *Model class anchors. */
+export const MODEL_SCHEMA_CLADE = 'model-schema';
+/** SET 31d — template/planner family for `uses <dependency>` integration cases. */
+export const USES_DEP_CLADE = 'uses-dep';
+
+const MODEL_NAME_RE = /^[A-Z][A-Za-z0-9_]*Model$/;
+
+/** True when a planned/case name is an XModel class-anchor. */
+export function isModelSchemaName(name: string): boolean {
+  return MODEL_NAME_RE.test(name);
+}
+
+/**
+ * SET 31d planner half — which structural clade family a planned case belongs
+ * to (if any). Used by planSuite tagging and applyTemplates matching so
+ * model-schema / uses-dep can be substrate-templated without edge licenses.
+ */
+export function plannedCladeFamily(p: {
+  name: string;
+  kind?: string;
+  source?: string;
+  symbol?: string;
+  cladeFamily?: string;
+}): string | null {
+  if (p.cladeFamily) return p.cladeFamily;
+  if (isModelSchemaName(p.name) || (p.symbol != null && isModelSchemaName(p.symbol))) {
+    return MODEL_SCHEMA_CLADE;
+  }
+  if (p.kind === 'integration' || p.source === 'dep' || /^uses\s+/i.test(p.name)) {
+    return USES_DEP_CLADE;
+  }
+  return null;
+}
 
 export function cladeFromTemplate(t: TestgenTemplate, symbol: string): IRClade {
   return {
@@ -38,6 +74,14 @@ export function classifyCaseClade(c: IRCaseGen, symbol?: string): IRClade {
   const body = c.body;
   const name = `${c.name} ${c.kind}`.toLowerCase();
   const bind: Record<string, string> = symbol ? { symbol } : {};
+
+  // SET 31d — structural families (planner half); name/kind beat body heuristics.
+  if (isModelSchemaName(c.name) || c.clade?.family === MODEL_SCHEMA_CLADE) {
+    return { branch: 'state', family: MODEL_SCHEMA_CLADE, bindings: bind };
+  }
+  if (c.kind === 'integration' || /^uses\s+/i.test(c.name) || c.clade?.family === USES_DEP_CLADE) {
+    return { branch: 'contract', family: USES_DEP_CLADE, bindings: bind };
+  }
 
   if (/decode\s*\(\s*encode|encode\s*\(\s*decode|SYM\s*\(\s*SYM/.test(body)
     || /round.?trip/.test(name)) {
@@ -94,6 +138,10 @@ export function rebindCladeBody(c: IRCaseGen): string | null {
       return `expect(() => ${sym}(null as unknown as string)).toThrow();`;
     case 'empty-input':
       return `expect(() => ${sym}('')).toThrow();`;
+    case MODEL_SCHEMA_CLADE:
+      return `expect(() => new ${sym}({})).not.toThrow();\nexpect(new ${sym}({})).toBeInstanceOf(${sym});`;
+    case USES_DEP_CLADE:
+      return `expect(${sym}).toBeDefined();\nexpect(typeof ${sym}).toBe('function');`;
     default:
       return null; // freeform / unrebindable — model path
   }
@@ -135,7 +183,6 @@ export interface RunFailureSnapshot {
  *  bodies (ArticleModel, UserModel, SessionModel, ...) all collapse into one
  *  anchor family instead of competing as unrelated one-off freeform cases. */
 const MODEL_SCHEMA_FAMILY = 'model-schema:*Model';
-const MODEL_NAME_RE = /^[A-Z][A-Za-z0-9_]*Model$/;
 
 // Matches both drop-site wordings runner.ts emits:
 //   case "NAME" dropped — unparseable (coverage reduced)
@@ -155,7 +202,9 @@ export function extractDroppedCaseNames(problems: readonly string[] | null | und
 
 /** Group a dropped/unfilled case name into a recurring family key. */
 export function caseFamily(name: string): string {
-  if (MODEL_NAME_RE.test(name)) return MODEL_SCHEMA_FAMILY;
+  if (isModelSchemaName(name)) return MODEL_SCHEMA_FAMILY;
+  // Per-run recurring loss (5abf390b): `uses <dep>` integration cases share one clade.
+  if (/^uses\s+/i.test(name)) return USES_DEP_CLADE;
   const norm = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   return norm || 'freeform';
 }

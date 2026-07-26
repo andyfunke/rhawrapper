@@ -1,12 +1,14 @@
 /**
  * SET 2b/2c — apply verified templates; leave holes for per-case model fill.
+ * SET 31d — planner half: model-schema (*Model) + uses-dep structural clades
+ * are substrate-templated without edge-text licenses.
  */
 import type { IRCaseGen } from '../core/irScaffold';
 import { TESTGEN_TEMPLATES } from './testgenOracle.generated';
 import type { TestgenTemplate } from './testgenOracle.generated';
 import type { PlannedCase, SuitePlan } from './planSuite';
 import { acceptCaseBody } from './substrate';
-import { cladeFromTemplate } from './clades';
+import { cladeFromTemplate, plannedCladeFamily } from './clades';
 
 export interface TemplatedFill {
   cases: IRCaseGen[];
@@ -29,18 +31,32 @@ function typesMatch(sigTypes: string[], wanted: string[]): boolean {
  * declared in the feature's edge-case text, and only to the EDGE case that
  * carries that text — never to a behavior/export case (those are model-filled
  * so they can assert real intendedness).
+ *
+ * SET 31d structural licenses (`model-schema`, `uses-dep`) are handled in
+ * matchTemplate before this runs — they do not require edge text.
  */
 function licensed(t: TestgenTemplate, planned: PlannedCase, _edgeTexts: string[]): boolean {
   if (t.license === 'export') return false; // bare export is not a property license
+  if (t.license === 'model-schema' || t.license === 'uses-dep') return false; // structural path only
   if (planned.kind !== 'edge' && planned.source !== 'edge') return false;
   const needle = t.license.toLowerCase();
   return planned.license.toLowerCase().includes(needle);
+}
+
+function matchStructuralClade(planned: PlannedCase): TestgenTemplate | null {
+  const family = plannedCladeFamily(planned);
+  if (family !== 'model-schema' && family !== 'uses-dep') return null;
+  return TESTGEN_TEMPLATES.find(t => t.family === family) ?? null;
 }
 
 export function matchTemplate(
   planned: PlannedCase,
   edgeTexts: string[],
 ): TestgenTemplate | null {
+  // SET 31d planner half — structural clades beat edge licensing.
+  const structural = matchStructuralClade(planned);
+  if (structural) return structural;
+
   if (planned.kind === 'integration') return null;
   for (const t of TESTGEN_TEMPLATES) {
     if (!licensed(t, planned, edgeTexts)) continue;
@@ -68,8 +84,15 @@ export function matchTemplate(
 /**
  * Fill planned cases from the verified template bank. Unfilled cases become
  * holes for fixTestCases (SET 2c). Bodies that don't parse are rejected.
+ *
+ * Signature stays `(plan, edgeTexts)` so runner.ts call sites keep working.
+ * Optional 3rd arg is reserved/additive and currently unused.
  */
-export function applyTemplates(plan: SuitePlan, edgeTexts: string[]): TemplatedFill {
+export function applyTemplates(
+  plan: SuitePlan,
+  edgeTexts: string[],
+  _opts?: { featureId?: string },
+): TemplatedFill {
   const cases: IRCaseGen[] = [];
   const holes: PlannedCase[] = [];
   const events: string[] = [];

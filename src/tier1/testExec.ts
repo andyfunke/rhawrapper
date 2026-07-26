@@ -12,6 +12,8 @@
  */
 import { transform } from 'sucrase';
 import type { GeneratedFile } from '../core/types';
+import type { SeamDump } from './reportEvidence';
+import { SEAM_DUMP_RADIUS } from './reportEvidence';
 
 export interface SuiteRunResult {
   total: number;
@@ -699,4 +701,55 @@ export function attributeBoundaryFault(
     if (trial(combo)) return { pair: [A.path, B.path], fixes: combo, event };
   }
   return { pair: [A.path, B.path], event };
+}
+
+// ---------------------------------------------------------------------------
+// SET 34a — Seam dump (±120 chars around each concatenation boundary)
+// ---------------------------------------------------------------------------
+
+export type { SeamDump };
+
+/**
+ * Dump ±radius characters of the concatenated program around EACH adjacent
+ * module boundary, labeled for report/export. Uses the same registration
+ * order as `buildTestProgram` (impl files then suite). Default `isolated`
+ * matches production (31a IIFE); pass `isolated: false` to inspect raw joins.
+ */
+export function dumpConcatenationSeams(
+  files: GeneratedFile[],
+  test: GeneratedFile,
+  opts?: { radius?: number; isolated?: boolean },
+): SeamDump[] {
+  const radius = opts?.radius ?? SEAM_DUMP_RADIUS;
+  const isolated = opts?.isolated !== false;
+  const all = [...files, test];
+  if (all.length < 2) return [];
+
+  const pieces = all.map(f => {
+    const key = f.path.replace(/\.(ts|js)$/, '');
+    const js = transformModuleJs(f.path, f.content);
+    return isolated
+      ? registerModuleSource(key, js)
+      : `__register(${JSON.stringify(key)}, function (require, module, exports) {\n${js}\n});`;
+  });
+
+  const concat = pieces.join('\n');
+  const dumps: SeamDump[] = [];
+  let pos = 0;
+  for (let i = 0; i < pieces.length - 1; i++) {
+    pos += pieces[i]!.length;
+    // Boundary is the joining `\n` at `pos`.
+    const start = Math.max(0, pos - radius);
+    const end = Math.min(concat.length, pos + 1 + radius);
+    let snippet = concat.slice(start, end);
+    if (start > 0) snippet = '…' + snippet;
+    if (end < concat.length) snippet = snippet + '…';
+    dumps.push({
+      leftPath: all[i]!.path,
+      rightPath: all[i + 1]!.path,
+      snippet,
+    });
+    pos += 1; // skip the join newline
+  }
+  return dumps;
 }

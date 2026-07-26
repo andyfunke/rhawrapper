@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getDeployFolderStatus, syncJobToDeployFolder } from './deployFolderSync';
 import { downloadRunLogZip } from './exportRunLog';
 import { downloadPromptMd } from './downloadPrompt';
+import { collectReportEvidence } from '../../src/tier1/reportEvidence';
 import { AdminView } from './AdminView';
 import { InstallStatsPanel } from './InstallStatsPanel';
 import { MetricsGridTable } from './MetricsGridTable';
@@ -731,6 +732,11 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   const [reportBusy, setReportBusy] = useState(false);
   const [reportMsg, setReportMsg] = useState<string | null>(null);
   const events = t1?.events ?? [];
+  // SET 34 — claim-bound evidence derived from events/problems (no offscreen change).
+  const reportEvidence = useMemo(
+    () => collectReportEvidence(events, t1?.summary?.problems ?? []),
+    [events, t1?.summary?.problems],
+  );
 
   const exportLogInput = () => {
     if (!t1?.id) return null;
@@ -741,6 +747,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
       prompt: t1.prompt,
       events,
       problems: t1.summary?.problems ?? (t1.error ? [t1.error] : []),
+      evidence: reportEvidence.lines,
       metrics: (t1.metrics as Record<string, unknown> | null | undefined) ?? null,
       epochs,
       contractVersion: t1.contractVersion,
@@ -1037,6 +1044,37 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
           </div>
           {t1.summary.problems.length > 0 && (
             <div className="error" style={{ marginTop: 8 }}>{t1.summary.problems.join('\n')}</div>
+          )}
+          {/* SET 34 — claim-bound report evidence (seam dump, spec hash, efficacy…). */}
+          {reportEvidence.lines.length > 0 && (
+            <div className="report-evidence" style={{ marginTop: 8 }}>
+              <div className="cardhead"><b>Evidence</b></div>
+              {reportEvidence.specHash && (
+                <div className="evidence-line">{reportEvidence.specHash}</div>
+              )}
+              {reportEvidence.efficacy && (
+                <div className="evidence-line">{reportEvidence.efficacy}</div>
+              )}
+              {reportEvidence.plannerBypass.map((line, i) => (
+                <div key={`pb-${i}`} className="evidence-line">{line}</div>
+              ))}
+              {(reportEvidence.attributionMiss.length > 0 || reportEvidence.seamDumps.length > 0) && (
+                <div className="evidence-block">
+                  {reportEvidence.attributionMiss.map((line, i) => (
+                    <div key={`am-${i}`} className="evidence-line">{line}</div>
+                  ))}
+                  {reportEvidence.crashLines.map((line, i) => (
+                    <div key={`cr-${i}`} className="evidence-line">{line}</div>
+                  ))}
+                  {reportEvidence.seamDumps.map((line, i) => (
+                    <div key={`sd-${i}`} className="evidence-line evidence-seam">{line}</div>
+                  ))}
+                </div>
+              )}
+              {reportEvidence.parseDrops.map((line, i) => (
+                <div key={`pd-${i}`} className="evidence-line">{line}</div>
+              ))}
+            </div>
           )}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
             <button className="primary" onClick={onExport}>

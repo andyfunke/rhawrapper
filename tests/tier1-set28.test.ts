@@ -279,9 +279,14 @@ describe('SET 28b fill-attempt honesty — full pipeline', () => {
 // feature's FIRST case. Regression coverage for the fix: non-function stubs
 // (interface/class/type/const-only exports) previously reported "0 stubs"
 // due to a signature-EXTRACTION gap, not an ordering bug.
+//
+// *Model exports are now substrate-templated (31d planner) — they take the
+// no-hole path and never pack a superbuffer. The CategoryModel fixture below
+// asserts that templated path; a non-*Model interface still exercises the
+// original superbuffer stub-count ordering.
 // ---------------------------------------------------------------------------
 describe('SET 28c stub scaffolding precedes first-case superbuffer packing', () => {
-  it('an interface-only export feature reports stub count > 0 on its first (only) case', async () => {
+  it('CategoryModel is substrate-templated (no superbuffer hole path)', async () => {
     const feature: FeatureNode = {
       id: 'M1', name: 'CategoryModel', description: 'a category record shape', parentId: null, deps: [],
       files: ['src/category_model.ts'], testFile: 'tests/m1.test.ts', edgeCases: [], envVars: [],
@@ -303,16 +308,57 @@ describe('SET 28c stub scaffolding precedes first-case superbuffer packing', () 
         async repairFeatures() { return []; },
         async fixStub() { return ''; },
         async generateTests() { return { content: '' }; },
+        async fixTestCases() { return { cases: [] }; },
+        async generateImplementation() {
+          return [{ path: 'src/category_model.ts', content: 'export interface CategoryModel { id: string; name: string; }\n' }];
+        },
+        async repair(input) { return input.ownedFiles; },
+      },
+      gates: { maxPasses: 2, stallLimit: 2, progressStall: 2 },
+      onEvent: e => events.push(e.message),
+    });
+
+    // 31d: *Model anchors are substrate-templated — zero model-draw holes,
+    // so the IR fill path never packs a superbuffer for this feature.
+    expect(events.some(m => /^plan: \d+ cases \(\d+ substrate-templated, 0 model draws\)/.test(m))).toBe(true);
+    expect(events.some(m => m.includes('templated CategoryModel via model-schema-construct'))).toBe(true);
+    expect(events.filter(m => m.startsWith('superbuffer: assembled'))).toHaveLength(0);
+  });
+
+  it('a non-Model interface-only export reports stub count > 0 on its first (only) case', async () => {
+    // Non-*Model name keeps this case as a freeform hole so superbuffer
+    // packing still runs — preserves the 28c stub-ordering regression.
+    const feature: FeatureNode = {
+      id: 'M1', name: 'CategoryShape', description: 'a category record shape', parentId: null, deps: [],
+      files: ['src/category_shape.ts'], testFile: 'tests/m1.test.ts', edgeCases: [], envVars: [],
+      exports: [{ file: 'src/category_shape.ts', symbol: 'CategoryShape' }],
+      stubs: [{
+        path: 'src/category_shape.ts',
+        content: 'export interface CategoryShape {\n  id: string;\n  name: string;\n}\n',
+      }],
+    };
+    const spec: FeatureSpec = { title: 'M1', prompt: 'category shape', features: [feature] };
+
+    const events: string[] = [];
+    await runTier1Job({
+      prompt: 'category shape',
+      llm: {
+        async enumerateFeatures() { return []; },
+        async probeFeature() { return { clear: true, assertion: 'x', question: '' }; },
+        async encodeFeatures() { return spec; },
+        async repairFeatures() { return []; },
+        async fixStub() { return ''; },
+        async generateTests() { return { content: '' }; },
         async fixTestCases(_s, _feature, broken) {
           return {
             cases: broken.map(b => ({
               name: b.name, kind: b.kind as 'behavior',
-              body: 'const c: CategoryModel = { id: "1", name: "x" }; expect(c.name).toBe("x");',
+              body: 'const c: CategoryShape = { id: "1", name: "x" }; expect(c.name).toBe("x");',
             })),
           };
         },
         async generateImplementation() {
-          return [{ path: 'src/category_model.ts', content: 'export interface CategoryModel { id: string; name: string; }\n' }];
+          return [{ path: 'src/category_shape.ts', content: 'export interface CategoryShape { id: string; name: string; }\n' }];
         },
         async repair(input) { return input.ownedFiles; },
       },

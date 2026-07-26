@@ -1,7 +1,7 @@
 {
   "corpusVersion": 1,
   "appVersion": "V1.11",
-  "generatedAt": "2026-07-26T20:11:07.102Z",
+  "generatedAt": "2026-07-26T21:05:13.395Z",
   "files": [
     {
       "name": "prompts.json",
@@ -20,8 +20,8 @@
     },
     {
       "name": "testgen-oracle.json",
-      "sha256": "a261a968aa5e510565c916c1d34c98136b6afe96894c2b55ef92344818167671",
-      "bytes": 1274
+      "sha256": "c589ad375349e81d8f8c634d065bab6d0c28aadd82716c9c7aae5a9841c14596",
+      "bytes": 1924
     },
     {
       "name": "repair-oracle.json",

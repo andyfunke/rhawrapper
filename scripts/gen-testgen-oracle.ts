@@ -93,6 +93,41 @@ const SPEC: TemplateSpec[] = [
       'export function norm(_s: string): string { return \'x\'; }\n',
     ],
   },
+  // SET 31d planner half — *Model class-anchor clade (largest recurring coverage loss).
+  {
+    id: 'model-schema-construct',
+    family: 'model-schema',
+    branch: 'state',
+    paramCount: 1,
+    paramTypes: ['Record<string, unknown>'],
+    returnType: 'ArticleModel',
+    license: 'model-schema',
+    body: 'expect(() => new SYM({})).not.toThrow();\nexpect(new SYM({})).toBeInstanceOf(SYM);',
+    reference: 'export class ArticleModel { constructor(_fields: Record<string, unknown>) {} }\n',
+    mutants: [
+      'export class ArticleModel { constructor(_fields: Record<string, unknown>) { throw new Error(\'no\'); } }\n',
+      'export class ArticleModel { constructor(_fields: Record<string, unknown>) { throw new TypeError(\'bad\'); } }\n',
+    ],
+  },
+  // SET 31d planner half — uses <dependency> integration clade.
+  // Presence/typeof only: dep symbols may be functions OR classes (*Model);
+  // bare SYM() throws on class constructors, so the seam contract is "exported
+  // callable/constructable binding exists" — enough to substrate-fill IR.
+  {
+    id: 'uses-dep-seam',
+    family: 'uses-dep',
+    branch: 'contract',
+    paramCount: 0,
+    paramTypes: [],
+    returnType: 'unknown',
+    license: 'uses-dep',
+    body: 'expect(SYM).toBeDefined();\nexpect(typeof SYM).toBe(\'function\');',
+    reference: 'export function seam(): number { return 1; }\n',
+    mutants: [
+      'export const seam = null as unknown as () => number;\n',
+      'export const seam = 42 as unknown as () => number;\n',
+    ],
+  },
 ];
 
 function fakeFeature(symbol: string, stub: string): FeatureNode {
@@ -107,14 +142,16 @@ function fakeFeature(symbol: string, stub: string): FeatureNode {
 
 async function verify(t: TemplateSpec): Promise<void> {
   const run = makeEvalSuiteRunner();
-  const sym = t.reference.match(/function\s+([A-Za-z_$][\w$]*)/)?.[1];
+  // Function, class, or const — SET 31d model-schema templates use `export class`.
+  const sym = t.reference.match(/(?:function|class|const|let)\s+([A-Za-z_$][\w$]*)/)?.[1];
   if (!sym) throw new Error(`${t.id}: cannot parse symbol from reference`);
   const body = t.body.replace(/SYM/g, sym);
   const feature = fakeFeature(sym, t.reference);
+  const kind = t.family === 'uses-dep' ? 'integration' as const : 'behavior' as const;
   const suite = assembleTestFile(
     feature,
     [{ from: 'src/m', symbols: [sym] }],
-    [{ name: t.id, kind: 'behavior', body }],
+    [{ name: t.id, kind, body }],
   );
   const ref = await run(
     [{ path: 'src/m.ts', content: t.reference }],

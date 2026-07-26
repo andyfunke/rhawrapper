@@ -3,6 +3,7 @@
  * machine-readable .json from a Tier 1 status snapshot (live or hydrated).
  */
 import { zipSync, strToU8 } from 'fflate';
+import { collectReportEvidence } from '../../src/tier1/reportEvidence';
 
 export type ExportLogEvent = {
   ts: string;
@@ -26,6 +27,8 @@ export type ExportRunLogInput = {
   vaultVersion?: string | null;
   /** Corpus / app version from the published corpus manifest. */
   corpusVersion?: string | null;
+  /** SET 34 — optional precomputed evidence lines (else derived from events). */
+  evidence?: string[] | null;
 };
 
 function pad2(n: number): string {
@@ -84,6 +87,17 @@ export function buildRunLogTxt(input: ExportRunLogInput): string {
     for (const p of input.problems) lines.push(p);
   }
 
+  // SET 34 — claim-bound evidence (seam dumps, spec hash, efficacy, …).
+  const evidence = input.evidence?.length
+    ? input.evidence
+    : collectReportEvidence(input.events, input.problems).lines;
+  lines.push('', '--- evidence ---');
+  if (evidence.length === 0) {
+    lines.push('(none)');
+  } else {
+    for (const e of evidence) lines.push(e);
+  }
+
   lines.push('', '--- metrics ---');
   if (input.metrics && Object.keys(input.metrics).length) {
     lines.push(JSON.stringify(input.metrics, null, 2));
@@ -95,6 +109,9 @@ export function buildRunLogTxt(input: ExportRunLogInput): string {
 }
 
 export function buildRunLogJson(input: ExportRunLogInput): string {
+  const evidence = input.evidence?.length
+    ? input.evidence
+    : collectReportEvidence(input.events, input.problems).lines;
   return JSON.stringify(
     {
       id: input.id,
@@ -103,6 +120,7 @@ export function buildRunLogJson(input: ExportRunLogInput): string {
       prompt: input.prompt ?? null,
       events: input.events,
       problems: input.problems,
+      evidence,
       metrics: input.metrics ?? null,
       epochs: input.epochs ?? [],
     },
