@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getDeployFolderStatus, syncJobToDeployFolder } from './deployFolderSync';
 
 // --- API types (mirrors src/core/types.ts, trimmed to what the UI renders) --
 
@@ -36,6 +37,9 @@ interface LlmCall {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  role?: 'operator' | 'supervisor' | 'pool';
+  poolIdx?: number;
+  provider?: string;
 }
 
 interface PromptAssessment {
@@ -43,6 +47,7 @@ interface PromptAssessment {
   featuresIdentified: string[];
   deficiencies: { aspect: string; issue: string; question: string }[];
   suggestedRewrite: string;
+  verdicts?: { name: string; scope: string; clear: boolean; assertion: string }[];
 }
 
 interface Job {
@@ -52,10 +57,13 @@ interface Job {
   phase: string;
   createdAt: string;
   sortIndex?: number;
+  starred?: boolean;
+  pinned?: boolean;
+  scaffoldWarning?: string | null;
   autopilot?: boolean;
   workspaceDir: string;
   promptAssessment: PromptAssessment | null;
-  irEscalations: { featureId: string; featureName: string; diagnostics: string[] }[];
+  irEscalations: { featureId: string; featureName: string; diagnostics: string[]; gate?: 'spec' | 'stub' | 'ir'; collateralOf?: string }[];
   spec: { title: string; features: FeatureNode[] } | null;
   manifest: { cases: IRCase[]; frozenAt: string | null } | null;
   buildResults: { featureId: string; passed: number; failed: number; failures: { name: string; message: string }[] }[];
@@ -72,7 +80,7 @@ interface Job {
 
 const NOTIFY_KEY = 'rha-notify-jobs';
 const NOTIFY_PHASES = new Set([
-  'complete', 'failed', 'insufficient-input',
+  'complete', 'failed', 'interrupted', 'insufficient-input',
   'awaiting-ir-approval', 'awaiting-build-approval',
 ]);
 
@@ -261,7 +269,7 @@ function useElapsed(startIso: string, running: boolean, lastEventTs?: string): s
   return elapsedStr(startIso, endMs);
 }
 
-const TERMINAL = new Set(['complete', 'failed', 'insufficient-input']);
+const TERMINAL = new Set(['complete', 'failed', 'interrupted', 'insufficient-input']);
 
 function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' | 'accent' } {
   const d = ev.data;
@@ -274,7 +282,12 @@ function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' |
     case 'prompt-gate': return (d.sufficient as boolean)
       ? { label: `input gate ✓ — ${d.features} feature(s) demarcated`, tone: 'ok' }
       : { label: `input gate: ${d.deficiencies} feature(s) left intent ambiguous — surfaced to author`, tone: 'warn' };
-    case 'gate-override': return { label: 'input gate: human operator override — proceeding on manual authentication', tone: 'accent' };
+    case 'gate-override': return {
+      label: d.by === 'autopilot'
+        ? 'input gate: autopilot override — continuing unsupervised (recorded in ledger)'
+        : 'input gate: human operator override — proceeding on manual authentication',
+      tone: 'accent',
+    };
     case 'autopilot': return {
       label: `⚡ autopilot: ${d.gate === 'input' ? 'input gate overridden' : d.gate === 'ir' ? 'IR contract auto-approved' : 'build auto-approved'} — continuing unsupervised (recorded in ledger)`,
       tone: 'accent',
@@ -318,6 +331,21 @@ function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' |
         ? { label: `complete — ${r.passed}/${r.totalTests} tests passing ✓`, tone: 'ok' }
         : { label: `complete — ${r.failed}/${r.totalTests} tests failing (escalated)`, tone: 'bad' };
     }
+    case 'resume': return { label: `↩ resumed from ${d.from} — continuing from ledger`, tone: 'accent' };
+    case 'recompute': return {
+      label: `↻ recompute ${d.featureId}${d.phase ? ` · ${d.phase}` : ''}`,
+      tone: 'accent',
+    };
+    case 'rha-supervisor': return {
+      label: d.error
+        ? `Supervisor escalation failed on ${d.featureId}: ${d.error}`
+        : `Supervisor escalation attempt on ${d.featureId} (${d.reason})`,
+      tone: d.error ? 'bad' : 'accent',
+    };
+    case 'sev1': return {
+      label: `⛔ SEV1 ${d.code}: ${d.message ?? 'algorithm breakdown — run halted'}`,
+      tone: 'bad',
+    };
     case 'llm-usage': {
       const ms = d.ms as number | undefined;
       const t = ms != null && !isNaN(ms) ? ` · ${(ms / 1000).toFixed(1)}s` : '';
@@ -371,8 +399,19 @@ function EventLog({ events, startTs, defaultOpen }: { events: JobEvent[]; startT
 
 interface JobEvent { seq: number; ts: string; kind: string; data: Record<string, unknown> }
 
+/**
+ * Static-site architecture: the hosted UI (rha.software / *.pages.dev) is the
+ * SAME bundle as self-host — the only difference is the pointer. Self-host
+ * talks same-origin; hosted talks to the user's OWN local engine through the
+ * localhost tunnel. No server-side RHA exists anywhere.
+ */
+const HOSTED = /(^|\.)rha\.software$|\.pages\.dev$/.test(window.location.hostname);
+export const API_BASE = HOSTED
+  ? (localStorage.getItem('rha-engine-url')?.replace(/\/$/, '') ?? 'http://localhost:4100')
+  : '';
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...init });
+  const res = await fetch(API_BASE + path, { headers: { 'Content-Type': 'application/json' }, ...init });
   if (!res.ok) throw new Error((await res.json().catch(() => ({})) as any).error ?? `HTTP ${res.status}`);
   return res.json() as Promise<T>;
 }
@@ -382,44 +421,479 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 const PHASE_STEP: Record<string, number> = {
   created: 1, encoding: 1, 'generating-ir': 1, 'awaiting-ir-approval': 1,
   building: 2, 'awaiting-build-approval': 2,
-  healing: 3, complete: 4, failed: 4, 'insufficient-input': 1,
+  healing: 3, complete: 4, failed: 4, interrupted: 4, 'insufficient-input': 1,
 };
 
-interface Meta { mock: boolean; local?: boolean; model: string; version?: string; legacy?: boolean }
-interface ExtMeta { version: string; hash: string }
+interface ProviderPublic {
+  type: string;
+  baseURL?: string;
+  model?: string;
+  label?: string;
+  connected: boolean;
+  kind: 'mock' | 'local' | 'cloud';
+  verifiedAt?: string;
+}
+
+interface Meta {
+  mock: boolean;
+  local?: boolean;
+  model: string | null;
+  connected?: boolean;
+  kind?: 'mock' | 'local' | 'cloud' | null;
+  version?: string;
+  legacy?: boolean;
+  canonical?: boolean;
+  autopilotDefault?: boolean;
+  providers?: {
+    advancedMode?: boolean;
+    operators?: ProviderPublic[];
+    operator: ProviderPublic | null;
+    supervisor: ProviderPublic | null;
+    pool: ProviderPublic[];
+    supervisorEnabled: boolean;
+    supervisorModes?: {
+      resolveIr: boolean;
+      resolveAllFailures: boolean;
+      resolveEscalationsOnly: boolean;
+    };
+  };
+}
 
 declare global {
   interface Window {
-    __RHA_EXT__?: { version?: string; hash?: string };
+    __RHA_EXT__?: { version?: string; hash?: string; extensionId?: string };
+    /** Present on pages listed in the extension's externally_connectable. */
+    chrome?: {
+      runtime?: {
+        sendMessage?: (extId: string, msg: unknown, cb: (r: unknown) => void) => void;
+        lastError?: { message?: string };
+      };
+    };
   }
 }
 
-function cmpSemver(a: string, b: string): number {
-  const pa = a.split('.').map(n => parseInt(n, 10) || 0);
-  const pb = b.split('.').map(n => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] ?? 0;
-    const y = pb[i] ?? 0;
-    if (x < y) return -1;
-    if (x > y) return 1;
-  }
-  return 0;
+/** Message the Provider Vault extension directly (web runtime, no server). */
+function extSendMessage<T>(msg: Record<string, unknown>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const id = window.__RHA_EXT__?.extensionId;
+    const rt = window.chrome?.runtime;
+    if (!id || !rt?.sendMessage) { reject(new Error('Provider Vault extension not available')); return; }
+    try {
+      rt.sendMessage(id, msg, (r: unknown) => {
+        const err = window.chrome?.runtime?.lastError;
+        if (err) { reject(new Error(err.message || 'extension unreachable')); return; }
+        const resp = r as { error?: string } | undefined;
+        if (resp?.error) { reject(new Error(resp.error)); return; }
+        resolve(r as T);
+      });
+    } catch (e) { reject(e as Error); }
+  });
 }
 
-function readInstalledExt(): { version: string; hash?: string } | null {
-  const w = window.__RHA_EXT__;
-  if (w?.version) return { version: w.version, hash: w.hash };
+interface ExtRuntime {
+  unlocked: boolean;
+  active: { name: string; type: string; model: string; baseURL?: string; mode: string } | null;
+  running: boolean;
+  hasResult: boolean;
+}
+
+interface Tier1Metrics {
+  elapsedMs?: number;
+  passesTotal?: number;
+  passesPerFeature?: Record<string, number>;
+  repairDraws?: number;
+  freshDraws?: number;
+  irSurgeries?: number;
+  mechanicalFixes?: number;
+  bugsObserved?: number;
+  bugsPatched?: number;
+  bugsRemaining?: number;
+  llmCalls?: number;
+  tokensIn?: number;
+  tokensOut?: number;
+  perStage?: Record<string, { calls: number; tokensIn: number; tokensOut: number }>;
+  agents?: {
+    id: string; label: string; calls: number;
+    tokensIn: number; tokensOut: number;
+    perStage: Record<string, { calls: number; tokensIn: number; tokensOut: number }>;
+  }[];
+  model?: string | null;
+  live?: boolean;
+}
+
+interface Tier1Status {
+  running: boolean;
+  totalEvents?: number;
+  id?: string | null;
+  prompt?: string | null;
+  model?: string | null;
+  metrics?: Tier1Metrics | null;
+  projectId?: string | null;
+  events: { ts: string; phase: string; featureId: string | null; message: string }[];
+  error?: string | null;
+  summary?: { title: string; features: number; suites: number; problems: string[] } | null;
+}
+
+/** Tone mapping for Tier 1 pipeline events — same palette as the engine log. */
+function t1Tone(e: { phase: string; message: string }): 'ok' | 'bad' | 'warn' | 'accent' | 'neutral' {
+  const m = e.message;
+  switch (e.phase) {
+    case 'encode': return 'accent';
+    case 'gate': return m.includes('clean') ? 'ok' : 'warn';
+    case 'ir': return m.includes('frozen') ? 'ok' : m.includes('abandoned') ? 'bad' : 'warn';
+    case 'build': return m.includes('boundary') ? 'warn' : 'ok';
+    case 'auth': {
+      if (m.includes('crashed')) return 'bad';
+      if (m.includes('converged')) return 'ok';
+      const frac = /(\d+)\/(\d+) passing/.exec(m);
+      if (frac) return frac[1] === frac[2] ? 'ok' : frac[1] === '0' ? 'bad' : 'warn';
+      return 'neutral';
+    }
+    case 'rha': return m.includes('failed') ? 'bad' : 'warn';
+    case 'done': return 'accent';
+    default: return 'neutral';
+  }
+}
+
+type Tier1PipelineEpoch = {
+  id: string;
+  ts: string;
+  model?: string | null;
+  /** Live / hydrated run shown in `t1` — events come from status, not storage. */
+  isCurrent?: boolean;
+};
+
+type Tier1LogEvent = { ts: string; phase: string; featureId: string | null; message: string };
+
+/** Web-runtime compile view: the pipeline runs inside the extension. */
+function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onCancel, onClose }: {
+  t1: Tier1Status | null;
+  /** Prompt epochs for this project, oldest first: each submission to the queue. */
+  epochs: { ts: string; model?: string | null; prompt: string }[];
+  /** Pipeline-log epochs (same queue), oldest first — prior runs lazy-load via tier1:record. */
+  pipelineEpochs: Tier1PipelineEpoch[];
+  busy: boolean;
+  onExport: () => void;
+  onContinue: (prompt: string) => void;
+  onCancel: () => void;
+  onClose: () => void;
+}) {
+  const [nextPrompt, setNextPrompt] = useState('');
+  const [, forceTick] = useState(0);
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const [priorEvents, setPriorEvents] = useState<Record<string, Tier1LogEvent[]>>({});
+  const [logOpen, setLogOpen] = useState(!!t1?.running || !t1?.summary);
+  const events = t1?.events ?? [];
+  useEffect(() => {
+    if (t1?.running || !t1?.summary) setLogOpen(true);
+  }, [t1?.running, t1?.summary]);
+  // 1s pulse while running so elapsed/quiet counters visibly tick.
+  useEffect(() => {
+    if (!t1?.running) return;
+    const t = setInterval(() => forceTick(n => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [t1?.running]);
+  useEffect(() => {
+    const el = logRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [events.length, priorEvents, logOpen]);
+  // Lazy-load prior epoch event blocks from SW storage (never hydrate offscreen).
+  const pipelineEpochKey = pipelineEpochs.map(e => `${e.id}:${e.isCurrent ? 1 : 0}`).join('|');
+  useEffect(() => {
+    if (!logOpen) return;
+    let cancelled = false;
+    const load = async () => {
+      for (const ep of pipelineEpochs) {
+        if (ep.isCurrent) continue;
+        try {
+          const r = await extSendMessage<{ events?: Tier1LogEvent[] }>({
+            action: 'tier1:record',
+            runId: ep.id,
+          });
+          if (cancelled) return;
+          setPriorEvents(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: r.events ?? [] }));
+        } catch {
+          if (cancelled) return;
+          setPriorEvents(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: [] }));
+        }
+      }
+    };
+    void load();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by pipelineEpochKey
+  }, [logOpen, pipelineEpochKey]);
+  const startTs = events[0]?.ts ?? new Date().toISOString();
+  const priorEventCount = pipelineEpochs
+    .filter(ep => !ep.isCurrent)
+    .reduce((n, ep) => n + (priorEvents[ep.id]?.length ?? 0), 0);
+  const pipelineEventCount = priorEventCount + events.length;
+  const ongoing = !!(t1?.projectId && t1.id && t1.projectId !== t1.id);
+  const dot = <span style={{ color: 'var(--accent)', margin: '0 6px' }}>·</span>;
+  return (
+    <div style={{ flex: 1, overflow: 'auto' }}>
+      <div className="jobhead">
+        <h2>Web compile</h2>
+        {t1?.id ? <span className="jid">{t1.id}</span> : null}
+        {ongoing
+          ? <span className="supbadge" title="Continues an existing project — compiled against its delivered features">ongoing project</span>
+          : <span className="livebadge" title="First run of a new project">fresh build</span>}
+      </div>
+
+      {/* Caption: white, non-italic, small — clauses demarcated by purple dots. */}
+      <p style={{ color: 'var(--ink)', fontStyle: 'normal', fontSize: 12, margin: '0 0 14px' }}>
+        Corpus from rha.software{dot}compute via your Provider Vault LLM{dot}
+        the artifact is a real git repository, downloadable when the run completes.
+      </p>
+
+      {t1?.error && <div className="error">{t1.error}</div>}
+
+      {/* Live pulse — only while running; sits above the prompt box per fixed order. */}
+      {t1?.running && (() => {
+        const lastTs = events.length ? new Date(events[events.length - 1].ts).getTime() : Date.now();
+        const quietS = Math.max(0, Math.round((Date.now() - lastTs) / 1000));
+        const elapsedS = Math.max(0, Math.round((Date.now() - new Date(startTs).getTime()) / 1000));
+        const fmt = (s: number) => s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${s}s`;
+        const tone = quietS > 900 ? 'bad' : quietS > 240 ? 'warn' : 'ok';
+        const note = quietS > 900 ? ' — possibly hung; check LM Studio'
+          : quietS > 240 ? ' — long draw in progress (slow model pass, not a hang)'
+          : '';
+        const m = t1?.metrics;
+        return (
+          <p className="small" style={{ margin: '0 0 8px' }}>
+            <span className="spin">⟳</span>{' '}
+            <span className="dim">elapsed</span> {fmt(elapsedS)}{' '}
+            <span className="dim">· last event</span>{' '}
+            <span className={tone}>{fmt(quietS)} ago{note}</span>
+            {m && (
+              <>
+                {' '}<span className="dim">·</span> <b className="ok">{m.passesTotal ?? 0}</b> <span className="dim">cycles</span>
+                {' '}<span className="dim">·</span> <b className="ok">{((m.tokensIn ?? 0) + (m.tokensOut ?? 0)).toLocaleString()}</b>{' '}
+                <span className="dim">tok ({(m.tokensIn ?? 0).toLocaleString()}↓ {(m.tokensOut ?? 0).toLocaleString()}↑)</span>
+                {' '}<span className="dim">·</span> <b className="ok">{m.llmCalls ?? 0}</b> <span className="dim">calls</span>
+                {(m.mechanicalFixes ?? 0) > 0 && (
+                  <> <span className="dim">·</span> <b className="ok">{m.mechanicalFixes}</b> <span className="dim">substrate (0 tok)</span></>
+                )}
+              </>
+            )}
+          </p>
+        );
+      })()}
+
+      {/* Prompt Box — only when the run is complete. */}
+      {t1?.summary && !t1.running && (
+        <div className="card" style={{ marginBottom: 14 }}>
+          <div className="cardhead">
+            <b>{t1.summary.title}</b>
+            <span className="deps">{t1.summary.features} features · {t1.summary.suites} suites frozen</span>
+          </div>
+          {t1.summary.problems.length > 0 && (
+            <div className="error" style={{ marginTop: 8 }}>{t1.summary.problems.join('\n')}</div>
+          )}
+          <button className="primary" style={{ marginTop: 10 }} onClick={onExport}>
+            Download repository (.zip)
+          </button>
+          <div style={{ marginTop: 14 }}>
+            <div className="cardhead"><b>Continue this project</b></div>
+            <p className="dim small" style={{ margin: '0 0 6px' }}>
+              New features compile against what&apos;s already delivered.
+            </p>
+            <textarea
+              value={nextPrompt}
+              onChange={e => setNextPrompt(e.target.value)}
+              placeholder={busy ? 'Locked — a process is underway…' : 'Next features — one per line, observable behavior + edge cases.'}
+              rows={3}
+              disabled={busy}
+              style={{ width: '100%', resize: 'vertical', opacity: busy ? 0.45 : 1 }}
+            />
+            <button
+              className="primary"
+              style={{ marginTop: 6, opacity: busy ? 0.45 : 1 }}
+              disabled={busy || !nextPrompt.trim()}
+              title={busy ? 'A process is underway — wait for it to finish' : undefined}
+              onClick={() => { onContinue(nextPrompt.trim()); setNextPrompt(''); }}
+            >
+              Compile into project
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pipeline Log — epoch-demarcated queue (same as Prompt Log), full history. */}
+      <details
+        className="eventlog card"
+        style={{ marginBottom: 14 }}
+        open={logOpen}
+        onToggle={e => setLogOpen((e.target as HTMLDetailsElement).open)}
+      >
+        <summary>
+          <b>Pipeline log</b> — {pipelineEventCount} event{pipelineEventCount === 1 ? '' : 's'}
+        </summary>
+        <div className="logbody" ref={logRef} style={{ maxHeight: '46vh', overflow: 'auto', marginTop: 8 }}>
+          {pipelineEpochs.length ? pipelineEpochs.map((ep, epIdx) => {
+            const epEvents = ep.isCurrent ? events : (priorEvents[ep.id] ?? null);
+            const epStart = epEvents?.[0]?.ts ?? ep.ts;
+            return (
+              <div key={ep.id} style={{ marginBottom: epIdx < pipelineEpochs.length - 1 ? 12 : 0 }}>
+                <div
+                  className="logrow tone-accent"
+                  style={{ borderTop: epIdx ? '1px solid var(--line)' : undefined, paddingTop: epIdx ? 8 : 0 }}
+                >
+                  <span className="logts">#{epIdx + 1}</span>
+                  <span className="loglabel">
+                    {new Date(ep.ts).toLocaleString()}{ep.model ? ` · ${ep.model}` : ''}
+                  </span>
+                </div>
+                {epEvents === null ? (
+                  <div className="dim small" style={{ paddingLeft: 8 }}>loading…</div>
+                ) : epEvents.length ? epEvents.map((e, i) => (
+                  <div key={`${ep.id}-${i}`} className={`logrow tone-${t1Tone(e)}`}>
+                    <span className="logts">{relTime(epStart, e.ts)}</span>
+                    <span className="loglabel">
+                      {e.featureId ? `${e.featureId} · ` : ''}{e.message}
+                    </span>
+                  </div>
+                )) : (
+                  <div className="dim small" style={{ paddingLeft: 8 }}>
+                    {ep.isCurrent ? 'starting…' : 'no events saved for this epoch'}
+                  </div>
+                )}
+              </div>
+            );
+          }) : <div className="dim small">starting…</div>}
+        </div>
+      </details>
+
+      {/* Run metrics — time, cycles, tokens, bugs; live during the run. */}
+      {t1?.metrics && (
+        <div className="card" style={{ marginBottom: 14 }}>
+          <div className="cardhead">
+            <b>Run metrics</b>{t1.metrics.live ? <span className="spin" style={{ marginLeft: 6 }}>· live</span> : null}
+            {t1.metrics.model ? <span className="deps">{t1.metrics.model}</span> : null}
+          </div>
+          <div className="meta" style={{ fontSize: 12, gap: 14, marginBottom: 8 }}>
+            <span><b className="ok">{Math.round((t1.metrics.elapsedMs ?? 0) / 1000)}s</b> elapsed</span>
+            <span><b className="ok">{t1.metrics.passesTotal ?? 0}</b> cycles</span>
+            <span><b className="ok">{t1.metrics.bugsPatched ?? 0}</b>/{t1.metrics.bugsObserved ?? 0} bugs patched</span>
+            {(t1.metrics.bugsRemaining ?? 0) > 0 && <span><b className="bad">{t1.metrics.bugsRemaining}</b> remaining</span>}
+            <span><b className="ok">{t1.metrics.llmCalls ?? 0}</b> LLM calls</span>
+            <span><b className="ok">{((t1.metrics.tokensIn ?? 0) + (t1.metrics.tokensOut ?? 0)).toLocaleString()}</b> tokens
+              <span className="dim"> ({(t1.metrics.tokensIn ?? 0).toLocaleString()} in / {(t1.metrics.tokensOut ?? 0).toLocaleString()} out)</span></span>
+            {(t1.metrics.mechanicalFixes ?? 0) > 0 && (
+              <span><b className="ok">{t1.metrics.mechanicalFixes}</b> substrate fixes <span className="dim">(0 tokens)</span></span>
+            )}
+            <span className="dim">{t1.metrics.repairDraws ?? 0} repairs · {t1.metrics.freshDraws ?? 0} fresh draws · {t1.metrics.irSurgeries ?? 0} IR surgeries</span>
+          </div>
+          {(t1.metrics.agents ?? (t1.metrics.perStage ? [{
+            id: 'operator', label: t1.metrics.model || 'operator',
+            calls: t1.metrics.llmCalls ?? 0,
+            tokensIn: t1.metrics.tokensIn ?? 0, tokensOut: t1.metrics.tokensOut ?? 0,
+            perStage: t1.metrics.perStage,
+          }] : [])).map(a => (
+            <div key={a.id} style={{ border: '1px solid var(--ok)', borderRadius: 8, padding: '8px 12px', marginTop: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+                <b style={{ color: 'var(--ok)' }}>{a.id}</b>
+                <span className="dim">{a.label}</span>
+                <span><b className="ok">{a.calls}</b> <span className="dim">calls</span>{' '}
+                  <b className="ok">{(a.tokensIn + a.tokensOut).toLocaleString()}</b>{' '}
+                  <span className="dim">tok ({a.tokensIn.toLocaleString()}↓ {a.tokensOut.toLocaleString()}↑)</span></span>
+              </div>
+              <table className="authtable" style={{ fontSize: 12 }}>
+                <thead><tr><td className="dim">stage</td><td className="dim">calls</td><td className="dim">tokens in</td><td className="dim">tokens out</td></tr></thead>
+                <tbody>
+                  {Object.entries(a.perStage).map(([op, s]) => (
+                    <tr key={op}>
+                      <td><code>{op}</code></td>
+                      <td>{s.calls}</td>
+                      <td>{s.tokensIn.toLocaleString()}</td>
+                      <td>{s.tokensOut.toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
+          {t1.metrics.passesPerFeature && Object.keys(t1.metrics.passesPerFeature).length > 0 && (
+            <p className="dim small" style={{ margin: '8px 0 0' }}>
+              cycles per feature: {Object.entries(t1.metrics.passesPerFeature).map(([f, n]) => `${f}:${n}`).join(' · ')}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Prompt Log — every submission to this project's queue, demarcated epochs. */}
+      {epochs.length > 0 && (
+        <details className="eventlog card" style={{ marginBottom: 14 }}>
+          <summary><b>Prompt log</b> — {epochs.length} epoch{epochs.length === 1 ? '' : 's'}</summary>
+          <div className="logbody" style={{ maxHeight: '38vh', overflow: 'auto', marginTop: 8 }}>
+            {epochs.map((ep, epIdx) => (
+              <div key={epIdx} style={{ marginBottom: epIdx < epochs.length - 1 ? 12 : 0 }}>
+                <div className="logrow tone-accent" style={{ borderTop: epIdx ? '1px solid var(--line)' : undefined, paddingTop: epIdx ? 8 : 0 }}>
+                  <span className="logts">#{epIdx + 1}</span>
+                  <span className="loglabel">
+                    {new Date(ep.ts).toLocaleString()}{ep.model ? ` · ${ep.model}` : ''}
+                  </span>
+                </div>
+                {ep.prompt.split('\n').map((line, li) => (
+                  <div key={li} className="logrow tone-neutral">
+                    <span className="logts" style={{ minWidth: 30, textAlign: 'right' }}>{li + 1}</span>
+                    <span className="loglabel" style={{ color: 'var(--ink)', whiteSpace: 'pre-wrap' }}>{line || '\u00a0'}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button className="ghostbtn" onClick={onClose}>Back</button>
+        {t1?.running && (
+          <button
+            className="clearall"
+            title="The current LLM draw finishes, then the run stops and is saved as cancelled"
+            onClick={() => {
+              if (confirm('Cancel this job? The current draw finishes, then the run stops.')) onCancel();
+            }}
+          >
+            Cancel Job
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function readInstalledExt(): boolean {
+  if (window.__RHA_EXT__?.version) return true;
   const raw = document.documentElement.dataset.rhaExt;
   if (raw) {
     try {
-      const j = JSON.parse(raw) as { version?: string; hash?: string };
-      if (j.version) return { version: j.version, hash: j.hash };
+      const j = JSON.parse(raw) as { version?: string; extensionId?: string };
+      if (j.version) {
+        // Hydrate the messaging handle from the dataset: the content script's
+        // postMessage fires at document_start, BEFORE React mounts its
+        // listener — without this the extension id is never learned and
+        // extSendMessage can't reach the extension.
+        window.__RHA_EXT__ = { ...window.__RHA_EXT__, version: j.version, extensionId: j.extensionId };
+        return true;
+      }
     } catch { /* ignore */ }
   }
-  return null;
+  return false;
 }
 
-type ExtStatus = 'unknown' | 'absent' | 'match' | 'mismatch' | 'corrupted';
+type ExtStatus = 'unknown' | 'present' | 'outdated' | 'absent';
+
+function cmpSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
 
 export function App() {
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -432,43 +906,79 @@ export function App() {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [extStatus, setExtStatus] = useState<ExtStatus>('unknown');
   const [extBannerDismissed, setExtBannerDismissed] = useState(false);
+  const [controlOpen, setControlOpen] = useState(false);
+  const [advancedMode, setAdvancedMode] = useState(false);
+  const [supBanner, setSupBanner] = useState<string | null>(null);
+  const [extRt, setExtRt] = useState<ExtRuntime | null>(null);
+  const [t1, setT1] = useState<Tier1Status | null>(null);
+  const [t1Open, setT1Open] = useState(false);
+  const [webRuns, setWebRuns] = useState<{
+    id: string; ts: string; title: string; problems: number | null;
+    error?: string | null; prompt?: string | null; projectId?: string | null;
+    parentId?: string | null; model?: string | null;
+  }[]>([]);
   const notifiedRef = useRef(new Set<string>()); // `${jobId}:${phase}`
 
-  useEffect(() => { void api<Meta>('/api/meta').then(setMeta).catch(() => {}); }, []);
+  const refreshMeta = useCallback(async () => {
+    try {
+      const m = await api<Meta>('/api/meta');
+      setMeta(m);
+      if (m.providers?.advancedMode != null) setAdvancedMode(!!m.providers.advancedMode);
+      return m;
+    } catch { return null; }
+  }, []);
 
-  // Extension mismatch: compare shipped meta vs injected signal from content script.
+  useEffect(() => {
+    void refreshMeta().then(m => {
+      if (m?.autopilotDefault) setAutopilot(true);
+    });
+  }, [refreshMeta]);
+
+  // Meta polls so badge reflects provider Set Active without a full reload.
+  useEffect(() => {
+    const t = setInterval(() => void refreshMeta(), 2500);
+    return () => clearInterval(t);
+  }, [refreshMeta]);
+
+  // Part T: presence + version skew (outdated still counts as present/operational).
   useEffect(() => {
     let cancelled = false;
-    let shipped: ExtMeta | null = null;
     let sawInstalled = false;
+    let bundledVersion: string | null = null;
+
+    // Version truth comes from THIS origin — the distribution point. Hosted:
+    // the statically published meta; local: the engine's route. Never via
+    // API_BASE (the hosted site would ask the user's local engine, whose
+    // cached copy can be older than what production serves).
+    void fetch('/api/extension/meta')
+      .then(r => (r.ok ? (r.json() as Promise<{ version?: string }>) : null))
+      .then(m => { bundledVersion = m?.version ?? null; })
+      .catch(() => { bundledVersion = null; });
 
     const evaluate = (allowAbsent: boolean) => {
-      if (!shipped || cancelled) return;
-      const installed = readInstalledExt();
-      if (!installed) {
-        if (allowAbsent && !sawInstalled) setExtStatus('absent');
+      if (cancelled) return;
+      const installed = window.__RHA_EXT__?.version;
+      if (installed) {
+        sawInstalled = true;
+        if (bundledVersion && cmpSemver(installed, bundledVersion) < 0) {
+          setExtStatus('outdated');
+        } else {
+          setExtStatus('present');
+        }
         return;
       }
-      sawInstalled = true;
-      if (installed.hash && shipped.hash && installed.hash !== shipped.hash) {
-        setExtStatus('corrupted');
+      if (readInstalledExt()) {
+        sawInstalled = true;
+        setExtStatus('present');
         return;
       }
-      if (installed.version === shipped.version) {
-        setExtStatus('match');
-        return;
-      }
-      setExtStatus(cmpSemver(installed.version, shipped.version) < 0 ? 'mismatch' : 'match');
+      if (allowAbsent && !sawInstalled) setExtStatus('absent');
     };
 
-    void api<ExtMeta>('/api/extension/meta')
-      .then(m => { shipped = m; evaluate(false); })
-      .catch(() => { if (!cancelled) setExtStatus('absent'); });
-
     const onMsg = (ev: MessageEvent) => {
-      const d = ev.data as { type?: string; source?: string; version?: string; hash?: string } | null;
+      const d = ev.data as { type?: string; source?: string; version?: string; hash?: string; extensionId?: string } | null;
       if (!d || d.type !== 'rha-ext-meta' || d.source !== 'rha-provider-vault' || !d.version) return;
-      window.__RHA_EXT__ = { version: d.version, hash: d.hash };
+      window.__RHA_EXT__ = { version: d.version, hash: d.hash, extensionId: d.extensionId };
       evaluate(false);
     };
     window.addEventListener('message', onMsg);
@@ -488,6 +998,41 @@ export function App() {
     };
   }, []);
 
+  // Web runtime: when the extension is present, poll its state so the app
+  // works with NO local engine — the extension is the runtime then.
+  useEffect(() => {
+    if (extStatus !== 'present' && extStatus !== 'outdated') return;
+    let stop = false;
+    const tick = () => {
+      void extSendMessage<ExtRuntime>({ action: 'tier1:meta' })
+        .then(r => { if (!stop) setExtRt(r); })
+        .catch(() => { if (!stop) setExtRt(null); });
+      void extSendMessage<{ runs: typeof webRuns }>({ action: 'tier1:runs' })
+        .then(r => { if (!stop) setWebRuns(r.runs ?? []); })
+        .catch(() => { /* older extension build — no run persistence yet */ });
+    };
+    tick();
+    const t = setInterval(tick, 2500);
+    return () => { stop = true; clearInterval(t); };
+  }, [extStatus]);
+
+  // A run is active (started from the site OR the popup): open the live view.
+  useEffect(() => {
+    if (extRt?.running) setT1Open(true);
+  }, [extRt?.running]);
+
+  // Live event feed while a web-runtime compile is on screen.
+  useEffect(() => {
+    if (!t1Open) return;
+    let stop = false;
+    const tick = () => void extSendMessage<Tier1Status>({ action: 'tier1:status' })
+      .then(r => { if (!stop) setT1(r); })
+      .catch(() => { /* popup/SW churn — keep last state */ });
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => { stop = true; clearInterval(t); };
+  }, [t1Open]);
+
   const refresh = useCallback(async () => {
     setJobs(await api<Job[]>('/api/jobs'));
   }, []);
@@ -501,26 +1046,42 @@ export function App() {
     return () => clearInterval(t);
   }, [refresh]);
 
-  // Browser notifications for opted-in jobs (terminal + gate phases), only when tab is hidden.
+  // Browser notifications: every pipeline stage switch notifies; gates and
+  // terminal phases (the user is being prompted) notify even with the tab
+  // focused. Routine switches only fire while the tab is hidden.
   useEffect(() => {
-    if (!document.hidden) return;
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     for (const j of jobs) {
-      if (!isNotifyEnabled(j.id)) continue;
-      if (!NOTIFY_PHASES.has(j.phase)) continue;
       const key = `${j.id}:${j.phase}`;
       if (notifiedRef.current.has(key)) continue;
+      const prompting = NOTIFY_PHASES.has(j.phase) || j.phase.startsWith('awaiting-');
+      if (!prompting && !document.hidden) { notifiedRef.current.add(key); continue; }
       notifiedRef.current.add(key);
       try {
         new Notification(`RHA Wrapper — ${jobDisplayTitle(j)}`, {
-          body: notifyBody(j),
+          body: prompting ? `⚠ input needed: ${notifyBody(j)}` : notifyBody(j),
           tag: key,
         });
       } catch { /* ignore */ }
     }
   }, [jobs]);
 
+  // Ask for notification permission on the FIRST user gesture (a bare
+  // page-load request is auto-denied by modern browsers).
+  useEffect(() => {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'default') return;
+    const ask = () => { void Notification.requestPermission(); };
+    window.addEventListener('click', ask, { once: true });
+    return () => window.removeEventListener('click', ask);
+  }, []);
+
   const active = jobs.find(j => j.id === activeId) ?? null;
+
+  // ANY process underway anywhere — engine job computing (gate-waits are user
+  // decisions, not processes) or a web-runtime compile — locks new submissions.
+  const TERMINAL = ['complete', 'failed', 'interrupted', 'insufficient-input'];
+  const anyBusy = !!extRt?.running
+    || jobs.some(j => !TERMINAL.includes(j.phase) && !j.phase.startsWith('awaiting-'));
 
   const onNotifyNewChange = async (on: boolean) => {
     setNotifyDenied(false);
@@ -542,6 +1103,21 @@ export function App() {
 
   const createJob = async () => {
     if (!prompt.trim()) return;
+    // Web runtime: no engine — compile inside the extension.
+    if (!meta && extRt?.active && extRt.unlocked) {
+      setBusy(true);
+      try {
+        await extSendMessage({ action: 'tier1:run', payload: { prompt } });
+        setPrompt('');
+        setT1(null);
+        setT1Open(true);
+      } catch (e) {
+        alert(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     setBusy(true);
     try {
       const job = await api<Job>('/api/jobs', { method: 'POST', body: JSON.stringify({ prompt, autopilot }) });
@@ -549,34 +1125,57 @@ export function App() {
       setPrompt('');
       await refresh();
       setActiveId(job.id);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
 
-  const showExtBanner = !extBannerDismissed && (extStatus === 'absent' || extStatus === 'mismatch' || extStatus === 'corrupted');
+  const showExtBanner = !extBannerDismissed && (extStatus === 'absent' || extStatus === 'outdated');
+  const brandInner = (
+    <>
+      <img className="brandmark" src="/logo.svg" alt="RHA Wrapper" width="42" height="42" />
+      <h1>
+        RHA<span>Wrapper</span>
+        {meta?.legacy ? <>{' '}<em className="legacy">Legacy</em></> : null}
+      </h1>
+    </>
+  );
+  const aboutHref = meta?.canonical ? '/landing.html' : 'https://rha.software/';
+  const privacyHref = meta?.canonical ? '/privacy.html' : 'https://rha.software/privacy.html';
+  const external = !meta?.canonical;
+  const connectedModel = !!(meta?.connected && meta.model);
+  const opProv = meta?.providers?.operators?.[0] ?? meta?.providers?.operator;
+  const op2 = meta?.providers?.operators?.[1];
+  const supProv = meta?.providers?.supervisor;
+  const showTwoAgents = !!(advancedMode && supProv?.connected && opProv?.connected);
 
   return (
     <div className="shell">
       <aside className="side">
-        <a className="brand" href="/landing.html" title="RHA Wrapper — about">
-          <img className="brandmark" src="/logo.svg" alt="RHA Wrapper" width="42" height="42" />
-          <h1>
-            RHA<span>Wrapper</span>
-            {meta?.legacy ? <>{' '}<em className="legacy">Legacy</em></> : null}
-          </h1>
-        </a>
+        {meta?.canonical ? (
+          <a className="brand" href="/landing.html" title="RHA Wrapper — about">{brandInner}</a>
+        ) : (
+          <div className="brand brand-inert" title="RHA Wrapper">{brandInner}</div>
+        )}
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
         {showExtBanner && (
           <div className="extbanner" role="status">
             <span>
-              {extStatus === 'corrupted'
-                ? 'Provider Vault extension looks corrupted — '
-                : extStatus === 'mismatch'
-                  ? 'A newer Provider Vault extension is available — '
-                  : 'Provider Vault extension not detected — '}
-              <a href="/api/extension.zip" download>Download</a>
-              {' '}→ then reload it at chrome://extensions.
+              {extStatus === 'outdated' ? (
+                <>
+                  A newer Provider Vault is available —{' '}
+                  <a href="/api/extension.zip" download>Download</a>
+                  {' '}→ reload at chrome://extensions. (Still detected — non-blocking.)
+                </>
+              ) : (
+                <>
+                  Provider Vault extension not detected —{' '}
+                  <a href="/api/extension.zip" download>Download</a>
+                  {' '}→ then load it at chrome://extensions.
+                </>
+              )}
             </span>
             <button type="button" className="extbanner-x" aria-label="Dismiss" onClick={() => setExtBannerDismissed(true)}>×</button>
           </div>
@@ -588,13 +1187,55 @@ export function App() {
             <code> rha-wrapper-live</code> server for real generation.
           </div>
         )}
-        {meta && !meta.mock && !meta.local && <div className="livebadge">live · {meta.model}</div>}
-        {meta?.local && <div className="localbadge">local · {meta.model}</div>}
+        {!meta?.mock && showTwoAgents && (
+          <div className="rolebadges">
+            <div className="supbadge" title="Supervisor — encode / IR / escalations">
+              supervisor · {supProv!.label || supProv!.model} · {supProv!.kind}
+            </div>
+            <div className="opbadge" title="Operator — build / repair">
+              operator · {opProv!.label || opProv!.model} · {opProv!.kind}
+              {op2?.connected ? ` + ${op2.label || op2.model}` : ''}
+            </div>
+          </div>
+        )}
+        {!meta?.mock && !showTwoAgents && connectedModel && meta?.kind === 'local' && (
+          <div className="localbadge">local · {meta.model}</div>
+        )}
+        {!meta?.mock && !showTwoAgents && connectedModel && meta?.kind !== 'local' && (
+          <div className="livebadge">cloud · {meta!.model}</div>
+        )}
+        {!meta && extRt?.active && extRt.unlocked && (
+          <div className="localbadge">
+            web · {extRt.active.model || extRt.active.name} · extension runtime
+          </div>
+        )}
+        {!meta && extRt && !extRt.unlocked && (
+          <div className="dimbadge">vault locked — open Provider Vault and unlock it</div>
+        )}
+        {!meta && extRt && extRt.unlocked && !extRt.active && (
+          <div className="dimbadge">no provider assigned — open Provider Vault → Assign role</div>
+        )}
+        {!meta?.mock && !connectedModel && !(extRt && (!meta)) && (
+          <div className="dimbadge">no model connected — open Provider Vault → Set Active</div>
+        )}
+        {supBanner && (
+          <div className="supbanner" role="status">
+            {supBanner}
+            <button type="button" className="extbanner-x" aria-label="Dismiss" onClick={() => setSupBanner(null)}>×</button>
+          </div>
+        )}
         <textarea
           value={prompt}
-          placeholder="Paste your feature spec (author it in your LLM of choice — ChatGPT, Claude, …). One feature per line: observable behavior + edge cases. V1 builds logic, not design."
+          placeholder={anyBusy
+            ? 'Locked — a process is underway. New submissions unlock when it finishes.'
+            : 'Paste your feature spec (author it in your LLM of choice — ChatGPT, Claude, …). One feature per line: observable behavior + edge cases. V1 builds logic, not design.'}
+          disabled={anyBusy}
+          style={anyBusy ? { opacity: 0.45 } : undefined}
           onChange={e => setPrompt(e.target.value)}
         />
+        <button type="button" className="ghostbtn ctrlbtn" onClick={() => setControlOpen(true)}>
+          Control Panel
+        </button>
         <label className="autochk" title="No hard stops: input gate, IR approval and build approval become recorded ledger decisions; escalations ride to the final report for post-hoc authentication.">
           <input type="checkbox" checked={autopilot} onChange={e => setAutopilot(e.target.checked)} />
           ⚡ Unsupervised E2E — no approval gates
@@ -610,31 +1251,164 @@ export function App() {
         {notifyDenied && (
           <p className="notifydeny dim small">Notifications blocked in this browser — enable them in site settings to use this.</p>
         )}
-        <button className="primary" disabled={busy || !prompt.trim()} onClick={() => void createJob()}>
-          {busy ? 'Encoding…' : 'Compile'}
+        <button
+          className="primary"
+          disabled={busy || anyBusy || !prompt.trim() || (!connectedModel && !meta?.mock && !(!meta && extRt?.active && extRt.unlocked))}
+          style={anyBusy ? { opacity: 0.45 } : undefined}
+          title={anyBusy ? 'A process is underway — new submissions unlock when it finishes' : undefined}
+          onClick={() => void createJob()}
+        >
+          {busy ? 'Encoding…' : anyBusy ? 'Process underway…' : 'Compile'}
         </button>
-        <ExtensionGuide />
+        <ExtensionGuide status={extStatus} />
+        {!meta?.canonical && (
+          <AttachProject onAttached={async id => { await refresh(); setActiveId(id); }} />
+        )}
         <JobList
           jobs={jobs}
           activeId={activeId}
           onSelect={setActiveId}
           onChanged={refresh}
         />
+        {(webRuns.length > 0 || extRt?.running) && (
+          <div className="webruns">
+            <h3 className="sechead" style={{ margin: '10px 0 4px' }}>Web runs</h3>
+            {extRt?.running && (
+              <button
+                type="button"
+                className="ghostbtn"
+                style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 4, fontSize: 12 }}
+                onClick={() => setT1Open(true)}
+              >
+                ⟳ compiling now…
+                <span style={{ color: 'var(--dim)', marginLeft: 6 }}>click to watch</span>
+              </button>
+            )}
+            {(() => {
+              // Group runs into project queues: root run founds a project;
+              // continuations stack beneath it, oldest first (submission order).
+              const groups = new Map<string, typeof webRuns>();
+              for (const r of webRuns) {
+                const k = r.projectId || r.id;
+                groups.set(k, [...(groups.get(k) ?? []), r]);
+              }
+              return [...groups.entries()].map(([pid, runs]) => {
+                const queue = [...runs].reverse(); // index is newest-first
+                return (
+                  <div key={pid} style={{ marginBottom: 8 }}>
+                    <div style={{ fontSize: 11, color: 'var(--dim)', margin: '2px 0' }}>
+                      {queue[0].title}{queue.length > 1 ? ` — ${queue.length} runs` : ''}
+                    </div>
+                    {queue.map((r, i) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        className="ghostbtn"
+                        title={r.prompt || ''}
+                        style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 3, fontSize: 12 }}
+                        onClick={() => void extSendMessage({ action: 'tier1:open', runId: r.id })
+                          .then(() => { setT1(null); setT1Open(true); })
+                          .catch(e => alert(e instanceof Error ? e.message : String(e)))}
+                      >
+                        #{i + 1} {(r.prompt || r.title).slice(0, 34)}{(r.prompt || r.title).length > 34 ? '…' : ''}
+                        <span style={{ color: 'var(--dim)', marginLeft: 6 }}>
+                          {new Date(r.ts).toLocaleTimeString()}
+                          {r.error ? ' · failed' : r.problems ? ` · ${r.problems} problems` : ' · clean'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        )}
         <ShareButton />
         <div className="footlinks">
-          <a href="/landing.html">about</a>
+          <a href={aboutHref} {...(external ? { target: '_blank', rel: 'noreferrer' } : {})}>about</a>
           <span>·</span>
-          <a href="/privacy.html">privacy</a>
+          <a href={privacyHref} {...(external ? { target: '_blank', rel: 'noreferrer' } : {})}>privacy</a>
           <span>·</span>
-          <a href="/admin">admin</a>
+          {/* Hosted: admin lives on the user's local engine, not on Pages. */}
+          <a href={`${API_BASE}/admin`}>admin</a>
           <span>·</span>
-          <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
-          {meta?.version ? <><span>·</span><span className="footver">{meta.version}</span></> : null}
+          <a href="https://polyformproject.org/licenses/shield/1.0.0" target="_blank" rel="noreferrer">PolyForm Shield 1.0.0</a>
+          {meta?.version ? (
+            <><span>·</span><span className="footver">{meta.version}</span></>
+          ) : window.__RHA_EXT__?.version ? (
+            <><span>·</span><span className="footver" title="Provider Vault extension version">vault {window.__RHA_EXT__.version}</span></>
+          ) : null}
         </div>
       </aside>
       <main className="main">
-        {active ? <JobView job={active} onChange={refresh} /> : <Empty />}
+        {t1Open ? (
+          <Tier1View
+            t1={t1}
+            epochs={(() => {
+              const pid = t1?.projectId || t1?.id;
+              if (!pid) return t1?.prompt ? [{ ts: new Date().toISOString(), model: t1.model, prompt: t1.prompt }] : [];
+              const chain = webRuns
+                .filter(r => (r.projectId || r.id) === pid && r.prompt)
+                .slice().reverse(); // index is newest-first
+              const eps = chain.map(r => ({ ts: r.ts, model: r.model, prompt: r.prompt! }));
+              if (t1?.prompt && !chain.some(r => r.id === t1.id)) {
+                eps.push({ ts: t1.events?.[0]?.ts ?? new Date().toISOString(), model: t1.model, prompt: t1.prompt });
+              }
+              return eps;
+            })()}
+            pipelineEpochs={(() => {
+              const pid = t1?.projectId || t1?.id;
+              if (!pid) {
+                return t1?.id
+                  ? [{ id: t1.id, ts: t1.events?.[0]?.ts ?? new Date().toISOString(), model: t1.model, isCurrent: true }]
+                  : [];
+              }
+              const chain = webRuns
+                .filter(r => (r.projectId || r.id) === pid)
+                .slice().reverse(); // oldest first
+              const eps: Tier1PipelineEpoch[] = chain.map(r => ({
+                id: r.id,
+                ts: r.ts,
+                model: r.model,
+                isCurrent: !!t1?.id && r.id === t1.id,
+              }));
+              if (t1?.id && !eps.some(e => e.id === t1.id)) {
+                eps.push({
+                  id: t1.id,
+                  ts: t1.events?.[0]?.ts ?? new Date().toISOString(),
+                  model: t1.model,
+                  isCurrent: true,
+                });
+              }
+              return eps;
+            })()}
+            busy={anyBusy}
+            onExport={() => void extSendMessage({ action: 'tier1:export' }).catch(e =>
+              alert(e instanceof Error ? e.message : String(e)))}
+            onContinue={text => void extSendMessage({
+              action: 'tier1:run',
+              payload: { prompt: text, continueFrom: t1?.id },
+            }).then(() => setT1(null))
+              .catch(e => alert(e instanceof Error ? e.message : String(e)))}
+            onCancel={() => void extSendMessage({ action: 'tier1:cancel' }).catch(e =>
+              alert(e instanceof Error ? e.message : String(e)))}
+            onClose={() => setT1Open(false)}
+          />
+        ) : active ? <JobView job={active} onChange={refresh} /> : <Empty />}
       </main>
+      {controlOpen && (
+        <ControlPanel
+          meta={meta}
+          onClose={() => { setControlOpen(false); void refreshMeta(); }}
+          onActivated={kind => {
+            if (kind === 'supervisor') {
+              setSupBanner('Supervisor is live — assign its provider in Provider Vault and pick behavior toggles in Control Panel.');
+            } else if (kind === 'supervisor-off') {
+              setSupBanner(null);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -864,6 +1638,24 @@ function JobList({ jobs, activeId, onSelect, onChanged }: {
               </strong>
             )}
             <div className="jobitem-foot">
+              <button
+                type="button"
+                className={'jobflag' + (j.starred ? ' on' : '')}
+                title={j.starred ? 'Unstar' : 'Star (bookmark)'}
+                onClick={e => {
+                  e.stopPropagation();
+                  void api(`/api/jobs/${j.id}`, { method: 'PATCH', body: JSON.stringify({ starred: !j.starred }) }).then(() => onChanged());
+                }}
+              >★</button>
+              <button
+                type="button"
+                className={'jobflag pin' + (j.pinned ? ' on' : '')}
+                title={j.pinned ? 'Unpin project' : 'Pin as living project'}
+                onClick={e => {
+                  e.stopPropagation();
+                  void api(`/api/jobs/${j.id}`, { method: 'PATCH', body: JSON.stringify({ pinned: !j.pinned }) }).then(() => onChanged());
+                }}
+              >📌</button>
               <em className={'phase p-' + j.phase}>{phaseLabel(j.phase)}</em>
               <span className="jobts">{fmtTime(j.createdAt)}</span>
               <button
@@ -894,10 +1686,21 @@ function CopyChip({ text, label }: { text: string; label?: string }) {
   );
 }
 
-function ExtensionGuide() {
+function ExtensionGuide({ status }: { status: ExtStatus }) {
+  const chip =
+    status === 'present' ? (
+      <p className="extstatus ok">✓ Provider Vault extension detected.</p>
+    ) : status === 'outdated' ? (
+      <p className="extstatus warn">⚠ Extension detected but outdated — download a newer build (still operational).</p>
+    ) : status === 'absent' ? (
+      <p className="extstatus bad">✗ Not detected — follow the steps below.</p>
+    ) : (
+      <p className="extstatus dim">Checking for the Provider Vault extension…</p>
+    );
   return (
     <details className="extguide">
       <summary>🔐 Setup — install the extension FIRST</summary>
+      {chip}
       <p className="extnote">
         The Provider Vault extension holds your keys (encrypted) and points this app at your model.
         Install it before compiling anything.
@@ -933,6 +1736,47 @@ function ExtensionGuide() {
   );
 }
 
+function AttachProject({ onAttached }: { onAttached: (id: string) => Promise<void> }) {
+  const [folder, setFolder] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const attach = async () => {
+    if (!folder.trim()) return;
+    setBusy(true); setMsg('');
+    try {
+      const r = await api<{ ok: boolean; id: string; warning?: string }>('/api/projects/attach', {
+        method: 'POST',
+        body: JSON.stringify({ path: folder.trim() }),
+      });
+      setMsg(r.warning ? `attached (${r.warning})` : 'attached ✓');
+      await onAttached(r.id);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+  };
+  return (
+    <details className="extguide">
+      <summary>📁 Attach project folder</summary>
+      <p className="extnote">
+        Open a previously synced project (<b>full</b> sync — carries the substrate + git history).
+        RHA re-attaches to its ledger; new prompts and edits continue the same provenance chain.{' '}
+        <a className="wikilink" href="/wiki/deploy-sync.html" target="_blank" rel="noreferrer">wiki</a>
+      </p>
+      <input
+        type="text"
+        value={folder}
+        placeholder="/absolute/path/to/project"
+        onChange={e => setFolder(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter') void attach(); }}
+      />
+      <button type="button" className="ghostbtn" disabled={busy || !folder.trim()} onClick={() => void attach()}>
+        {busy ? 'Attaching…' : 'Attach'}
+      </button>
+      {msg && <p className="extnote">{msg}</p>}
+    </details>
+  );
+}
+
 function Empty() {
   return (
     <div className="empty">
@@ -951,7 +1795,8 @@ function phaseLabel(p: string): string {
     created: 'starting', encoding: 'encoding features', 'generating-ir': 'generating IR',
     'awaiting-ir-approval': 'IR ready — review', building: 'building',
     'awaiting-build-approval': 'build ready — review', healing: 'applying RHA',
-    complete: 'complete', failed: 'failed', 'insufficient-input': 'input insufficient — revise',
+    complete: 'complete', failed: 'failed', interrupted: 'interrupted — resume',
+    'insufficient-input': 'input insufficient — revise',
   } as Record<string, string>)[p] ?? p;
 }
 
@@ -961,7 +1806,7 @@ function JobView({ job, onChange }: { job: Job; onChange: () => Promise<void> })
 
   useEffect(() => {
     setEvents([]);
-    const es = new EventSource(`/api/jobs/${job.id}/events`);
+    const es = new EventSource(`${API_BASE}/api/jobs/${job.id}/events`);
     esRef.current = es;
     es.onmessage = m => {
       const ev = JSON.parse(m.data) as JobEvent;
@@ -981,6 +1826,10 @@ function JobView({ job, onChange }: { job: Job; onChange: () => Promise<void> })
     await api(`/api/jobs/${job.id}/approve`, { method: 'POST', body: JSON.stringify({ gate }) });
     await onChange();
   };
+  const resume = async () => {
+    await api(`/api/jobs/${job.id}/resume`, { method: 'POST', body: '{}' });
+    await onChange();
+  };
 
   return (
     <div>
@@ -994,15 +1843,34 @@ function JobView({ job, onChange }: { job: Job; onChange: () => Promise<void> })
       <Stepper step={step} phase={job.phase} />
       <OverallBar pct={overall} eta={eta} phase={job.phase} />
       {job.error && <div className="error">✕ {job.error}</div>}
+      {job.phase === 'interrupted' && (
+        <div className="card gap">
+          <p className="stagenote">
+            This run was interrupted mid-phase. The workspace and ledger are intact — resume continues
+            from the last completed stage without redoing healed nodes.
+          </p>
+          <button className="primary big" onClick={() => void resume()}>Resume run</button>
+        </div>
+      )}
 
       {job.phase === 'insufficient-input' && job.promptAssessment && (
         <InputGateStage assessment={job.promptAssessment} prompt={job.prompt} jobId={job.id} onChange={onChange} />
       )}
       {job.irEscalations?.length > 0 && <IrEscalations items={job.irEscalations} />}
-      {job.phase !== 'insufficient-input' && step === 1 && <IrStage job={job} events={events} byFeature={byFeature} onApprove={() => void approve('ir')} />}
-      {step === 2 && <BuildStage job={job} events={events} byFeature={byFeature} onApprove={() => void approve('build')} />}
-      {step === 3 && <HealingStage events={events} />}
+      {job.phase !== 'insufficient-input' && job.phase !== 'interrupted' && step === 1 && <IrStage job={job} events={events} byFeature={byFeature} onApprove={() => void approve('ir')} />}
+      {job.phase !== 'interrupted' && step === 2 && <BuildStage job={job} events={events} byFeature={byFeature} onApprove={() => void approve('build')} />}
+      {job.phase !== 'interrupted' && step === 3 && <HealingStage events={events} />}
       {step === 4 && job.report && <ReportStage job={job} />}
+      {(job.phase === 'complete' || job.phase === 'interrupted') && job.spec && job.manifest && (
+        job.pinned || job.phase === 'complete'
+          ? <ProjectWorkspace job={job} onChange={onChange} />
+          : <RecomputePanel job={job} onChange={onChange} />
+      )}
+      {job.scaffoldWarning && (
+        <div className="error" style={{ marginTop: 12 }}>
+          ✕ {job.scaffoldWarning}
+        </div>
+      )}
 
       <EventLog events={events} startTs={job.createdAt} defaultOpen={TERMINAL.has(job.phase)} />
     </div>
@@ -1028,25 +1896,71 @@ function Stepper({ step, phase }: { step: number; phase: string }) {
 
 // --- IR-level escalations (partial success) ----------------------------------
 
-function IrEscalations({ items }: { items: { featureId: string; featureName: string; diagnostics: string[] }[] }) {
+type Escalation = {
+  featureId: string;
+  featureName: string;
+  diagnostics: string[];
+  gate?: 'spec' | 'stub' | 'ir';
+  collateralOf?: string;
+};
+
+const GATE_COPY: Record<'spec' | 'stub' | 'ir', { title: (n: number) => string; note: string }> = {
+  spec: {
+    title: n => `⚠ ${n} feature(s) escalated at the SPEC gate`,
+    note: 'The feature definition itself could not validate (contract/structural). These never reached test-suite generation — their diagnostics are spec-level, not suite failures.',
+  },
+  stub: {
+    title: n => `⚠ ${n} feature(s) escalated at the STUB gate`,
+    note: 'The feature’s interface contract could not compile or could not grow to satisfy its callers. Dependent suites were blocked by the contract, not by their own defects.',
+  },
+  ir: {
+    title: n => `⚠ ${n} feature(s) escalated at the IR gate`,
+    note: 'These test suites could not conform to the frozen interface stubs within the bounded budget (including fresh decorrelated draws). Suites are independent, so each was excluded alone — the rest froze and built.',
+  },
+};
+
+function IrEscalations({ items }: { items: Escalation[] }) {
+  const collateral = items.filter(e => e.collateralOf);
+  const byGate = (g: 'spec' | 'stub' | 'ir') =>
+    items.filter(e => (e.gate ?? 'ir') === g && !e.collateralOf);
   return (
     <div className="iresc">
-      <h3 className="sechead">⚠ {items.length} feature(s) escalated at the IR gate — the rest of the run proceeded</h3>
-      <p className="stagenote">
-        These features&apos; test suites could not be made to conform to the interface stubs within the
-        bounded budget. Because suites are independent given the frozen stubs, each was excluded
-        individually and the remaining features were frozen and built — one stuck feature no longer
-        fails the whole job. Each is recorded in the ledger.
-      </p>
-      {items.map(e => (
-        <div className="card gap" key={e.featureId}>
-          <div className="cardhead"><b>{e.featureId}</b> {e.featureName}</div>
-          <details>
-            <summary>{e.diagnostics.length} finding(s)</summary>
-            <ul>{e.diagnostics.slice(0, 12).map((d, i) => <li key={i}><code>{d}</code></li>)}</ul>
-          </details>
+      {(['spec', 'stub', 'ir'] as const).map(g => {
+        const group = byGate(g);
+        if (!group.length) return null;
+        return (
+          <div key={g}>
+            <h3 className="sechead">{GATE_COPY[g].title(group.length)} — the rest of the run proceeded</h3>
+            <p className="stagenote">{GATE_COPY[g].note} Each is recorded in the ledger.</p>
+            {group.map(e => (
+              <div className="card gap" key={e.featureId}>
+                <div className="cardhead"><b>{e.featureId}</b> {e.featureName}</div>
+                <details>
+                  <summary>{e.diagnostics.length} finding(s)</summary>
+                  <ul>{e.diagnostics.slice(0, 12).map((d, i) => <li key={i}><code>{d}</code></li>)}</ul>
+                </details>
+              </div>
+            ))}
+          </div>
+        );
+      })}
+      {collateral.length > 0 && (
+        <div>
+          <h3 className="sechead">◦ {collateral.length} feature(s) excluded as collateral — no defect of their own</h3>
+          <p className="stagenote">
+            These depended on an escalated feature and could not build without it. They were not
+            attempted and are not failures; restoring the feature they depend on restores them.
+          </p>
+          {collateral.map(e => (
+            <div className="card gap" key={e.featureId}>
+              <div className="cardhead">
+                <b>{e.featureId}</b> {e.featureName}
+                <span className="dim"> — dependent of {e.collateralOf}</span>
+              </div>
+            </div>
+          ))}
         </div>
-      ))}
+      )}
     </div>
   );
 }
@@ -1080,7 +1994,10 @@ function InputGateStage({ assessment, prompt, jobId, onChange }: {
   assessment: PromptAssessment; prompt: string; jobId: string; onChange: () => Promise<void>;
 }) {
   const [copied, setCopied] = useState(false);
-  const [busy, setBusy] = useState<'reassess' | 'override' | null>(null);
+  const [busy, setBusy] = useState<'reassess' | 'approve' | null>(null);
+  const [selected, setSelected] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(assessment.deficiencies.map(d => [d.aspect, true])),
+  );
   const query = buildResolverQuery(prompt, assessment);
   const copy = () => {
     void navigator.clipboard.writeText(query).then(() => {
@@ -1088,16 +2005,32 @@ function InputGateStage({ assessment, prompt, jobId, onChange }: {
       setTimeout(() => setCopied(false), 1800);
     });
   };
+  const selectedNames = assessment.deficiencies.map(d => d.aspect).filter(a => selected[a]);
   const reassess = async () => {
     setBusy('reassess');
     try { await api(`/api/jobs/${jobId}/reassess`, { method: 'POST' }); await onChange(); }
     catch (e) { alert(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
   };
-  const override = async () => {
-    if (!confirm(`Override the gate and build anyway? You are authenticating that these ${assessment.deficiencies.length} flagged feature(s) are acceptable. The decision is recorded in the ledger.`)) return;
-    setBusy('override');
-    try { await api(`/api/jobs/${jobId}/override`, { method: 'POST' }); await onChange(); }
-    catch (e) { alert(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
+  const approveSelected = async (all: boolean) => {
+    const names = all ? assessment.deficiencies.map(d => d.aspect) : selectedNames;
+    if (!names.length) { alert('Select at least one feature to accept.'); return; }
+    if (!confirm(
+      `Proceed on best-effort intent for:\n\n${names.map(n => `• ${n}`).join('\n')}\n\n`
+      + `No re-probe — these ${names.length} feature(s) are marked clear and the run continues `
+      + (all || names.length === assessment.deficiencies.length
+        ? 'to encode → IR → authenticate → RHA.'
+        : `(${assessment.deficiencies.length - names.length} still open).`)
+      + `\nSpot-check recommended — intent cannot be recovered downstream.`,
+    )) return;
+    setBusy('approve');
+    try {
+      await api(`/api/jobs/${jobId}/gate/approve`, {
+        method: 'POST',
+        body: JSON.stringify(all ? { all: true } : { features: names }),
+      });
+      await onChange();
+    } catch (e) { alert(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(null); }
   };
   return (
     <section>
@@ -1106,22 +2039,9 @@ function InputGateStage({ assessment, prompt, jobId, onChange }: {
       </div>
       <p className="stagenote">
         RHA compiles feature-demarcated specifications; it does not synthesize natural language into
-        procedures. Convergence criteria are human-defined and exist at the feature level. The gate
-        found intent it would have to guess — but you don&apos;t have to answer these yourself.
-        No tokens were spent building on a guess.
-      </p>
-      <div className="gatelevers">
-        <button className="primary" disabled={busy !== null} onClick={() => void reassess()}>
-          {busy === 'reassess' ? 'Re-evaluating…' : '↻ Re-evaluate (push back — resample the judge)'}
-        </button>
-        <button className="ghostbtn" disabled={busy !== null} onClick={() => void override()}>
-          {busy === 'override' ? 'Overriding…' : '⏵ Override & build anyway'}
-        </button>
-      </div>
-      <p className="stagenote small">
-        <b>Re-evaluate</b> reruns the per-feature judge (it resamples — borderline features may clear).
-        <b> Override</b> proceeds to build on your authentication; the decision is recorded in the ledger.
-        Or clarify below and recompile.
+        procedures. The gate found intent it would have to guess. Accepting a feature proceeds on
+        <b> best-effort intent</b> (spot-check recommended) — that cannot be recovered downstream.
+        No tokens were spent building on a guess yet.
       </p>
       {assessment.featuresIdentified.length > 0 && (
         <>
@@ -1131,14 +2051,46 @@ function InputGateStage({ assessment, prompt, jobId, onChange }: {
           </ul>
         </>
       )}
-      <h3 className="sechead">Open decisions — the human layer</h3>
-      {assessment.deficiencies.map((d, i) => (
-        <div className="card gap" key={i}>
-          <div className="cardhead"><b>{d.aspect}</b></div>
-          <p>{d.issue}</p>
-          <p className="gatequestion">? {d.question}</p>
-        </div>
-      ))}
+      <h3 className="sechead">Open features — accept / auto-requalify</h3>
+      <p className="stagenote small">
+        Checking a box assigns that feature id/name as accepted for this run. Approving does
+        <b> not</b> re-probe the model.
+      </p>
+      {assessment.deficiencies.map((d, i) => {
+        const verdict = assessment.verdicts?.find(v => v.name === d.aspect);
+        return (
+          <div className="card gap" key={i}>
+            <label className="autochk" style={{ marginBottom: 8 }}>
+              <input
+                type="checkbox"
+                checked={!!selected[d.aspect]}
+                onChange={e => setSelected(s => ({ ...s, [d.aspect]: e.target.checked }))}
+              />
+              <b>accept / auto-requalify — {d.aspect}</b>
+            </label>
+            <p>{d.issue}</p>
+            {verdict?.assertion?.trim()
+              ? <p className="stagenote small">Derived assertion: <code>{verdict.assertion}</code></p>
+              : <p className="gatequestion">? {d.question}</p>}
+          </div>
+        );
+      })}
+      <div className="gatelevers">
+        <button className="primary" disabled={busy !== null || selectedNames.length === 0} onClick={() => void approveSelected(false)}>
+          {busy === 'approve' ? 'Accepting…' : `Accept selected (${selectedNames.length}) — proceed on best-effort intent`}
+        </button>
+        <button className="ghostbtn" disabled={busy !== null} onClick={() => void approveSelected(true)}>
+          Accept all open features
+        </button>
+        <button className="ghostbtn" disabled={busy !== null} onClick={() => void reassess()}>
+          {busy === 'reassess' ? 'Looking again…' : '↻ Look again (re-probe)'}
+        </button>
+      </div>
+      <p className="stagenote small">
+        <b>Accept</b> marks features clear with zero new LLM calls, then continues (encode → IR → authenticate → RHA).
+        <b> Look again</b> re-enumerates and re-probes unresolved features (token burn).
+        Or clarify below and recompile.
+      </p>
       <h3 className="sechead">Don&apos;t know the answers? Hand them to any LLM.</h3>
       <p className="stagenote">
         Copy the query below, paste it into Claude, ChatGPT, or whatever model you have open. It will
@@ -1167,7 +2119,8 @@ function IrStage({ job, events, byFeature, onApprove }: { job: Job; events: JobE
           <p className="stagenote">
             The prompt was encoded into {job.spec?.features.length} feature nodes; each received a frozen test
             suite derived from the spec alone — no implementation exists yet. Approving assigns this contract
-            to development. The suites below become read-only.
+            ({job.spec?.features.map(f => `${f.id} ${f.name}`).join('; ') || 'no features'})
+            to development → then authenticate → then RHA heals failures. The suites below become read-only.
           </p>
           <div className="cards">
             {job.spec?.features.map(f => {
@@ -1197,7 +2150,7 @@ function IrStage({ job, events, byFeature, onApprove }: { job: Job; events: JobE
               );
             })}
           </div>
-          <button className="primary big" onClick={onApprove}>Approve IR contract → build</button>
+          <button className="primary big" onClick={onApprove}>Approve IR contract → authenticate → RHA</button>
         </>
       )}
     </section>
@@ -1213,11 +2166,19 @@ function BuildStage({ job, events, byFeature, onApprove }: { job: Job; events: J
     return (job.spec?.features ?? []).map(f => ({ feature: f, result: byId.get(f.id) ?? null }));
   }, [job]);
   const inFlight = [...events].reverse().find(e => e.kind === 'build-feature');
+  const totals = useMemo(() => {
+    let features = 0, failing = 0;
+    for (const r of job.buildResults) {
+      features++;
+      failing += r.failed;
+    }
+    return { features, failing };
+  }, [job.buildResults]);
   return (
     <section>
       <p className="stagenote">
         Each feature is generated against its frozen suite and authenticated immediately. Failures are
-        recorded as error nodes in the supergit ledger — RHA will sweep them after approval.
+        recorded as error nodes — approving does not finalize or ship; RHA runs a bounded healing pass next.
       </p>
       <table className="authtable">
         <thead><tr><th>node</th><th>feature</th><th>progress</th><th>authentication</th></tr></thead>
@@ -1253,7 +2214,14 @@ function BuildStage({ job, events, byFeature, onApprove }: { job: Job; events: J
         </tbody>
       </table>
       {job.phase === 'awaiting-build-approval' && (
-        <button className="primary big" onClick={onApprove}>Approve → apply RHA</button>
+        <>
+          <p className="stagenote">
+            <b>{totals.features} features authenticated · {totals.failing} tests failing.</b>{' '}
+            Approving does not finalize — RHA runs a bounded healing pass on all failures next.
+            Proceed to RHA.
+          </p>
+          <button className="primary big" onClick={onApprove}>Proceed to RHA healing</button>
+        </>
       )}
     </section>
   );
@@ -1329,11 +2297,188 @@ function ReportStage({ job }: { job: Job }) {
           <span className="dltext"><b>LLM I/O trace</b><small>.jsonl · exact prompts + raw responses</small></span>
         </a>
       </div>
+      <FolderSyncPanel jobId={job.id} />
       <p className="stagenote">
         Artifact lives at <code>{job.workspaceDir}</code>. Never wholly regenerated —
         modifications were bounded to
         {' '}{r.filesTouchedByRha.length > 0 ? r.filesTouchedByRha.join(', ') : 'no files (built clean)'}.
       </p>
+    </section>
+  );
+}
+
+/** Sync deployable files into the Provider Vault granted folder (no zip). */
+function FolderSyncPanel({ jobId }: { jobId: string }) {
+  const [status, setStatus] = useState<{ hasHandle: boolean; folderName: string | null; granted: boolean; error?: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
+  const [synced, setSynced] = useState(false);
+
+  useEffect(() => {
+    void getDeployFolderStatus().then(setStatus);
+  }, []);
+
+  const run = async () => {
+    setBusy(true); setResult(''); setSynced(false);
+    try {
+      const r = await syncJobToDeployFolder(jobId);
+      if (r.ok) {
+        setSynced(true);
+        setResult(`synced → ${r.folderName}: ${r.written} written, ${r.skipped} unchanged`);
+      } else {
+        setResult(r.error ?? 'sync failed');
+      }
+      setStatus(await getDeployFolderStatus());
+    } catch (e) {
+      setResult(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="card gap" style={{ marginTop: 12 }}>
+      <h3 className="sechead">Sync to local folder</h3>
+      <p className="stagenote">
+        Writes deployable files into the folder granted in Provider Vault options
+        (write-only, single folder). Works on localhost and rha.software — no zip download.
+        {status?.folderName ? <> Current grant: <code>{status.folderName}</code>.</> : <> No folder granted yet.</>}
+      </p>
+      <button className="primary" disabled={busy} onClick={() => void run()}>
+        {busy ? 'Syncing…' : synced ? 'Synced ✓ — sync again' : 'Sync to folder'}
+      </button>
+      {result && <p className="stagenote small">{result}</p>}
+      {status?.error && !status.hasHandle && (
+        <p className="stagenote small">Open the extension options page to choose a deploy folder.</p>
+      )}
+    </div>
+  );
+}
+
+/** Part U2 — pinned/complete project: add features OR edit (O4). */
+function ProjectWorkspace({ job, onChange }: { job: Job; onChange: () => void | Promise<void> }) {
+  const [intent, setIntent] = useState<'add' | 'edit'>('edit');
+  const [addPrompt, setAddPrompt] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+
+  const add = async () => {
+    if (!addPrompt.trim()) return;
+    setBusy(true); setMsg('');
+    try {
+      await api(`/api/jobs/${job.id}/add-features`, {
+        method: 'POST',
+        body: JSON.stringify({ prompt: addPrompt.trim() }),
+      });
+      setMsg('adding features — only newcomers are frozen/built; existing suites stay byte-identical');
+      setAddPrompt('');
+      await onChange();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <section className="card gap" style={{ marginTop: 16 }}>
+      <h3 className="sechead">
+        Project workspace {job.pinned ? <span className="autobadge">pinned</span> : null}
+      </h3>
+      <p className="stagenote">
+        Iterate in place — add new features or edit an existing one (O4 subtree recompute).
+        Benefit holds only while work stays inside RHA.
+      </p>
+      <div className="gatelevers">
+        <button type="button" className={intent === 'add' ? 'primary' : 'ghostbtn'} onClick={() => setIntent('add')}>Add features</button>
+        <button type="button" className={intent === 'edit' ? 'primary' : 'ghostbtn'} onClick={() => setIntent('edit')}>Edit feature</button>
+      </div>
+      {intent === 'add' ? (
+        <>
+          <textarea
+            rows={4}
+            value={addPrompt}
+            placeholder="Describe NEW capabilities to append (existing features stay frozen)."
+            onChange={e => setAddPrompt(e.target.value)}
+            style={{ width: '100%', font: 'inherit' }}
+          />
+          <button className="primary" disabled={busy || !addPrompt.trim()} onClick={() => void add()}>
+            {busy ? 'Adding…' : 'Add to project'}
+          </button>
+          {msg && <p className="stagenote small">{msg}</p>}
+        </>
+      ) : (
+        <RecomputePanel job={job} onChange={onChange} />
+      )}
+    </section>
+  );
+}
+
+function RecomputePanel({ job, onChange }: { job: Job; onChange: () => void | Promise<void> }) {
+  const features = job.spec?.features ?? [];
+  const [featureId, setFeatureId] = useState(features[0]?.id ?? '');
+  const selected = features.find(f => f.id === featureId) ?? features[0];
+  const [description, setDescription] = useState(selected?.description ?? '');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    const f = features.find(x => x.id === featureId);
+    if (f) setDescription(f.description);
+  }, [featureId, job.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!features.length) return null;
+
+  const run = async () => {
+    if (!selected) return;
+    setBusy(true); setMsg('');
+    try {
+      const nextFeatures = features.map(f =>
+        f.id === selected.id ? { ...f, description } : f,
+      );
+      await api(`/api/jobs/${job.id}/recompute`, {
+        method: 'POST',
+        body: JSON.stringify({
+          featureId: selected.id,
+          spec: { title: job.spec!.title, prompt: job.prompt, features: nextFeatures },
+        }),
+      });
+      setMsg(`recompute of ${selected.id} started — suite re-freeze + rebuild; dependents healed via RHA`);
+      await onChange();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <section className="card gap" style={{ marginTop: 16 }}>
+      <h3 className="sechead">Recompute subtree</h3>
+      <p className="stagenote">
+        Edit one feature&apos;s spec text, then re-freeze and rebuild only that feature.
+        Dependents are re-healed by RHA (escalated if they can&apos;t conform) — never silently rebuilt.
+        All other suites and code stay byte-identical.
+      </p>
+      <label className="ctrlfield">
+        <span>feature</span>
+        <select value={selected?.id} onChange={e => setFeatureId(e.target.value)}>
+          {features.map(f => (
+            <option key={f.id} value={f.id}>{f.id} — {f.name}</option>
+          ))}
+        </select>
+      </label>
+      <label className="ctrlfield">
+        <span>description</span>
+        <textarea
+          rows={4}
+          value={description}
+          onChange={e => setDescription(e.target.value)}
+          style={{ width: '100%', font: 'inherit' }}
+        />
+      </label>
+      <button
+        className="primary"
+        disabled={busy || !selected || description === selected.description}
+        onClick={() => void run()}
+      >
+        {busy ? 'Recomputing…' : `Recompute subtree (${selected?.id})`}
+      </button>
+      {msg && <p className="stagenote small">{msg}</p>}
     </section>
   );
 }
@@ -1353,6 +2498,8 @@ function MetricsPanel({ calls }: { calls: LlmCall[] }) {
   if (!calls.length) return null;
   const ops: LlmCall['op'][] = ['encode', 'ir', 'build', 'repair', 'fixStub'];
   const t = usageTotals(calls);
+  const roles = ['operator', 'supervisor', 'pool'] as const;
+  const hasRoles = calls.some(c => c.role && c.role !== 'operator');
   return (
     <>
       <h3 className="sechead">Token expenditure</h3>
@@ -1385,7 +2532,332 @@ function MetricsPanel({ calls }: { calls: LlmCall[] }) {
           </tr>
         </tbody>
       </table>
+      {hasRoles && (
+        <>
+          <h3 className="sechead">By agent role</h3>
+          <table className="authtable">
+            <thead><tr><th>role</th><th>calls</th><th>input</th><th>output</th><th>share</th><th>est. cost</th></tr></thead>
+            <tbody>
+              {roles.map(role => {
+                const sub = calls.filter(c => (c.role ?? 'operator') === role);
+                if (!sub.length) return null;
+                const s = usageTotals(sub);
+                const share = t.input + t.output > 0
+                  ? Math.round(((s.input + s.output) / (t.input + t.output)) * 100)
+                  : 0;
+                return (
+                  <tr key={role}>
+                    <td><code className={role === 'supervisor' ? 'role-sup' : 'role-op'}>{role}</code></td>
+                    <td>{s.calls}</td>
+                    <td>{fmtTokens(s.input)}</td>
+                    <td>{fmtTokens(s.output)}</td>
+                    <td>{share}%</td>
+                    <td>{s.priced ? '$' + s.cost.toFixed(2) : '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </>
+      )}
     </>
+  );
+}
+
+function ControlPanel({ meta, onClose, onActivated }: {
+  meta: Meta | null;
+  onClose: () => void;
+  onActivated?: (kind: 'supervisor' | 'supervisor-off') => void;
+}) {
+  // Canonical defaults (mirrors the engine's defaultsFromEnv) — the knobs are
+  // ALWAYS populated, even before /api/config answers or with no engine at all.
+  const KNOB_DEFAULTS: Record<string, number | string> = {
+    swarmWidth: 3, maxPasses: 20, maxEpisodes: 50, maxAttempts: 25,
+    stallLimit: 2, gateRounds: 3, swarmTempCeiling: 1.0, effort: 'xhigh',
+  };
+  const [cfg, setCfg] = useState<Record<string, unknown> | null>(null);
+  const [roleKnobs, setRoleKnobs] = useState<Record<string, Record<string, unknown>>>({});
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [advanced, setAdvanced] = useState(!!meta?.providers?.advancedMode);
+  const [ops, setOps] = useState(Math.max(1, meta?.providers?.operators?.filter(o => o?.connected).length || 1));
+  const [supOn, setSupOn] = useState(!!meta?.providers?.supervisor?.connected || !!meta?.providers?.supervisorEnabled);
+  const [modes, setModes] = useState(meta?.providers?.supervisorModes ?? {
+    resolveIr: true, resolveAllFailures: false, resolveEscalationsOnly: true,
+  });
+
+  useEffect(() => {
+    void api<{ effective: Record<string, unknown>; roles?: Record<string, Record<string, unknown>> }>('/api/config')
+      .then(r => {
+        setCfg(r.effective);
+        setRoleKnobs(r.roles ?? {});
+      }).catch(() => {});
+  }, []);
+
+  const save = async () => {
+    if (!cfg) return;
+    setBusy(true); setMsg('');
+    try {
+      await api('/api/config', { method: 'POST', body: JSON.stringify(cfg) });
+      for (const [role, knobs] of Object.entries(roleKnobs)) {
+        if (knobs && Object.keys(knobs).length) {
+          await api(`/api/config/roles/${role}`, { method: 'POST', body: JSON.stringify(knobs) });
+        }
+      }
+      await api('/api/providers/advanced', { method: 'POST', body: JSON.stringify({ enabled: advanced }) });
+      await api('/api/providers/modes', { method: 'POST', body: JSON.stringify(modes) });
+      if (supOn && !meta?.providers?.supervisor?.connected) onActivated?.('supervisor');
+      setMsg('saved — takes effect on the next job');
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+  };
+
+  const restore = async () => {
+    setBusy(true); setMsg('');
+    try {
+      await api('/api/config/reset', { method: 'POST', body: '{}' });
+      await api('/api/providers/reset', { method: 'POST', body: '{}' });
+      setAdvanced(false); setOps(1); setSupOn(false);
+      setMsg('restored to Solo defaults');
+      const c = await api<{ effective: Record<string, unknown> }>('/api/config');
+      setCfg(c.effective);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+  };
+
+  const num = (k: string, label: string, min: number, max: number, step = 1) => (
+    <label className="ctrlfield" key={k}>
+      <span>{label} <a className="wikilink" href={`/wiki/${k === 'swarmTempCeiling' ? 'swarm-temp' : k.replace(/([A-Z])/g, '-$1').toLowerCase()}.html`} target="_blank" rel="noreferrer">wiki</a></span>
+      <input
+        type="number" min={min} max={max} step={step}
+        value={Number(cfg?.[k] ?? KNOB_DEFAULTS[k])}
+        onChange={e => setCfg(c => ({ ...c, [k]: Number(e.target.value) }))}
+      />
+    </label>
+  );
+
+  const roleDial = (role: string, title: string, color: string) => {
+    const knobs = roleKnobs[role] ?? {};
+    const setK = (k: string, v: string) =>
+      setRoleKnobs(m => {
+        const next = { ...(m[role] ?? {}) } as Record<string, unknown>;
+        // 0 or blank = default: the override is REMOVED and the agent inherits.
+        if (v === '' || Number(v) === 0) delete next[k];
+        else next[k] = Number(v);
+        return { ...m, [role]: next };
+      });
+    const defaultOf = (k: string) => cfg?.[k] ?? KNOB_DEFAULTS[k];
+    const hasOverrides = Object.keys(knobs).length > 0;
+    return (
+      <div style={{ border: `1px solid ${color}`, borderRadius: 8, padding: '10px 12px', marginTop: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <b style={{ color }}>{title}</b>
+          <button
+            type="button"
+            className="ghostbtn"
+            style={{ fontSize: 11, padding: '2px 10px' }}
+            disabled={!hasOverrides}
+            title="Clear every override — this agent inherits all defaults"
+            onClick={() => setRoleKnobs(m => ({ ...m, [role]: {} }))}
+          >
+            Defaults
+          </button>
+        </div>
+        <div className="ctrlgrid">
+          {(['swarmWidth', 'maxPasses', 'maxEpisodes', 'maxAttempts', 'stallLimit', 'gateRounds'] as const).map(k => (
+            <label className="ctrlfield" key={k}>
+              <span>{k}</span>
+              <input
+                type="number"
+                value={knobs[k] != null ? Number(knobs[k]) : ''}
+                placeholder={`${defaultOf(k)} — default`}
+                onChange={e => setK(k, e.target.value)}
+              />
+            </label>
+          ))}
+          <label className="ctrlfield">
+            <span>swarm temp</span>
+            <input
+              type="number" step={0.05} min={0.2} max={1}
+              value={knobs.swarmTempCeiling != null ? Number(knobs.swarmTempCeiling) : ''}
+              placeholder={`${defaultOf('swarmTempCeiling')} — default`}
+              onChange={e => setK('swarmTempCeiling', e.target.value)}
+            />
+          </label>
+          <label className="ctrlfield">
+            <span>effort</span>
+            <select
+              value={String(knobs.effort ?? '')}
+              onChange={e => setRoleKnobs(m => {
+                const next = { ...(m[role] ?? {}) } as Record<string, unknown>;
+                if (e.target.value === '') delete next.effort;
+                else next.effort = e.target.value;
+                return { ...m, [role]: next };
+              })}
+            >
+              <option value="">{String(defaultOf('effort'))} — default</option>
+              {['low', 'medium', 'high', 'xhigh', 'max'].map(e => <option key={e} value={e}>{e}</option>)}
+            </select>
+          </label>
+        </div>
+        <p className="stagenote small" style={{ margin: '6px 0 0' }}>blank or 0 = default (inherits the global value shown in grey)</p>
+      </div>
+    );
+  };
+
+  // The activate toggle lives in the HEADER so a deactivated card can still be
+  // turned on (a toggle inside the collapsed body is unreachable — the bug this
+  // fixes). Knobs render only inside the card boundary, only when active.
+  const card = (
+    title: string,
+    color: string,
+    wiki: string,
+    body: React.ReactNode,
+    active: boolean,
+    onToggle?: (on: boolean) => void,
+  ) => (
+    <div className={'agentcard' + (active ? '' : ' dimmed')} style={{ borderColor: color }}>
+      <div className="agentcard-head" style={{ color }}>
+        {onToggle ? (
+          <label className="autochk" style={{ color }}>
+            <input type="checkbox" checked={active} onChange={e => onToggle(e.target.checked)} />
+            <b>{title}</b>
+          </label>
+        ) : (
+          <b>{title}</b>
+        )}
+        <a className="wikilink" href={`/wiki/${wiki}.html`} target="_blank" rel="noreferrer">wiki</a>
+      </div>
+      {active ? body : <p className="stagenote small">deactivated — toggle to enable</p>}
+    </div>
+  );
+
+  return (
+    <div className="ctrlmodal" role="dialog" aria-modal="true">
+      <div className="ctrlpanel">
+        <header className="ctrlhead">
+          <h2>Control Panel <a className="wikilink" href="/wiki/index.html" target="_blank" rel="noreferrer">Wiki</a></h2>
+          <button type="button" className="ghostbtn" onClick={onClose}>Close</button>
+        </header>
+        <p className="stagenote">
+          Advanced Mode is opt-in. Off = Solo Operator (today&apos;s path). Same runtime-config store as the owner admin.
+        </p>
+        <label className="autochk">
+          <input type="checkbox" checked={advanced} onChange={e => setAdvanced(e.target.checked)} />
+          Advanced Mode
+        </label>
+        {advanced && (
+          <>
+            <h3 className="sechead">Agent Roster</h3>
+            {card('Operator(s)', 'var(--ok)', 'operator', (
+              <>
+                <label className="ctrlfield">
+                  <span>count (1–2)</span>
+                  <select value={ops} onChange={e => setOps(Number(e.target.value))}>
+                    <option value={1}>1 — Solo / Failsafe</option>
+                    <option value={2}>2 — dual operators (work-stealing)</option>
+                  </select>
+                </label>
+                <p className="stagenote small">
+                  Op0: {meta?.providers?.operators?.[0]?.label || meta?.providers?.operator?.label || 'assign in Vault'}
+                  {ops === 2 ? ` · Op1: ${meta?.providers?.operators?.[1]?.label || 'assign in Vault'}` : ''}
+                </p>
+                {roleDial('operator', 'Operator 0 — knobs', 'var(--ok)')}
+                {ops === 2 && roleDial('operator1', 'Operator 1 — knobs', 'var(--ok)')}
+              </>
+            ), true)}
+            {card('Supervisor', 'var(--frost)', 'supervisor', (
+              <>
+                <label className="autochk"><input type="checkbox" checked={modes.resolveIr} onChange={e => setModes(m => ({ ...m, resolveIr: e.target.checked }))} /> Resolves Test Suite IR then hands off</label>
+                <label className="autochk"><input type="checkbox" checked={modes.resolveAllFailures} onChange={e => setModes(m => ({ ...m, resolveAllFailures: e.target.checked, resolveEscalationsOnly: e.target.checked || m.resolveEscalationsOnly }))} /> Resolves ALL Operator failures</label>
+                <label className="autochk"><input type="checkbox" checked={modes.resolveEscalationsOnly} onChange={e => setModes(m => ({ ...m, resolveEscalationsOnly: e.target.checked }))} /> Resolves ONLY Operator escalations</label>
+                {modes.resolveAllFailures && modes.resolveEscalationsOnly && (
+                  <p className="stagenote small">“All failures” includes escalations — both on is fine; all-failures wins.</p>
+                )}
+                <p className="stagenote small">Provider: {meta?.providers?.supervisor?.label || 'assign role supervisor in Vault'}</p>
+                {roleDial('supervisor', 'Supervisor — knobs', 'var(--frost)')}
+              </>
+            ), supOn, on => {
+              setSupOn(on);
+              onActivated?.(on ? 'supervisor' : 'supervisor-off');
+            })}
+          </>
+        )}
+        {/* In Advanced Mode every knob lives INSIDE its role card (per-role
+            config). The global grid renders only for Solo — otherwise knobs
+            appear to float beneath a deactivated card, outside its boundary. */}
+        {advanced ? (
+          <p className="stagenote small">Runtime knobs are per-agent in Advanced Mode — tune them inside each roster card above.</p>
+        ) : (
+        <>
+        <h3 className="sechead">Runtime knobs (Solo) <a className="wikilink" href="/wiki/index.html" target="_blank" rel="noreferrer">wiki</a></h3>
+        {cfg && (
+          <div className="ctrlgrid">
+            {num('swarmWidth', 'swarm width (1–8)', 1, 8)}
+            {num('maxPasses', 'max passes (1–100)', 1, 100)}
+            {num('maxEpisodes', 'max episodes (1–200)', 1, 200)}
+            {num('maxAttempts', 'max attempts (1–100)', 1, 100)}
+            {num('stallLimit', 'stall limit (1–10)', 1, 10)}
+            {num('gateRounds', 'gate rounds (1–10)', 1, 10)}
+            {num('swarmTempCeiling', 'swarm temp ceiling (0.2–1.0)', 0.2, 1, 0.05)}
+            <label className="ctrlfield">
+              <span>effort <a className="wikilink" href="/wiki/effort.html" target="_blank" rel="noreferrer">wiki</a></span>
+              <select
+                value={String(cfg.effort ?? 'xhigh')}
+                onChange={e => setCfg(c => ({ ...c, effort: e.target.value }))}
+              >
+                {['low', 'medium', 'high', 'xhigh', 'max'].map(e => <option key={e} value={e}>{e}</option>)}
+              </select>
+            </label>
+          </div>
+        )}
+        </>
+        )}
+        <h3 className="sechead">Deploy sync (V1)</h3>
+        <p className="stagenote">
+          On build success / recompute, the LOCAL ENGINE copies deployable files into this folder (incremental). Leave blank to disable.
+          {!meta && ' Requires the local engine — web-runtime compiles export their repository from the run view instead.'}
+        </p>
+        {cfg && (
+          <div className="ctrlgrid">
+            <label className="ctrlfield" style={{ gridColumn: '1 / -1' }}>
+              <span>output directory</span>
+              <input
+                type="text"
+                value={String(cfg.outputDir ?? '')}
+                placeholder="/absolute/path/to/deploy"
+                onChange={e => setCfg(c => ({ ...c, outputDir: e.target.value }))}
+              />
+            </label>
+            <label className="ctrlfield">
+              <span>sync mode <a className="wikilink" href="/wiki/deploy-sync.html" target="_blank" rel="noreferrer">wiki</a></span>
+              <select
+                value={String(cfg.syncMode ?? 'full')}
+                onChange={e => setCfg(c => ({ ...c, syncMode: e.target.value }))}
+              >
+                <option value="full">full — portable project (code + tests + .supergit + git history)</option>
+                <option value="deployable">deployable — production push (code + tests only)</option>
+              </select>
+            </label>
+            <p className="stagenote small" style={{ gridColumn: '1 / -1' }}>
+              Full is the default: the folder carries the complete substrate, so any later RHA
+              session can re-attach and keep working on it. Deployable strips the scaffolding for
+              a production target — that copy is not re-attachable.
+            </p>
+          </div>
+        )}
+        <div className="gatelevers" style={{ marginTop: 16 }}>
+          <button className="primary" disabled={busy || !cfg} onClick={() => void save()}>
+            {busy ? 'Saving…' : 'Save'}
+          </button>
+          <button className="ghostbtn" disabled={busy} onClick={() => void restore()}>Restore to Defaults</button>
+          <button className="ghostbtn" onClick={onClose}>Cancel</button>
+        </div>
+        {msg && <p className="stagenote small">{msg}</p>}
+      </div>
+    </div>
   );
 }
 

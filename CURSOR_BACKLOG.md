@@ -79,7 +79,7 @@ Order: 1 → 6 are self-contained and low-risk. 7 is the big subsystem — do it
 **Behavior.**
 - Keep the secret-slug admin for the **owner** (distribution controls — item 7). Add a **user-facing** admin view at a stable path (e.g. `/admin`) that shows **telemetry only** (the six counters + daily trend) — no distribution controls, no extension override.
 - Telemetry is per-instance and local (`data/telemetry.json`), so exposing it to that instance's user leaks nothing — it's their own numbers.
-- Footer: `about · privacy · admin · CC BY 4.0`.
+- Footer: `about · privacy · admin · PolyForm Shield 1.0.0`.
 
 **Acceptance.** Clicking `admin` shows the six counters + daily trend; distribution controls appear ONLY on the secret owner slug.
 
@@ -139,3 +139,50 @@ Do **not** write this until item 7 is built and working. Then add a "Run it loca
 - A clone with `ORIGIN_URL` pointed at an owner instance sees an update **only after** the owner approves the fleet upgrade; applying it verifies the hash and keeps the prior version in `patches/`.
 - Reverting to a prior patch flips the brand to **RHAWrapper Legacy** (yellow/orange) until updated forward again.
 - No path executes unverified downloaded code.
+
+---
+
+## 8. Tier1View (web-compile run view): verify & re-implement the full spec
+
+**Context.** These features were implemented and deployed (site asset `index-*` from deploy `0babecd3`, extension 1.7.3) but Andy reports them missing in the app — treat this as the authoritative spec, verify what's actually in `web/src/App.tsx` → `Tier1View`, and (re)implement anything absent or regressed. Some items may already be present in source but reverted by a later edit — reconcile, don't duplicate.
+
+**Files.** `web/src/App.tsx` (`Tier1View`, `Tier1Status`, `Tier1Metrics`, `t1Tone`), `extension/offscreen.js` + `extension/background.js` (only if the cancel/metrics message channels are missing — they exist as of ext 1.7.3: `tier1:cancel`, live `metrics` on `tier1:status`).
+
+**Element order (fixed, Andy's spec):**
+1. Header row: `Web compile` + run id (`.jid`) + status chip — `ongoing project` (frost `.supbadge`, when `projectId !== id`) vs `fresh build` (green `.livebadge`).
+2. Caption, white (`var(--ink)`), NON-italic, `fontSize 12`, clauses separated by **purple dots** (`var(--accent)`):
+   `Corpus from rha.software · compute via your Provider Vault LLM · the artifact is a real git repository, downloadable when the run completes.`
+3. **Live pulse line** (only while `t1.running`), ticking every 1s: `⟳ elapsed Xs · last event Ys ago` color-coded (ok / warn >4min "long draw in progress (slow model pass, not a hang)" / bad >15min "possibly hung; check LM Studio") **plus live metrics inline**: cycles, total tokens with in/out split, LLM calls, substrate fixes (0 tok). This line is the "crack to watch" — keep it dense.
+4. **Prompt Box** — ONLY when run complete (`t1.summary && !t1.running`): a `.card` with summary line (title, N features · N suites frozen), problems in `.error` if any, `Download repository (.zip)` primary button, then "Continue this project" textarea + `Compile into project` button (both disabled + 0.45 opacity while `busy` — the global anyBusy lock).
+5. **Pipeline Log** — collapsible `<details className="eventlog card">`, open while running or until summary exists; rows are `.logrow tone-*` via `t1Tone` (encode/done=accent, gate/ir/build ok-or-warn, auth green when N/N, red when 0/N or crashed, rha=warn/bad), `.logts` relative timestamps; auto-scroll to tail; summary shows FULL event count (no 60-cap — extension sends full history since 1.6.1).
+6. **Run metrics** — `.card`, renders BOTH live (with pulsing `· live` marker) and after completion: headline strip (elapsed s, cycles, bugs patched/observed with red remaining, LLM calls, tokens total + in/out, substrate fixes (0 tokens), repairs · fresh draws · IR surgeries) THEN **modular per-agent boxes**: iterate `metrics.agents[]` (green-bordered box per agent: id, model label, calls, tokens, per-stage table stage/calls/in/out). One `operator` agent today; the array is the multi-agent contract. Fallback for old runs: synthesize one agent from flat `perStage`. Cycles-per-feature line at the bottom (`F1:4 · F2:1 …`).
+7. **Prompt Log** — collapsible `<details className="eventlog card">`, collapsed by default, summary `Prompt log — N epochs`. Content = the project's prompt QUEUE, oldest first, one **epoch** per submission, clearly demarcated:
+   - Epoch header row (`.logrow tone-accent`, top border between epochs): `#N` in the gutter, then `<timestamp toLocaleString()> · <model>` (model recorded per run since ext 1.5.7; older runs omit it).
+   - Prompt body: one `.logrow tone-neutral` per line with **line numbers in the left gutter** (dim, right-aligned, restart at 1 per epoch), text in `var(--ink)`, `pre-wrap`.
+   - Epochs come from `webRuns` filtered by `projectId` (prop `epochs`), plus the in-flight run's prompt appended if unsaved.
+8. Bottom row (flex, gap 8): **Back** (`.ghostbtn`) and — ONLY while `t1.running` — **Cancel Job** (`.clearall` red style) with `confirm('Cancel this job? The current draw finishes, then the run stops.')` → sends `{ action: 'tier1:cancel' }` to the extension (cooperative: current LLM draw completes, run stops, saved as `cancelled by user`, submission lock releases).
+
+**Addendum (Andy, 2026-07-25, supersedes item 5's plain log where they conflict): Pipeline Log gets the same epoch demarcation as the Prompt Log.**
+- The Pipeline Log must open with an epoch header row (`.logrow tone-accent`): `#N · <run timestamp toLocaleString()> · <model>` — same style as the Prompt Log headers — before that run's event rows. Even for a single-epoch project, the current run's log starts with its own header (timestamp + model stamp).
+- When the view shows a CONTINUED project (multiple epochs), prior runs' event blocks stack above the current one, each under its own `#N · ts · model` header with a top border between epochs, oldest first — the pipeline history reads as the same queue the Prompt Log shows.
+- Data: the current run's events come from `tier1:status`; prior runs' events live in their saved records (`tier1Run:<id>` in chrome.storage, `events` field). Add a read-only `tier1:record { runId } → { events, ts, model }` action in background.js (storage lives in the SW; do NOT hydrate the offscreen runtime for this — hydration would clobber the live run). Lazy-load prior epochs when the details element opens, cache in component state.
+- Keep auto-scroll pinned to the tail (the live epoch).
+
+**Verify after:** `npx tsc -p tsconfig.web.json` has no NEW errors (pre-existing `Escalation` duplicates are a separate item), app boots (`#root` renders — a missing helper function here has previously shipped a blank page), `npm run build:web`, deploy.
+
+---
+
+## AUDIT — 2026-07-25 (implementations vs. items above; verified against source)
+
+| Item | Status | Notes |
+|---|---|---|
+| 1 Job search/sort | ✅ DONE, to spec | Boolean query (`-`negation, quoted phrases), 5 sort modes, localStorage prefs — all present. |
+| 2 Notification toggle | ✅ DONE, then **SUPERSEDED** | Newer instruction (2026-07-25): notify on EVERY stage switch; gates/terminal notify even when tab visible (`⚠ input needed:` prefix); permission requested on first click. **Do NOT re-implement item 2 as written — it would regress the newer behavior.** Web-runtime runs additionally notify via chrome.notifications (extension). |
+| 3 Provider presets | ✅ DONE, exceeded + amended | Spec's presets + GLM + Kimi. Amendments since: key field ALWAYS visible (optional for local — never hidden, hiding was sticky-buggy); "RHA Server URL" replaced by **RHA Runtime** dropdown (web default / local advanced); web-mode activation verifies the provider endpoint directly (`providers:verify`), no server POST. Treat the item's table as historical. |
+| 4 User admin at /admin | ✅ DONE | `createUserAdminRouter` at `/admin`; owner slug separate; footer link is now `${API_BASE}/admin` (hosted site → local engine). |
+| 5 Extension mismatch | ✅ DONE + hardened | Also statically published at `/api/extension/meta` on Pages (build-webzips) so the HOSTED site flags stale vaults; check is origin-relative (never via API_BASE); content script matches `*.rha.software`. |
+| 6 Landing self-update section | ✅ DONE | Written after item 7 existed, per the constraint. |
+| 7 Distribution subsystem | ✅ DONE | 5-deep `patches/` ring (`PATCH_RING_DEPTH=5`); owner admin Revert lists all retained snapshots; landing copy matches. |
+| 8 Tier1View | ✅ DONE (verify+build) | Spec order restored; Pipeline Log epoch headers + `tier1:record` lazy-load of prior runs; full event count. Pre-existing `Escalation` `tsc -p tsconfig.web.json` duplicates remain a separate cleanup (do not block deploys). |
+
+**New since the backlog was written (context for future items, not tasks):** Tier 1 web runtime (extension-hosted pipeline: corpus fetch, in-browser authenticate via sandboxed micro-vitest, RHA convergence ladder, substrate w/ mechanical fixes + lessons, run persistence + project queues, git-repo export), deployed via Cloudflare Pages with edge-fresh `/api/*`. Ground-rule delta: `sucrase`, `isomorphic-git`, `fflate` were added as deps for Tier 1 (the "no new deps" rule predates that subsystem).
