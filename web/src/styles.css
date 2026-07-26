@@ -341,6 +341,14 @@ a { color: var(--accent); }
 .tone-warn  .loglabel { color: #d9a441; }
 .tone-accent .loglabel { color: var(--accent); font-weight: 600; }
 .tone-neutral .loglabel { color: var(--dim); }
+/* SET 37i — dim is explicit (deferrals / evidence); alias of neutral. */
+.tone-dim .loglabel { color: var(--dim); }
+.evidence-line.tone-neutral { color: var(--dim); }
+.evidence-line.tone-bad { color: var(--bad); }
+.evidence-strata { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+/* SET 37i — dim = deferrals / evidence / honest substrate (eventTone). */
+.tone-dim .loglabel { color: var(--dim); opacity: 0.85; }
+.evidence-strata { margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 
 /* SET 19 — Admin metrics grid */
 .admin-view { max-width: 100%; }

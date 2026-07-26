@@ -67,6 +67,8 @@ function emptyMetrics(partial?: Partial<Tier1Metrics>): Tier1Metrics {
     permImproved: 0,
     superbufferDraws: 0,
     superbufferWins: 0,
+    conceptDraws: 0,
+    parsePoisonIncidents: 0,
     bugsObserved: 0,
     bugsPatched: 0,
     bugsRemaining: 0,

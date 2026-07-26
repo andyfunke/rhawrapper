@@ -1140,9 +1140,14 @@ async function handle(msg, sender) {
         const key = `tier1Run:${msg.payload.continueFrom}`;
         const rec = (await chrome.storage.local.get(key))[key];
         if (!rec) return { error: `Run ${msg.payload.continueFrom} not found — cannot continue it` };
+        // SET 37g — previously-dropped cases replan FIRST on continue-project.
+        const priorDroppedCaseNames = cladeExtractDroppedCaseNames(rec.result?.problems || []);
+        const priorParsePoisonIncidents = Number(rec.result?.metrics?.parsePoisonIncidents || 0);
         lineage = {
           projectId: rec.projectId || rec.id,
           parentId: rec.id,
+          priorDroppedCaseNames,
+          priorParsePoisonIncidents,
           baseline: {
             prompt: rec.prompt || '',
             features: (rec.result?.spec?.features || []).map(f => ({

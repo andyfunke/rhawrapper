@@ -9,8 +9,35 @@
  */
 import type { FeatureSpec } from '../core/types';
 import type { PlannedCase } from './planSuite';
+import { edgeCladeFamilyHint, PLANNER_CONSUMABLE_FAMILIES } from './planSuite';
 import { TESTGEN_TEMPLATES } from './testgenOracle.generated';
+import type { TestgenTemplate } from './testgenOracle.generated';
 import { nameTokenOverlap, signatureSimilarity } from './superbuffer';
+import { plannedCladeFamily } from './clades';
+
+/**
+ * SET 37b — thin strata table type. Stream A owns `solutionStrata.generated.ts`;
+ * until that lands, Integration may inject rows or use SEED_SOLUTION_STRATA.
+ * 34 admission: render only when it changes router strategy order.
+ */
+export interface SolutionStrataRow {
+  classKey: string;
+  strategy: 'mechanical' | 'oracle-hint' | 'surgery' | 'reset' | string;
+  findingsShare: number;
+  resolutionRate: number;
+  n?: number;
+}
+
+export type SolutionStrataTable = SolutionStrataRow[];
+
+/** Brief duplicated seed until A's generated module exists (Integration swaps). */
+export const SEED_SOLUTION_STRATA: SolutionStrataTable = [
+  { classKey: 'assertion', strategy: 'reset', findingsShare: 0.40, resolutionRate: 0.50 },
+  { classKey: 'throw-mismatch', strategy: 'oracle-hint', findingsShare: 0.25, resolutionRate: 0.60 },
+  { classKey: 'mock-API', strategy: 'mechanical', findingsShare: 0.15, resolutionRate: 0.0 },
+  { classKey: 'transpile', strategy: 'oracle-hint', findingsShare: 0.08, resolutionRate: 0.55 },
+  { classKey: 'surgery', strategy: 'surgery', findingsShare: 0.12, resolutionRate: 0.70 },
+];
 
 /** ±120-char seam window — SET 34a explicit budget. */
 export const SEAM_DUMP_RADIUS = 120;
@@ -184,12 +211,93 @@ export function formatPlannerBypass(n: number): string {
   return `planner bypass: ${n} matching templates unused`;
 }
 
+/** Re-export planner-consumable family list (canonical: planSuite). */
+export { PLANNER_CONSUMABLE_FAMILIES };
+
+function typesMatchLocal(sigTypes: string[], wanted: string[]): boolean {
+  if (sigTypes.length !== wanted.length) return false;
+  return sigTypes.every((t, i) => {
+    const a = t.replace(/\s+/g, '');
+    const b = wanted[i]!.replace(/\s+/g, '');
+    return a === b || a.startsWith(b) || b.startsWith(a);
+  });
+}
+
 /**
- * Count corpus templates that match planned cases by signature/family/license
- * overlap — the SET 34e tripwire when the plan still reports 0 substrate-templated.
- * Read-only over the oracle; does not call applyTemplates.
+ * Pure consumable-match mirror of testgen.matchTemplate (no substrate —
+ * web UI must stay free of testExec). Soft buffer-only matches must NOT trip bypass.
+ */
+function matchConsumableTemplate(planned: PlannedCase): TestgenTemplate | null {
+  const structural = planned.cladeFamily ?? plannedCladeFamily(planned);
+  if (structural === 'model-schema' || structural === 'uses-dep') {
+    return TESTGEN_TEMPLATES.find(t => t.family === structural) ?? null;
+  }
+  const edgeFam = planned.cladeFamily ?? edgeCladeFamilyHint(planned.license);
+  if (edgeFam && edgeFam !== 'model-schema' && edgeFam !== 'uses-dep') {
+    const candidates = TESTGEN_TEMPLATES.filter(t => t.family === edgeFam);
+    if (planned.signature) {
+      const sig = planned.signature;
+      for (const t of candidates) {
+        if (sig.params.length === t.paramCount
+          && typesMatchLocal(sig.params.map(p => p.type), t.paramTypes)) {
+          return t;
+        }
+      }
+    }
+    return candidates[0] ?? null;
+  }
+  // Determinism only when tagged (mirrors testgen.matchDeterminismSmoke).
+  const detTagged = planned.cladeFamily === 'determinism'
+    || /determin/i.test(planned.license)
+    || /determin/i.test(planned.name);
+  if (detTagged && planned.signature) {
+    const sig = planned.signature;
+    for (const t of TESTGEN_TEMPLATES) {
+      if (t.family !== 'determinism') continue;
+      if (sig.params.length !== t.paramCount) continue;
+      if (!typesMatchLocal(sig.params.map(p => p.type), t.paramTypes)) continue;
+      const ret = sig.returnType.replace(/\s+/g, '');
+      const want = t.returnType.replace(/\s+/g, '');
+      if (!ret.startsWith(want) && !want.startsWith(ret)) continue;
+      return t;
+    }
+  }
+  if (planned.kind === 'edge' || planned.source === 'edge') {
+    for (const t of TESTGEN_TEMPLATES) {
+      if (!(PLANNER_CONSUMABLE_FAMILIES as readonly string[]).includes(t.family)) continue;
+      if (t.license === 'export' || t.license === 'model-schema' || t.license === 'uses-dep') continue;
+      if (!planned.license.toLowerCase().includes(t.license.toLowerCase())) continue;
+      if (planned.signature) {
+        const sig = planned.signature;
+        if (sig.params.length === t.paramCount
+          && typesMatchLocal(sig.params.map(p => p.type), t.paramTypes)) {
+          return t;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Count templates the planner COULD have used — SET 34e / 38d tripwire.
+ * Soft buffer-only matches must NOT trip the bypass event.
  */
 export function countMatchingTemplatesForPlan(
+  planCases: readonly PlannedCase[],
+  _edgeTexts: readonly string[] = [],
+): number {
+  if (!planCases.length) return 0;
+  const matched = new Set<string>();
+  for (const p of planCases) {
+    const t = matchConsumableTemplate(p);
+    if (t) matched.add(t.id);
+  }
+  return matched.size;
+}
+
+/** Soft corpus matches (buffer-style) — diagnostics only; not the bypass tripwire. */
+export function countSoftMatchingTemplatesForPlan(
   planCases: readonly PlannedCase[],
   edgeTexts: readonly string[] = [],
 ): number {
@@ -218,6 +326,103 @@ export function countMatchingTemplatesForPlan(
   return matched.size;
 }
 
+/** SET 37f — `concept page: N cases, M filled (X%) · no concept: …` */
+export function formatConceptEfficacy(
+  withConcept: EfficacyBucket,
+  withoutConcept: EfficacyBucket,
+): string {
+  const pct = (m: number, n: number) => (n === 0 ? 0 : Math.round((100 * m) / n));
+  const a = withConcept;
+  const b = withoutConcept;
+  return (
+    `concept page: ${a.cases} cases, ${a.filled} filled (${pct(a.filled, a.cases)}%)`
+    + ` · no concept: ${b.cases} cases, ${b.filled} filled (${pct(b.filled, b.cases)}%)`
+  );
+}
+
+/** SET 37g — capability-deferred disclosure. */
+export function formatPermanentDeferral(capability: string): string {
+  return `deferred (permanent until ${capability} tier exists)`;
+}
+
+/**
+ * SET 37g — continue-project replan ordering note for the report.
+ * Deep epoch logic is Integration; this is the claim-bound report string.
+ */
+export function formatContinueProjectReplanNote(droppedCaseCount: number): string {
+  if (droppedCaseCount <= 0) {
+    return 'continue-project: no prior dropped cases to replan first';
+  }
+  return (
+    `continue-project: replan ${droppedCaseCount} previously-dropped case`
+    + `${droppedCaseCount === 1 ? '' : 's'} FIRST (coverage backfill) before new features`
+  );
+}
+
+/** SET 38c — `parse-poison incidents: N (prior run: M)` */
+export function formatParsePoisonIncidents(n: number, prior: number): string {
+  return `parse-poison incidents: ${n} (prior run: ${prior})`;
+}
+
+/** SET 37b — render strata table lines for Evidence (34 admission: router order). */
+export function formatSolutionStrataTable(
+  rows: SolutionStrataTable = SEED_SOLUTION_STRATA,
+): string[] {
+  // Sort by resolution rate desc — this IS the router strategy order hint.
+  const sorted = [...rows].sort((a, b) => b.resolutionRate - a.resolutionRate);
+  const lines = ['solution-strata (router order by observed resolution rate):'];
+  for (const r of sorted) {
+    const share = Math.round(r.findingsShare * 100);
+    const rate = Math.round(r.resolutionRate * 100);
+    lines.push(
+      `  ${r.classKey}: prefer ${r.strategy} (${share}% findings @ ${rate}% resolved)`,
+    );
+  }
+  return lines;
+}
+
+/** Alias for Integration / tests. */
+export const SOLUTION_STRATA_SEED = SEED_SOLUTION_STRATA;
+export const formatSolutionStrataLines = formatSolutionStrataTable;
+
+/**
+ * Optional dynamic import of Stream A's module; falls back to seed.
+ * NOTE: waiting on A's `solutionStrata.generated.ts`.
+ */
+export async function loadSolutionStrataTable(): Promise<SolutionStrataTable> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mod: any = await import('./solutionStrata.generated');
+    const raw = mod.SOLUTION_STRATA ?? mod.SEED_SOLUTION_STRATA ?? mod.default;
+    if (Array.isArray(raw) && raw.length && typeof raw[0]?.classKey === 'string') {
+      return raw as SolutionStrataTable;
+    }
+    // Stream A shape: classFamily + resolutionByStrategy → report rows.
+    if (Array.isArray(raw) && raw.length && typeof raw[0]?.classFamily === 'string') {
+      const orderFn = mod.strategyOrderForClass as ((k: string) => string[]) | undefined;
+      return raw.map((r: {
+        classFamily: string;
+        findingShare: number;
+        resolutionByStrategy: Record<string, number>;
+      }) => {
+        const order = orderFn?.(r.classFamily) ?? Object.entries(r.resolutionByStrategy ?? {})
+          .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
+          .map(([k]) => k);
+        const strategy = order[0] ?? 'mechanical';
+        return {
+          classKey: r.classFamily,
+          strategy,
+          findingsShare: r.findingShare ?? 0,
+          resolutionRate: r.resolutionByStrategy?.[strategy] ?? 0,
+        };
+      });
+    }
+  } catch {
+    // Stream A module not present yet.
+  }
+  return SEED_SOLUTION_STRATA;
+}
+
 /** Evidence prefixes admitted into the report / export evidence section. */
 const EVIDENCE_PREFIXES = [
   'attribution-miss:',
@@ -226,7 +431,12 @@ const EVIDENCE_PREFIXES = [
   'seam-dump-program:',
   'spec:',
   'buffer had templates:',
+  'concept page:',
   'planner bypass:',
+  'parse-poison incidents:',
+  'solution-strata',
+  'deferred (permanent until',
+  'continue-project:',
 ] as const;
 
 export function isReportEvidenceLine(message: string): boolean {
@@ -241,8 +451,13 @@ export type CollectedReportEvidence = {
   crashLines: string[];
   specHash: string | null;
   efficacy: string | null;
+  conceptEfficacy: string | null;
   plannerBypass: string[];
   parseDrops: string[];
+  parsePoison: string | null;
+  solutionStrata: string[];
+  permanentDeferrals: string[];
+  continueProjectNote: string | null;
   /** Flat list in stable report order for rendering / export. */
   lines: string[];
 };
@@ -251,14 +466,20 @@ export type CollectedReportEvidence = {
 export function collectReportEvidence(
   events: readonly { message: string }[],
   problems: readonly string[] = [],
+  opts?: { solutionStrata?: SolutionStrataTable | null },
 ): CollectedReportEvidence {
   const attributionMiss: string[] = [];
   const seamDumps: string[] = [];
   const crashLines: string[] = [];
   const plannerBypass: string[] = [];
   const parseDrops: string[] = [];
+  const permanentDeferrals: string[] = [];
   let specHash: string | null = null;
   let efficacy: string | null = null;
+  let conceptEfficacy: string | null = null;
+  let parsePoison: string | null = null;
+  let continueProjectNote: string | null = null;
+  const solutionStrataFromEvents: string[] = [];
 
   const consider = (raw: string) => {
     const m = raw.trim();
@@ -267,12 +488,24 @@ export function collectReportEvidence(
     else if (m.startsWith('crash:')) crashLines.push(m);
     else if (m.startsWith('spec:') && m.includes('of encode output')) specHash = m;
     else if (m.startsWith('buffer had templates:')) efficacy = m;
+    else if (m.startsWith('concept page:')) conceptEfficacy = m;
     else if (m.startsWith('planner bypass:')) plannerBypass.push(m);
+    else if (m.startsWith('parse-poison incidents:')) parsePoison = m;
+    else if (m.startsWith('solution-strata')) solutionStrataFromEvents.push(m);
+    else if (m.startsWith('deferred (permanent until')) permanentDeferrals.push(m);
+    else if (m.startsWith('continue-project:')) continueProjectNote = m;
     else if (/dropped — unparseable:/.test(m)) parseDrops.push(m);
   };
 
   for (const e of events) consider(e.message);
   for (const p of problems) consider(p);
+
+  // SET 37b — inject strata table when provided (changes router — 34 admission).
+  const solutionStrata = solutionStrataFromEvents.length
+    ? solutionStrataFromEvents
+    : (opts?.solutionStrata
+      ? formatSolutionStrataTable(opts.solutionStrata)
+      : []);
 
   const lines = [
     ...attributionMiss,
@@ -280,7 +513,12 @@ export function collectReportEvidence(
     ...seamDumps,
     ...(specHash ? [specHash] : []),
     ...(efficacy ? [efficacy] : []),
+    ...(conceptEfficacy ? [conceptEfficacy] : []),
     ...plannerBypass,
+    ...(parsePoison ? [parsePoison] : []),
+    ...solutionStrata,
+    ...permanentDeferrals,
+    ...(continueProjectNote ? [continueProjectNote] : []),
     ...parseDrops,
   ];
 
@@ -290,8 +528,13 @@ export function collectReportEvidence(
     crashLines,
     specHash,
     efficacy,
+    conceptEfficacy,
     plannerBypass,
     parseDrops,
+    parsePoison,
+    solutionStrata,
+    permanentDeferrals,
+    continueProjectNote,
     lines,
   };
 }

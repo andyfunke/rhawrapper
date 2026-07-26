@@ -8,6 +8,20 @@
       "hint": "undefined-symbol|jest mechanical fix (0 tok, never model): 1) harness provides jest as an alias of vi — prefer that 2) or rewrite jest. → vi. in the suite (accept iff re-parse + no other diffs) 3) do not ask the model to invent a jest shim"
     },
     {
+      "id": "undefined-symbol-fn",
+      "classKeyPattern": "^undefined-symbol\\|fn$",
+      "category": "mechanical",
+      "route": "ir",
+      "hint": "undefined-symbol|fn mechanical fix (0 tok, never model): 1) harness binds bare fn → vi.fn 2) or rewrite fn( → vi.fn( in the suite when safe 3) do not ask the model to invent a mock shim"
+    },
+    {
+      "id": "is-not-a-function-spyOn",
+      "classKeyPattern": "^is-not-a-function\\|spyOn$",
+      "category": "mechanical",
+      "route": "ir",
+      "hint": "is-not-a-function|spyOn mechanical fix (0 tok, never model): 1) harness binds spyOn → vi.spyOn 2) or rewrite spyOn( → vi.spyOn( in the suite when safe 3) do not ask the model to invent a spy shim"
+    },
+    {
       "id": "undefined-symbol",
       "classKeyPattern": "^undefined-symbol\\|",
       "category": "mechanical",
@@ -20,6 +34,13 @@
       "category": "semantic",
       "route": "impl",
       "hint": "is-not-a-function playbook (apply in order): 1) confirm the binding is a function export (not a value/object) matching the stub 2) check import { name } vs default/namespace mismatch 3) verify call arity and that the callee is not shadowed by a non-function 4) restore the function export if it was replaced by a constant"
+    },
+    {
+      "id": "empty-draw",
+      "classKeyPattern": "^empty-draw$",
+      "category": "mechanical",
+      "route": "ir",
+      "hint": "empty-draw mechanical path (0 tok, never count as attempt): 1) model returned an empty body — classify as empty-draw, not unparseable 2) route method-anchor cases to the clade template (registerUser/createArticle/…) 3) drop messaging says N empty draws — do not burn attempt budget"
     },
     {
       "id": "nullread",
@@ -69,6 +90,27 @@
       "category": "semantic",
       "route": "impl",
       "hint": "runtime playbook (apply in order): 1) read the thrown message class first (TypeError/RangeError/custom) 2) locate the throw site from the attributed file / stack 3) satisfy the frozen contract with a guard or correct branch — do not catch-and-swallow 4) if the suite synthesizes code at runtime, route to IR-case surgery (dynamic-eval lint)"
+    },
+    {
+      "id": "undefined-symbol-fn",
+      "classKeyPattern": "^undefined-symbol\\|fn$",
+      "category": "mechanical",
+      "route": "ir",
+      "hint": "undefined-symbol|fn mechanical fix (0 tok, never model): 1) harness binds bare fn to vi.fn 2) or rewrite fn( → vi.fn( in the suite when safe 3) do not ask the model to invent a jest/fn shim"
+    },
+    {
+      "id": "is-not-a-function-spyOn",
+      "classKeyPattern": "^is-not-a-function\\|spyOn$",
+      "category": "mechanical",
+      "route": "ir",
+      "hint": "is-not-a-function|spyOn mechanical fix (0 tok, never model): 1) harness binds spyOn to vi.spyOn 2) or rewrite spyOn( → vi.spyOn( in the suite when safe 3) do not ask the model to invent a spyOn shim"
+    },
+    {
+      "id": "empty-draw",
+      "classKeyPattern": "^empty-draw$",
+      "category": "mechanical",
+      "route": "ir",
+      "hint": "empty-draw playbook (0 tok, never count as attempt): 1) model returned an empty body — route to method-anchor / clade template 2) do not spend a repair draw on nothing 3) drop messaging says N empty draws, not N attempts"
     },
     {
       "id": "dynamic-eval-impl",

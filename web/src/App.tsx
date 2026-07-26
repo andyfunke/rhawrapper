@@ -2,7 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getDeployFolderStatus, syncJobToDeployFolder } from './deployFolderSync';
 import { downloadRunLogZip } from './exportRunLog';
 import { downloadPromptMd } from './downloadPrompt';
-import { collectReportEvidence } from '../../src/tier1/reportEvidence';
+import {
+  collectReportEvidence,
+  SEED_SOLUTION_STRATA,
+} from '../../src/tier1/reportEvidence';
+import { jobEventToneCss, t1EventToneCss } from '../../src/tier1/eventTone';
 import { AdminView } from './AdminView';
 import { InstallStatsPanel } from './InstallStatsPanel';
 import { MetricsGridTable } from './MetricsGridTable';
@@ -339,87 +343,90 @@ function useElapsed(startIso: string, running: boolean, lastEventTs?: string): s
 
 const TERMINAL = new Set(['complete', 'failed', 'interrupted', 'insufficient-input']);
 
-function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' | 'accent' } {
+function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' | 'dim' | 'neutral' } {
   const d = ev.data;
+  // SET 37i — tone from single source of truth (eventTone.ts); labels stay local.
+  const tone = jobEventToneCss(ev);
   switch (ev.kind) {
-    case 'phase': return { label: `→ ${phaseLabel(d.phase as string)}`, tone: 'accent' };
-    case 'prompt-gate-enum': return { label: `input gate: enumerated ${d.features} feature(s) to probe`, tone: 'accent' };
+    case 'phase': return { label: `→ ${phaseLabel(d.phase as string)}`, tone };
+    case 'prompt-gate-enum': return { label: `input gate: enumerated ${d.features} feature(s) to probe`, tone };
     case 'prompt-gate-probe': return (d.clear as boolean)
-      ? { label: `  probe ✓ ${d.feature}`, tone: 'ok' }
-      : { label: `  probe ✗ ${d.feature} — intent unclear`, tone: 'warn' };
+      ? { label: `  probe ✓ ${d.feature}`, tone }
+      : { label: `  probe ✗ ${d.feature} — intent unclear`, tone };
     case 'prompt-gate': return (d.sufficient as boolean)
-      ? { label: `input gate ✓ — ${d.features} feature(s) demarcated`, tone: 'ok' }
-      : { label: `input gate: ${d.deficiencies} feature(s) left intent ambiguous — surfaced to author`, tone: 'warn' };
+      ? { label: `input gate ✓ — ${d.features} feature(s) demarcated`, tone }
+      : { label: `input gate: ${d.deficiencies} feature(s) left intent ambiguous — surfaced to author`, tone };
     case 'gate-override': return {
       label: d.by === 'autopilot'
         ? 'input gate: autopilot override — continuing unsupervised (recorded in ledger)'
         : 'input gate: human operator override — proceeding on manual authentication',
-      tone: 'accent',
+      tone,
     };
     case 'autopilot': return {
       label: `⚡ autopilot: ${d.gate === 'input' ? 'input gate overridden' : d.gate === 'ir' ? 'IR contract auto-approved' : 'build auto-approved'} — continuing unsupervised (recorded in ledger)`,
-      tone: 'accent',
+      tone,
     };
-    case 'rha-fresh-take': return { label: `⟳ entropy reset ${d.featureId}: ${d.width} fresh draw(s) from the frozen contract (baseline ${d.baseline} failing)`, tone: 'warn' };
-    case 'ir-fresh-take': return { label: `⟳ entropy reset ${d.featureId}: ${d.width} fresh suite draw(s) (baseline ${d.baseline} findings)`, tone: 'warn' };
-    case 'ir-fresh-take-kept': return { label: `⟳ fresh draw kept for ${d.featureId}: ${d.baseline}→${d.now} findings`, tone: 'ok' };
-    case 'ir-escalated': return { label: `⚠ IR escalated ${d.featureId} — suite could not conform to the stubs (${d.findings} findings); excluded, run continues`, tone: 'warn' };
-    case 'ir-escalations': return { label: `IR: ${d.count} feature(s) escalated and excluded — rest frozen`, tone: 'warn' };
-    case 'encoding-retry': return { label: `⚠ re-encoding (${d.reason}, ${d.findings} issues)`, tone: 'warn' };
-    case 'stub-repair': return { label: `⚠ stub repair pass ${d.pass}: fixing ${(d.files as string[]).length} file(s) (${d.findings} errors)`, tone: 'warn' };
+    case 'rha-fresh-take': return { label: `⟳ entropy reset ${d.featureId}: ${d.width} fresh draw(s) from the frozen contract (baseline ${d.baseline} failing)`, tone };
+    case 'ir-fresh-take': return { label: `⟳ entropy reset ${d.featureId}: ${d.width} fresh suite draw(s) (baseline ${d.baseline} findings)`, tone };
+    case 'ir-fresh-take-kept': return { label: `⟳ fresh draw kept for ${d.featureId}: ${d.baseline}→${d.now} findings`, tone };
+    case 'ir-escalated': return { label: `⚠ IR escalated ${d.featureId} — suite could not conform to the stubs (${d.findings} findings); excluded, run continues`, tone };
+    case 'ir-escalations': return { label: `IR: ${d.count} feature(s) escalated and excluded — rest frozen`, tone };
+    case 'encoding-retry': return { label: `⚠ re-encoding (${d.reason}, ${d.findings} issues)`, tone };
+    case 'stub-repair': return { label: `⚠ stub repair pass ${d.pass}: fixing ${(d.files as string[]).length} file(s) (${d.findings} errors)`, tone };
     case 'fixStub': {
       const noop = d.noop ? ' · NO-OP' : '';
-      return { label: `fixStub ${d.path}: ${d.beforeLen}→${d.afterLen} chars${noop}`, tone: d.noop ? 'warn' : 'accent' };
+      return { label: `fixStub ${d.path}: ${d.beforeLen}→${d.afterLen} chars${noop}`, tone };
     }
-    case 'ir-repair': return { label: `⚠ IR repair ${d.featureId} pass ${d.pass} (${d.findings} findings)`, tone: 'warn' };
-    case 'feature-encoded': return { label: `encoded ${d.featureId} · ${d.name as string}` };
-    case 'stubs-ready': return { label: `interface stubs compiled (${(d.files as string[]).length} files)`, tone: 'ok' };
-    case 'ir-generated': return { label: `IR generated: ${d.featureId}` };
+    case 'ir-repair': return { label: `⚠ IR repair ${d.featureId} pass ${d.pass} (${d.findings} findings)`, tone };
+    case 'feature-encoded': return { label: `encoded ${d.featureId} · ${d.name as string}`, tone };
+    case 'stubs-ready': return { label: `interface stubs compiled (${(d.files as string[]).length} files)`, tone };
+    case 'ir-generated': return { label: `IR generated: ${d.featureId}`, tone };
     case 'consistency-gate': return (d.pass as boolean)
-      ? { label: 'cross-suite consistency gate ✓', tone: 'ok' }
-      : { label: `cross-suite gate ✗ — ${d.findings} findings in ${(d.files as string[]).length} file(s)`, tone: 'bad' };
-    case 'ir-feature': return { label: `${d.featureId}: ${d.cases} cases  (${d.edge} edge)` };
-    case 'build-feature': return { label: `building ${d.featureId} · ${d.name as string}` };
+      ? { label: 'cross-suite consistency gate ✓', tone }
+      : { label: `cross-suite gate ✗ — ${d.findings} findings in ${(d.files as string[]).length} file(s)`, tone };
+    case 'ir-feature': return { label: `${d.featureId}: ${d.cases} cases  (${d.edge} edge)`, tone };
+    case 'build-feature': return { label: `building ${d.featureId} · ${d.name as string}`, tone };
     case 'auth-result': return {
       label: Number(d.failed) === 0
         ? `${d.featureId}: ${d.passed}/${d.passed} passed ✓`
         : `${d.featureId}: ${d.failed} failed · ${d.passed} passing ✕`,
-      tone: Number(d.failed) === 0 ? 'ok' : 'bad',
+      tone,
     };
-    case 'rha-sweep': return { label: `RHA sweep #${d.episode}: ${d.findings} finding(s)` };
-    case 'rha-episode': return { label: `localizing ${d.bugClass} on ${d.featureId}` };
+    case 'rha-sweep': return { label: `RHA sweep #${d.episode}: ${d.findings} finding(s)`, tone };
+    case 'rha-episode': return { label: `localizing ${d.bugClass} on ${d.featureId}`, tone };
     case 'rha-repair': return {
       label: `repair ${d.featureId}: ${d.outcome}`,
-      tone: d.outcome === 'healed' ? 'ok' : 'bad',
+      tone,
     };
     case 'complete': {
       const r = d.report as { totalTests: number; passed: number; failed: number } | undefined;
-      if (!r) return { label: 'complete', tone: 'ok' };
+      if (!r) return { label: 'complete', tone };
       return r.failed === 0
-        ? { label: `complete — ${r.passed}/${r.totalTests} tests passing ✓`, tone: 'ok' }
-        : { label: `complete — ${r.failed}/${r.totalTests} tests failing (escalated)`, tone: 'bad' };
+        ? { label: `complete — ${r.passed}/${r.totalTests} tests passing ✓`, tone }
+        : { label: `complete — ${r.failed}/${r.totalTests} tests failing (escalated)`, tone };
     }
-    case 'resume': return { label: `↩ resumed from ${d.from} — continuing from ledger`, tone: 'accent' };
+    case 'resume': return { label: `↩ resumed from ${d.from} — continuing from ledger`, tone };
     case 'recompute': return {
       label: `↻ recompute ${d.featureId}${d.phase ? ` · ${d.phase}` : ''}`,
-      tone: 'accent',
+      tone,
     };
     case 'rha-supervisor': return {
       label: d.error
         ? `Supervisor escalation failed on ${d.featureId}: ${d.error}`
         : `Supervisor escalation attempt on ${d.featureId} (${d.reason})`,
-      tone: d.error ? 'bad' : 'accent',
+      tone,
     };
     case 'sev1': return {
       label: `⛔ SEV1 ${d.code}: ${d.message ?? 'algorithm breakdown — run halted'}`,
-      tone: 'bad',
+      tone,
     };
     case 'llm-usage': {
       const ms = d.ms as number | undefined;
       const t = ms != null && !isNaN(ms) ? ` · ${(ms / 1000).toFixed(1)}s` : '';
-      return { label: `LLM ${d.op}${d.featureId ? ' · ' + d.featureId : ''}: ${fmtTokens(d.inputTokens as number)} in / ${fmtTokens(d.outputTokens as number)} out${t}` };
+      // SET 37i — LLM calls are YELLOW (operational), never green.
+      return { label: `LLM ${d.op}${d.featureId ? ' · ' + d.featureId : ''}: ${fmtTokens(d.inputTokens as number)} in / ${fmtTokens(d.outputTokens as number)} out${t}`, tone };
     }
-    default: return { label: `${ev.kind}${Object.keys(d).length ? ' · ' + JSON.stringify(d).slice(0, 70) : ''}` };
+    default: return { label: `${ev.kind}${Object.keys(d).length ? ' · ' + JSON.stringify(d).slice(0, 70) : ''}`, tone };
   }
 }
 
@@ -657,28 +664,9 @@ function fmtUsd(n: number | null | undefined, digits = 4): string {
   return `$${n.toFixed(digits)}`;
 }
 
-/** Tone mapping for Tier 1 pipeline events — same palette as the engine log. */
-function t1Tone(e: { phase: string; message: string }): 'ok' | 'bad' | 'warn' | 'accent' | 'neutral' {
-  const m = e.message;
-  switch (e.phase) {
-    case 'encode': return 'accent';
-    case 'gate': return m.includes('clean') ? 'ok' : 'warn';
-    case 'ir': return m.includes('frozen') ? 'ok' : m.includes('abandoned') ? 'bad' : 'warn';
-    case 'build': return m.includes('boundary') ? 'warn' : 'ok';
-    case 'auth': {
-      if (m.includes('crashed')) return 'bad';
-      if (m.includes('converged')) return 'ok';
-      const frac = /(\d+)\/(\d+) passing/.exec(m);
-      if (frac) return frac[1] === frac[2] ? 'ok' : frac[1] === '0' ? 'bad' : 'warn';
-      return 'neutral';
-    }
-    case 'rha': return m.includes('failed') ? 'bad' : 'warn';
-    case 'done': return 'accent';
-    default:
-      if (/provider degraded|crash|quarantine|desync|run paused/i.test(m)) return 'bad';
-      if (/still generating|provider recovered|provider connection lost|provider unreachable/i.test(m)) return 'warn';
-      return 'neutral';
-  }
+/** SET 37i — Tier 1 tone from eventTone.ts (single source of truth). */
+function t1Tone(e: { phase: string; message: string }): 'ok' | 'bad' | 'warn' | 'dim' | 'neutral' {
+  return t1EventToneCss(e);
 }
 
 type Tier1PipelineEpoch = {
@@ -733,8 +721,11 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   const [reportMsg, setReportMsg] = useState<string | null>(null);
   const events = t1?.events ?? [];
   // SET 34 — claim-bound evidence derived from events/problems (no offscreen change).
+  // SET 37b — strata table from seed until Stream A's solutionStrata.generated lands.
   const reportEvidence = useMemo(
-    () => collectReportEvidence(events, t1?.summary?.problems ?? []),
+    () => collectReportEvidence(events, t1?.summary?.problems ?? [], {
+      solutionStrata: SEED_SOLUTION_STRATA,
+    }),
     [events, t1?.summary?.problems],
   );
 
@@ -1055,9 +1046,28 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
               {reportEvidence.efficacy && (
                 <div className="evidence-line">{reportEvidence.efficacy}</div>
               )}
+              {reportEvidence.conceptEfficacy && (
+                <div className="evidence-line">{reportEvidence.conceptEfficacy}</div>
+              )}
               {reportEvidence.plannerBypass.map((line, i) => (
                 <div key={`pb-${i}`} className="evidence-line">{line}</div>
               ))}
+              {reportEvidence.parsePoison && (
+                <div className="evidence-line">{reportEvidence.parsePoison}</div>
+              )}
+              {reportEvidence.solutionStrata.length > 0 && (
+                <div className="evidence-block evidence-strata">
+                  {reportEvidence.solutionStrata.map((line, i) => (
+                    <div key={`ss-${i}`} className="evidence-line">{line}</div>
+                  ))}
+                </div>
+              )}
+              {reportEvidence.permanentDeferrals.map((line, i) => (
+                <div key={`def-${i}`} className="evidence-line">{line}</div>
+              ))}
+              {reportEvidence.continueProjectNote && (
+                <div className="evidence-line">{reportEvidence.continueProjectNote}</div>
+              )}
               {(reportEvidence.attributionMiss.length > 0 || reportEvidence.seamDumps.length > 0) && (
                 <div className="evidence-block">
                   {reportEvidence.attributionMiss.map((line, i) => (
@@ -1095,7 +1105,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
           <div style={{ marginTop: 14 }}>
             <div className="cardhead"><b>Continue this project</b></div>
             <p className="dim small" style={{ margin: '0 0 6px' }}>
-              New features compile against what&apos;s already delivered.
+              Previously-dropped cases replan first (coverage backfill), then new features compile against what&apos;s already delivered.
             </p>
             <textarea
               value={nextPrompt}
@@ -1587,12 +1597,13 @@ const WEBRUN_DISPOSITION_LABEL: Record<RunOutcome, string> = {
   cancelled: 'cancelled',
   running: 'running',
 };
+/** SET 37i — disposition colors from eventTone (green/yellow/red/dim). */
 const WEBRUN_DISPOSITION_VAR: Record<RunOutcome, string> = {
   successful: 'var(--ok)',
   partial: 'var(--warn)',
   failed: 'var(--bad)',
   cancelled: 'var(--dim)',
-  running: 'var(--accent, var(--ok))',
+  running: 'var(--warn)',
 };
 
 /** SET 24e — day + date + time, e.g. "Sat 7/26/2026 · 8:02 AM". */

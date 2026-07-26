@@ -2,11 +2,14 @@
  * SET 2b/2c — apply verified templates; leave holes for per-case model fill.
  * SET 31d — planner half: model-schema (*Model) + uses-dep structural clades
  * are substrate-templated without edge-text licenses.
+ * SET 38d — wire remaining consumable families (determinism, rejects-empty,
+ * roundtrip, model-schema) into plan templating so bypass is not a false alarm.
  */
 import type { IRCaseGen } from '../core/irScaffold';
 import { TESTGEN_TEMPLATES } from './testgenOracle.generated';
 import type { TestgenTemplate } from './testgenOracle.generated';
 import type { PlannedCase, SuitePlan } from './planSuite';
+import { edgeCladeFamilyHint } from './planSuite';
 import { acceptCaseBody } from './substrate';
 import { cladeFromTemplate, plannedCladeFamily } from './clades';
 
@@ -16,6 +19,15 @@ export interface TemplatedFill {
   holes: PlannedCase[];
   events: string[];
 }
+
+/** SET 38d — families matchTemplate can apply (planner-consumable). */
+export const CONSUMABLE_TEMPLATE_FAMILIES = [
+  'determinism',
+  'rejects-empty',
+  'roundtrip',
+  'model-schema',
+  'uses-dep',
+] as const;
 
 function typesMatch(sigTypes: string[], wanted: string[]): boolean {
   if (sigTypes.length !== wanted.length) return false;
@@ -34,9 +46,12 @@ function typesMatch(sigTypes: string[], wanted: string[]): boolean {
  *
  * SET 31d structural licenses (`model-schema`, `uses-dep`) are handled in
  * matchTemplate before this runs — they do not require edge text.
+ *
+ * SET 38d — determinism smoke (license "export") may apply to behavior cases
+ * with a matching signature (see matchDeterminismSmoke).
  */
 function licensed(t: TestgenTemplate, planned: PlannedCase, _edgeTexts: string[]): boolean {
-  if (t.license === 'export') return false; // bare export is not a property license
+  if (t.license === 'export') return false; // bare export — determinism path only
   if (t.license === 'model-schema' || t.license === 'uses-dep') return false; // structural path only
   if (planned.kind !== 'edge' && planned.source !== 'edge') return false;
   const needle = t.license.toLowerCase();
@@ -44,9 +59,66 @@ function licensed(t: TestgenTemplate, planned: PlannedCase, _edgeTexts: string[]
 }
 
 function matchStructuralClade(planned: PlannedCase): TestgenTemplate | null {
-  const family = plannedCladeFamily(planned);
+  const family = plannedCladeFamily(planned) ?? planned.cladeFamily ?? null;
   if (family !== 'model-schema' && family !== 'uses-dep') return null;
   return TESTGEN_TEMPLATES.find(t => t.family === family) ?? null;
+}
+
+/**
+ * SET 38d — edge-tagged clade families (planSuite sets cladeFamily from
+ * edge text keywords) match by family without relying solely on license
+ * substring when the edge name is the family itself.
+ */
+function matchEdgeFamily(planned: PlannedCase): TestgenTemplate | null {
+  const family = planned.cladeFamily
+    ?? (planned.kind === 'edge' ? edgeCladeFamilyHint(planned.license) : undefined);
+  if (!family) return null;
+  if (family === 'model-schema' || family === 'uses-dep') return null; // structural path
+  const candidates = TESTGEN_TEMPLATES.filter(t => t.family === family);
+  if (!candidates.length) return null;
+  if (!planned.signature) {
+    return candidates[0] ?? null;
+  }
+  const sig = planned.signature;
+  for (const t of candidates) {
+    if (sig.params.length === t.paramCount
+      && typesMatch(sig.params.map(p => p.type), t.paramTypes)) {
+      return t;
+    }
+  }
+  return candidates.find(t => t.paramCount === sig.params.length) ?? candidates[0] ?? null;
+}
+
+/** @deprecated use edgeCladeFamilyHint from planSuite — kept as alias for tests. */
+export function inferEdgeFamily(text: string): string | null {
+  return edgeCladeFamilyHint(text) ?? null;
+}
+
+/**
+ * SET 38d — determinism smoke (license "export") only when the plan tags
+ * the case as determinism (edge text / cladeFamily). Never auto-apply to
+ * every matching behavior signature — that would weaken suites to typeof
+ * checks and hide real failures (SET 36e stall fixture).
+ */
+function matchDeterminismSmoke(planned: PlannedCase): TestgenTemplate | null {
+  const tagged = planned.cladeFamily === 'determinism'
+    || /determin/i.test(planned.license)
+    || /determin/i.test(planned.name);
+  if (!tagged) return null;
+  if (!planned.signature) {
+    return TESTGEN_TEMPLATES.find(t => t.family === 'determinism') ?? null;
+  }
+  const sig = planned.signature;
+  for (const t of TESTGEN_TEMPLATES) {
+    if (t.family !== 'determinism') continue;
+    if (sig.params.length !== t.paramCount) continue;
+    if (!typesMatch(sig.params.map(p => p.type), t.paramTypes)) continue;
+    const ret = sig.returnType.replace(/\s+/g, '');
+    const want = t.returnType.replace(/\s+/g, '');
+    if (!ret.startsWith(want) && !want.startsWith(ret)) continue;
+    return t;
+  }
+  return TESTGEN_TEMPLATES.find(t => t.family === 'determinism') ?? null;
 }
 
 export function matchTemplate(
@@ -56,6 +128,14 @@ export function matchTemplate(
   // SET 31d planner half — structural clades beat edge licensing.
   const structural = matchStructuralClade(planned);
   if (structural) return structural;
+
+  // SET 38d — edge family tags (roundtrip / rejects-empty / determinism).
+  const edgeFam = matchEdgeFamily(planned);
+  if (edgeFam) return edgeFam;
+
+  // SET 38d — determinism smoke on matching behavior signatures.
+  const smoke = matchDeterminismSmoke(planned);
+  if (smoke) return smoke;
 
   if (planned.kind === 'integration') return null;
   for (const t of TESTGEN_TEMPLATES) {

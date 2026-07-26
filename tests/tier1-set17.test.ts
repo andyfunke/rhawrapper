@@ -88,7 +88,7 @@ describe('SET 17 superbuffer scoring', () => {
     });
     // SET 34f — optional `[family, …]` provenance after template/lesson counts.
     expect(assembly.logLine).toMatch(
-      /^superbuffer: assembled \(\d+ stubs, \d+ frozen, \d+ templates(?: \[[^\]]*\])?, \d+ lessons(?: \[[^\]]*\])?, \d+ siblings\) for "/,
+      /^superbuffer: assembled \(\d+ stubs, \d+ frozen, \d+ templates(?: \[[^\]]*\])?, \d+ lessons(?: \[[^\]]*\])?, \d+ siblings(?:; pages \[[^\]]*\])?\)(?: stage=\w+)? for "/,
     );
     expect(assembly.logLine).toMatch(/^superbuffer: assembled \((?!0 stubs)/);
     expect(assembly.approxTokens).toBeLessThanOrEqual(SUPERBUFFER_TOKEN_CAP);

@@ -1,10 +1,13 @@
 /**
- * SET 17 — Superbuffer: substrate-sourced entropy for un-enumerated classes.
+ * SET 17 / 37e — Superbuffer: substrate-sourced entropy as named PAGES.
  *
- * When a failure/case has NO oracle entry (no-handler / freeform), the substrate
- * constructs a bound from its correctness corpus — frozen cases, clade templates,
- * adjacent lessons, sibling feature cases — then the LLM enumerates K candidates
- * inside that bound. Zero tokens for assembly; algorithm still selects by fitness.
+ * Pages under SUPERBUFFER_TOKEN_CAP, exposed per stage:
+ *   fill:   spec + contract + corpus + siblings
+ *   build:  spec + contract + frozen + concept + corpus
+ *   repair: finding-evidence + contract + frozen + lessons + concept
+ *
+ * `spec` is the LITERAL encoded feature text from Parse (not discarded).
+ * `concept` is 37f ideation output — context only; never extract code.
  */
 import type { FeatureNode, FeatureSpec, GeneratedFile } from '../core/types';
 import type { IRCaseGen, IRParts } from '../core/irScaffold';
@@ -15,6 +18,32 @@ import { lookupRepairOracle } from './repairOracle.generated';
 
 /** Soft token budget for the assembled buffer (~4 chars/token heuristic). */
 export const SUPERBUFFER_TOKEN_CAP = 1200;
+
+/** SET 37e — named pages. */
+export type SuperbufferPageName =
+  | 'spec'
+  | 'contract'
+  | 'frozen'
+  | 'corpus'
+  | 'siblings'
+  | 'concept'
+  | 'finding-evidence'
+  | 'lessons';
+
+export type SuperbufferStage = 'fill' | 'build' | 'repair';
+
+export interface SuperbufferPage {
+  chars: number;
+  text: string;
+  approxTokens: number;
+}
+
+/** Exposure policy per stage (order = pack priority). */
+export const STAGE_PAGE_POLICY: Record<SuperbufferStage, SuperbufferPageName[]> = {
+  fill: ['spec', 'contract', 'corpus', 'siblings'],
+  build: ['spec', 'contract', 'frozen', 'concept', 'corpus'],
+  repair: ['finding-evidence', 'contract', 'frozen', 'lessons', 'concept'],
+};
 
 export interface SuperbufferContext {
   spec: FeatureSpec;
@@ -33,6 +62,12 @@ export interface SuperbufferContext {
   target: string;
   /** Optional signature for similarity scoring. */
   signature?: { name: string; params: string[]; returnType: string } | null;
+  /** SET 37e — stage selects which pages are exposed. Default fill. */
+  stage?: SuperbufferStage;
+  /** SET 37f — concept page text (ideation draw); context only. */
+  conceptText?: string | null;
+  /** SET 37e repair — finding evidence page body. */
+  findingEvidence?: string | null;
 }
 
 export interface SuperbufferAssembly {
@@ -49,6 +84,12 @@ export interface SuperbufferAssembly {
   approxTokens: number;
   promptBlock: string;
   logLine: string;
+  /** SET 37e — named pages actually packed (chars + text). */
+  pages: Record<string, SuperbufferPage>;
+  /** SET 37e — stage used for exposure policy. */
+  stage: SuperbufferStage;
+  /** SET 37e — literal encoded feature text (spec page source). */
+  specText: string;
 }
 
 export interface CladePromotionProposal {
@@ -122,6 +163,33 @@ function approxTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
+function pageOf(text: string): SuperbufferPage {
+  const t = text.trimEnd();
+  return { chars: t.length, text: t, approxTokens: approxTokens(t) };
+}
+
+/**
+ * SET 37e — LITERAL encoded feature text from Parse.
+ * This is the denotation page: the feature's own words riding every draw.
+ */
+export function encodeFeatureSpecText(feature: FeatureNode, spec?: FeatureSpec): string {
+  const lines = [
+    `Feature ${feature.id}: ${feature.name}`,
+    `Description: ${feature.description}`,
+    `Edge cases: ${feature.edgeCases.join(' | ') || '(none)'}`,
+    `Exports: ${feature.exports.map(e => `${e.symbol} from ${e.file}`).join('; ') || '(none)'}`,
+    `Files: ${feature.files.join(', ')}`,
+    `Deps: ${feature.deps.join(', ') || '(none)'}`,
+    `Test file: ${feature.testFile}`,
+  ];
+  if (spec?.title) lines.unshift(`Product: ${spec.title}`);
+  if (spec?.prompt) lines.push(`Prompt span: ${spec.prompt.slice(0, 400)}`);
+  return lines.join('\n');
+}
+
+/** Alias — SET 37e naming. */
+export const encodeFeatureSpecPage = encodeFeatureSpecText;
+
 /** True when the classKey has no enumerated repair-oracle entry (optional oracle). */
 export function isNoHandlerClass(classKey: string | undefined | null): boolean {
   if (!classKey) return true;
@@ -133,23 +201,46 @@ export function isNoHandlerClass(classKey: string | undefined | null): boolean {
 }
 
 /**
+ * SET 37f — strip code fences / export blocks from concept ideation.
+ * Concept page is CONTEXT ONLY — never extract code for the artifact.
+ */
+export function sanitizeConceptPage(raw: string): string {
+  let s = raw.trim();
+  // Drop fenced code blocks entirely (never trust as code).
+  s = s.replace(/```[\s\S]*?```/g, '[code omitted — concept is prose context only]');
+  // Soften bare export statements.
+  s = s.replace(/^export\s+.+$/gm, '[export omitted]');
+  return s.slice(0, 1600);
+}
+
+/** SET 37f — high-temp ideation default. */
+export const CONCEPT_DRAW_TEMP = 1.1;
+
+/** SET 37f — event when a concept page is stored (Integration emits). */
+export function formatConceptDrawEvent(featureId: string, chars: number): string {
+  return `concept draw: ${featureId} (${chars} chars, context only)`;
+}
+
+/**
  * Assemble a capped superbuffer for a freeform / no-handler target.
- * Deterministic; 0 tokens.
+ * Deterministic; 0 tokens (aside from optional pre-drawn concept page).
  */
 export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembly {
+  const stage: SuperbufferStage = ctx.stage ?? 'fill';
+  const policy = STAGE_PAGE_POLICY[stage];
+
+  const specText = encodeFeatureSpecText(ctx.feature, ctx.spec);
+
   const frozenCases = (ctx.parts?.cases ?? []).map(c => ({
     name: c.name,
     body: c.body.slice(0, 240),
   }));
 
-  // SET 28c — stub scaffolding always exists by this point (assembled at
-  // encode time, well before any IR fill draw); the earlier "(0 stubs, …)"
-  // symptom was a signature-EXTRACTION gap, not an ordering bug: only
-  // `export function` declarations were recognized, so schema/Model
-  // features (interface / class / type / const exports — no functions at
-  // all) always reported 0 even though ctx.stubs was fully populated.
+  // SET 28c — stub scaffolding always exists by this point.
   const stubSignatures: string[] = [];
+  const stubBodies: string[] = [];
   for (const stub of ctx.stubs) {
+    stubBodies.push(`--- ${stub.path} ---\n${stub.content.slice(0, 400)}`);
     for (const m of stub.content.matchAll(
       /export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*:\s*([^{;]+)/g,
     )) {
@@ -216,7 +307,6 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
   siblingCases.sort((a, b) => b.score - a.score);
   const topSiblings = siblingCases.slice(0, 6);
 
-  // SET 36d — sibling implementations (build stage) scored by path/symbol overlap.
   const scoredImpls = (ctx.siblingImpls ?? [])
     .filter(f => !ctx.feature.files.includes(f.path))
     .map(f => ({
@@ -232,61 +322,127 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
     .sort((a, b) => b.score - a.score)
     .slice(0, 4);
 
-  // Pack under token cap (priority: stubs → frozen → templates → lessons → siblings → impls).
-  const lines: string[] = [
+  // ---- Build full page texts (pre-cap), then pack by stage policy ----
+  const contractText = [
+    'Page contract — stubs + signatures:',
+    stubSignatures.length
+      ? stubSignatures.slice(0, 12).map(s => `- ${s}`).join('\n')
+      : '(no signatures extracted)',
+    stubBodies.slice(0, 4).join('\n'),
+  ].join('\n');
+
+  const frozenText = [
+    'Page frozen — own cases:',
+    ...frozenCases.map(c => `"${c.name}":\n${c.body}`),
+  ].join('\n');
+
+  const corpusText = [
+    'Page corpus — templates + lessons:',
+    ...scoredTemplates.map(t =>
+      `Clade template ${t.id} (${t.family}, score=${t.score.toFixed(2)}):\n${t.body}`),
+    ...scoredLessons.map(l => `Lesson [${l.classKey}]: ${l.idiom} → ${l.resolution}`),
+  ].join('\n');
+
+  const lessonsOnlyText = [
+    'Page lessons:',
+    ...scoredLessons.map(l => `Lesson [${l.classKey}]: ${l.idiom} → ${l.resolution}`),
+  ].join('\n');
+
+  const siblingsText = [
+    'Page siblings:',
+    ...topSiblings.map(s => `Sibling ${s.featureId} "${s.name}":\n${s.body}`),
+    ...scoredImpls.map(impl => `Sibling impl ${impl.path}:\n${impl.body}`),
+  ].join('\n');
+
+  const conceptRaw = (ctx.conceptText ?? '').trim();
+  const conceptText = conceptRaw
+    ? `Page concept — ideation (CONTEXT ONLY, never extract code):\n${sanitizeConceptPage(conceptRaw)}`
+    : '';
+
+  const findingText = (ctx.findingEvidence ?? '').trim()
+    ? `Page finding-evidence:\n${(ctx.findingEvidence ?? '').trim().slice(0, 600)}`
+    : '';
+
+  const pageSources: Partial<Record<SuperbufferPageName, string>> = {
+    spec: `Page spec — encoded feature text:\n${specText}`,
+    contract: contractText,
+    frozen: frozenText,
+    corpus: corpusText,
+    siblings: siblingsText,
+    concept: conceptText,
+    'finding-evidence': findingText,
+    lessons: lessonsOnlyText,
+  };
+
+  // Pack under token cap in policy order.
+  const header = [
     'Superbuffer — verified correctness algorithms for similar structures.',
-    'Enumerate idiopathic edge cases / apply the analogous strategy to THIS node.',
+    `Stage: ${stage}. Enumerate / apply the analogous strategy to THIS node.`,
     '',
-  ];
-  let tokens = approxTokens(lines.join('\n'));
+  ].join('\n');
+  let tokens = approxTokens(header);
+  const lines: string[] = [header.trimEnd()];
+  const pages: Record<string, SuperbufferPage> = {};
+
+  const keptTemplates: typeof scoredTemplates = [];
+  const keptLessons: Tier1Lesson[] = [];
+  const keptFrozen: typeof frozenCases = [];
+  const keptSiblings: typeof topSiblings = [];
+  const keptImpls: { path: string; body: string }[] = [];
+  let keptStubCount = 0;
+
   const take = (block: string): boolean => {
     const t = approxTokens(block);
-    if (tokens + t > SUPERBUFFER_TOKEN_CAP) return false;
+    if (tokens + t > SUPERBUFFER_TOKEN_CAP) {
+      // Try a truncated slice to keep the page named even under pressure.
+      const budget = Math.max(0, (SUPERBUFFER_TOKEN_CAP - tokens) * 4 - 8);
+      if (budget < 40) return false;
+      const clipped = block.slice(0, budget) + '\n…';
+      lines.push(clipped);
+      tokens += approxTokens(clipped);
+      return true;
+    }
     lines.push(block);
     tokens += t;
     return true;
   };
 
-  let keptStubCount = 0;
-  if (stubSignatures.length) {
-    const packed = stubSignatures.slice(0, 8);
-    if (take(`Stub signatures:\n${packed.map(s => `- ${s}`).join('\n')}`)) {
-      keptStubCount = packed.length;
+  for (const name of policy) {
+    const src = pageSources[name];
+    if (!src || !src.trim()) continue;
+    if (!take(src)) continue;
+    // Record what was packed (may be truncated in lines; store full page stats from src budget).
+    const packed = pageOf(src.slice(0, Math.min(src.length, SUPERBUFFER_TOKEN_CAP * 4)));
+    pages[name] = packed;
+
+    if (name === 'contract') {
+      keptStubCount = Math.min(stubSignatures.length, 12);
     }
-  }
-  const keptFrozen: typeof frozenCases = [];
-  for (const c of frozenCases) {
-    if (take(`Frozen case "${c.name}":\n${c.body}`)) keptFrozen.push(c);
-  }
-  const keptTemplates: typeof scoredTemplates = [];
-  for (const t of scoredTemplates) {
-    if (take(`Clade template ${t.id} (${t.family}, score=${t.score.toFixed(2)}):\n${t.body}`)) {
-      keptTemplates.push(t);
+    if (name === 'frozen') {
+      keptFrozen.push(...frozenCases);
     }
-  }
-  const keptLessons: Tier1Lesson[] = [];
-  for (const l of scoredLessons) {
-    if (take(`Lesson [${l.classKey}]: ${l.idiom} → ${l.resolution}`)) keptLessons.push(l);
-  }
-  const keptSiblings: typeof topSiblings = [];
-  for (const s of topSiblings) {
-    if (take(`Sibling ${s.featureId} "${s.name}":\n${s.body}`)) keptSiblings.push(s);
-  }
-  const keptImpls: { path: string; body: string }[] = [];
-  for (const impl of scoredImpls) {
-    if (take(`Sibling impl ${impl.path}:\n${impl.body}`)) {
-      keptImpls.push({ path: impl.path, body: impl.body });
+    if (name === 'corpus') {
+      keptTemplates.push(...scoredTemplates);
+      keptLessons.push(...scoredLessons);
+    }
+    if (name === 'lessons') {
+      keptLessons.push(...scoredLessons);
+    }
+    if (name === 'siblings') {
+      keptSiblings.push(...topSiblings);
+      keptImpls.push(...scoredImpls.map(i => ({ path: i.path, body: i.body })));
     }
   }
 
   const promptBlock = lines.join('\n');
-  // SET 34f — name WHICH templates/lessons were pulled (ids/family names,
-  // not contents) so clade efficacy is auditable per case.
   const tplNames = [...new Set(keptTemplates.map(t => t.family))];
   const lessonNames = [...new Set(keptLessons.map(l => {
     const head = l.classKey.split('|')[0] ?? l.classKey;
     return head.slice(0, 48);
   }))];
+  const pageSizes = Object.entries(pages)
+    .map(([n, p]) => `${n}:${p.chars}`)
+    .join(', ');
   const tplProv = keptTemplates.length
     ? `${keptTemplates.length} templates [${tplNames.join(', ')}]`
     : `${keptTemplates.length} templates`;
@@ -294,10 +450,15 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
     ? `${keptLessons.length} lessons [${lessonNames.join(', ')}]`
     : `${keptLessons.length} lessons`;
   const implProv = keptImpls.length ? `, ${keptImpls.length} impls` : '';
+  // SET 34f backward-compat: stubs/frozen/templates… immediately after `assembled (`.
+  // SET 37e: pages + stage named in the same event.
   const logLine =
-    `superbuffer: assembled (${keptStubCount} stubs, ${keptFrozen.length} frozen, `
+    `superbuffer: assembled (`
+    + `${keptStubCount} stubs, ${keptFrozen.length} frozen, `
     + `${tplProv}, ${lessonProv}, `
-    + `${keptSiblings.length} siblings${implProv}) for "${ctx.target}"`;
+    + `${keptSiblings.length} siblings${implProv}`
+    + `; pages [${pageSizes || 'none'}]`
+    + `) stage=${stage} for "${ctx.target}"`;
 
   return {
     templates: keptTemplates,
@@ -310,6 +471,9 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
     approxTokens: tokens,
     promptBlock,
     logLine,
+    pages,
+    stage,
+    specText,
   };
 }
 

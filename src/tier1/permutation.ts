@@ -88,3 +88,35 @@ export function incumbentKeptEvent(pass: number): string {
 export function isStrictImprovement(pickedScore: number, incumbentScore: number): boolean {
   return pickedScore > incumbentScore;
 }
+
+/**
+ * SET 37a — fresh entropy for relay re-entry batches.
+ * Never returns a byte-identical temp list vs a prior batch.
+ */
+export function freshRelayBatchParams(
+  prev?: BatchParams | null,
+  opts?: { salt?: number; k?: number; instance?: number },
+): BatchParams {
+  const salt = (opts?.salt ?? (Date.now() % 997) + 1) + (opts?.instance ?? 0) * 17;
+  const base = prev?.temps?.length ? [...prev.temps] : [...PERMUTATION_TEMPS];
+  const temps = base.map((t, i) => {
+    const nudge = ((salt * (i + 1)) % 17) * 0.01;
+    return Math.min(2, Math.max(0.05, Number((t + nudge).toFixed(3))));
+  });
+  if (prev && temps.length === prev.temps.length
+    && temps.every((t, i) => t === prev.temps[i])) {
+    temps[temps.length - 1] = Math.min(2, (temps[temps.length - 1] ?? 1) + 0.05);
+  }
+  const k = opts?.k ?? Math.max(temps.length, prev?.k ?? PERMUTATION_TEMPS.length);
+  while (temps.length < k) {
+    temps.push(Math.min(2, ESCALATED_TEMP + ((salt % 5) * 0.02)));
+  }
+  return { temps: temps.slice(0, k), k, escalated: !!prev?.escalated };
+}
+
+/** True when two batch param sets are byte-identical (forbidden for relay). */
+export function batchParamsIdentical(a: BatchParams, b: BatchParams): boolean {
+  return a.k === b.k
+    && a.temps.length === b.temps.length
+    && a.temps.every((t, i) => t === b.temps[i]);
+}

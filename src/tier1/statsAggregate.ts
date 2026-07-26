@@ -48,6 +48,8 @@ export interface StatsTotals {
     fixes: number; attempts: number; refusals: number; noHandler: number;
     mechanical: number; model: number; templated: number;
     sbDraws: number; sbWins: number;
+    /** SET 37f — concept ideation draws. */
+    conceptDraws: number;
   };
   perm: { batches: number; candidates: number; improved: number };
   surgeries: { irCase: number; crash: number };
@@ -128,7 +130,7 @@ export function emptyStatsTotals(): StatsTotals {
     substrate: {
       fixes: 0, attempts: 0, refusals: 0, noHandler: 0,
       mechanical: 0, model: 0, templated: 0,
-      sbDraws: 0, sbWins: 0,
+      sbDraws: 0, sbWins: 0, conceptDraws: 0,
     },
     perm: { batches: 0, candidates: 0, improved: 0 },
     surgeries: { irCase: 0, crash: 0 },
@@ -209,6 +211,7 @@ export function runSnapshot(rec: RunRecordLike): Record<string, number | null> {
     templatedCases: num(m.templatedCases),
     superbufferDraws: num(m.superbufferDraws),
     superbufferWins: num(m.superbufferWins),
+    conceptDraws: num(m.conceptDraws),
     permBatches: num(m.permBatches),
     permCandidates: num(m.permCandidates != null ? m.permCandidates : m.permutationDraws),
     permImproved: num(m.permImproved ?? m.permutationWins),
@@ -299,6 +302,7 @@ export function contributeRunToTotals(totals: StatsTotals, rec: RunRecordLike): 
   t.substrate.templated += num(m.templatedCases);
   t.substrate.sbDraws += num(m.superbufferDraws);
   t.substrate.sbWins += num(m.superbufferWins);
+  t.substrate.conceptDraws += num(m.conceptDraws);
 
   // SET 35e — never treat permutationDraws as batches (draws ≈ candidates;
   // candidates should be ~3× batches). Legacy rows with only permutationDraws
@@ -478,6 +482,7 @@ export function aggregateInstallStats(
     templatedCases: cell(snap?.templatedCases ?? null, null, null, null, life.substrate.templated),
     superbufferDraws: cell(snap?.superbufferDraws ?? null, null, null, null, life.substrate.sbDraws),
     superbufferWins: cell(snap?.superbufferWins ?? null, null, null, null, life.substrate.sbWins),
+    conceptDraws: cell(snap?.conceptDraws ?? null, null, null, null, life.substrate.conceptDraws),
 
     permBatches: cell(snap?.permBatches ?? null, null, null, null, life.perm.batches),
     permCandidates: cell(snap?.permCandidates ?? null, null, null, null, life.perm.candidates),
@@ -596,6 +601,7 @@ const GRID_SPEC: {
       { key: 'templatedCases', label: 'Templated cases', format: 'int', tone: 'ok' },
       { key: 'superbufferDraws', label: 'Superbuffer draws', format: 'int' },
       { key: 'superbufferWins', label: 'Superbuffer wins', format: 'int', tone: 'ok' },
+      { key: 'conceptDraws', label: 'Concept draws', format: 'int' },
     ],
   },
   {

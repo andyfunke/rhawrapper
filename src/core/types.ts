@@ -249,7 +249,7 @@ export interface JobReport {
 /** Token expenditure of a single LLM call. */
 export interface LlmCallRecord {
   ts: string;
-  op: 'encode' | 'ir' | 'build' | 'repair' | 'fixStub' | 'vanilla' | 'referee';
+  op: 'encode' | 'ir' | 'build' | 'repair' | 'fixStub' | 'vanilla' | 'referee' | 'concept';
   featureId: string | null;
   model: string;
   ms: number;
@@ -515,6 +515,16 @@ export interface LlmClient {
    * anchored (error context) — freshness enters via the entropy-reset path.
    */
   repair(input: RepairInput, opts?: DrawOpts): Promise<GeneratedFile[]>;
+  /**
+   * SET 37f — ONE bounded concept draw per feature (high t). Returns prose
+   * for the superbuffer `concept` page. Never code; Integration sanitizes.
+   * Optional so mock/fixture clients need not implement it.
+   */
+  drawConcept?(
+    specPage: string,
+    feature: FeatureNode,
+    opts?: DrawOpts,
+  ): Promise<string>;
 }
 
 export interface RepairInput {

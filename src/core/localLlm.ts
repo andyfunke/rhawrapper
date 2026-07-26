@@ -25,6 +25,7 @@ import type {
 import { formatLlmCallEvent } from './llmCallLog';
 import {
   BUILD_SYSTEM,
+  CONCEPT_SYSTEM,
   ENCODE_SYSTEM,
   FEATURE_ENUM_SYSTEM,
   FEATURE_PROBE_SYSTEM,
@@ -34,6 +35,7 @@ import {
   RHA_SYSTEM,
   STUB_FIX_SYSTEM,
   buildUser,
+  conceptUser,
   encodeUser,
   featureEnumUser,
   featureProbeUser,
@@ -43,6 +45,7 @@ import {
   rhaUser,
   stubFixUser,
 } from './prompts';
+import { CONCEPT_DRAW_TEMP, sanitizeConceptPage } from '../tier1/superbuffer';
 import { STUB_WIRE_SCHEMA, assembleSpecStubs } from './stubScaffold';
 import type { WireFeature } from './stubScaffold';
 import { assembleTestFile } from './irScaffold';
@@ -573,6 +576,27 @@ export class LocalLlmClient implements LlmClient {
   }
 
   /**
+   * SET 37f — thin concept draw helper. High-t ideation against the spec page.
+   * Returns sanitized prose for the superbuffer concept page (context only).
+   */
+  async drawConcept(
+    specPage: string,
+    feature: FeatureNode,
+    opts?: DrawOpts,
+  ): Promise<string> {
+    const out = await this.call<{ concept: string }>(
+      'concept',
+      feature.id,
+      CONCEPT_SYSTEM,
+      conceptUser(specPage, feature),
+      CONCEPT_SCHEMA,
+      `concept ${feature.id}`,
+      { ...opts, temperature: opts?.temperature ?? CONCEPT_DRAW_TEMP },
+    );
+    return sanitizeConceptPage(out.concept ?? '');
+  }
+
+  /**
    * SET 13 — single raw draw: implementation + the model's own tests.
    * No harness contract is appended by the caller; op is bucketed as `vanilla`.
    */
@@ -731,6 +755,16 @@ const FILES_SCHEMA = {
         properties: { path: { type: 'string' }, content: { type: 'string' } },
       },
     },
+  },
+};
+
+/** SET 37f — concept page prose only (never code). */
+const CONCEPT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['concept'],
+  properties: {
+    concept: { type: 'string' },
   },
 };
 

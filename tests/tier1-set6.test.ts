@@ -118,13 +118,21 @@ describe('SET 6a regex-literal classification + attribution', () => {
       prompt: 'regex lib', llm, runSuite: makeEvalSuiteRunner(),
       onEvent: e => events.push(e.message),
     });
-    expect(events.some(m => /regex-literal|Invalid regular|repair pass/i.test(m))).toBe(true);
+    // SET 38a — program-poisoning build writes are rejected at the build step
+    // (incumbent stub kept). Either path is success: rejected at write, or
+    // healed via substrate/repair to a valid /abc/ literal.
+    const bad = res.files.find(f => f.path === 'src/bad.ts')?.content ?? '';
+    const rejectedAtBuild = events.some(m => /program-parse regression: src\/bad\.ts rejected/.test(m));
+    const healed = bad.includes('/abc/');
+    expect(events.some(m => /regex-literal|Invalid regular|repair pass|program-parse regression/i.test(m))).toBe(true);
     const good = res.files.find(f => f.path === 'src/good.ts');
     expect(good?.content).toContain('return 1');
-    expect(res.files.find(f => f.path === 'src/bad.ts')?.content).toContain('/abc/');
-    // Focused repair targeted the attributed offender, not the sibling.
-    expect(repairFocused.some(f => f === 'src/bad.ts')).toBe(true);
-    expect(repairFocused.every(f => f === 'src/bad.ts' || f === '')).toBe(true);
+    expect(rejectedAtBuild || healed).toBe(true);
+    if (healed) {
+      // Focused repair targeted the attributed offender, not the sibling.
+      expect(repairFocused.some(f => f === 'src/bad.ts')).toBe(true);
+      expect(repairFocused.every(f => f === 'src/bad.ts' || f === '')).toBe(true);
+    }
   });
 });
 

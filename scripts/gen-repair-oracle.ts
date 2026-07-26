@@ -25,7 +25,7 @@ export interface RepairOracleSpec {
 }
 
 const SPEC: RepairOracleSpec[] = [
-  // SET 35d — jest-specific BEFORE generic undefined-symbol (first-match wins).
+  // SET 35d/37c — mock-API mechanical BEFORE generic undefined-symbol (first-match wins).
   {
     id: 'undefined-symbol-jest',
     classKeyPattern: '^undefined-symbol\\|jest$',
@@ -39,6 +39,34 @@ const SPEC: RepairOracleSpec[] = [
     ].join(' '),
     fixtureName: 't',
     fixtureMessage: 'jest is not defined',
+  },
+  {
+    id: 'undefined-symbol-fn',
+    classKeyPattern: '^undefined-symbol\\|fn$',
+    category: 'mechanical',
+    route: 'ir',
+    hint: [
+      'undefined-symbol|fn mechanical fix (0 tok, never model):',
+      '1) harness binds bare fn → vi.fn',
+      '2) or rewrite fn( → vi.fn( in the suite when safe',
+      '3) do not ask the model to invent a mock shim',
+    ].join(' '),
+    fixtureName: 't',
+    fixtureMessage: 'fn is not defined',
+  },
+  {
+    id: 'is-not-a-function-spyOn',
+    classKeyPattern: '^is-not-a-function\\|spyOn$',
+    category: 'mechanical',
+    route: 'ir',
+    hint: [
+      'is-not-a-function|spyOn mechanical fix (0 tok, never model):',
+      '1) harness binds spyOn → vi.spyOn',
+      '2) or rewrite spyOn( → vi.spyOn( in the suite when safe',
+      '3) do not ask the model to invent a spy shim',
+    ].join(' '),
+    fixtureName: 't',
+    fixtureMessage: 'spyOn is not a function',
   },
   {
     id: 'undefined-symbol',
@@ -69,6 +97,20 @@ const SPEC: RepairOracleSpec[] = [
     ].join(' '),
     fixtureName: 't',
     fixtureMessage: 'parse is not a function',
+  },
+  {
+    id: 'empty-draw',
+    classKeyPattern: '^empty-draw$',
+    category: 'mechanical',
+    route: 'ir',
+    hint: [
+      'empty-draw mechanical path (0 tok, never count as attempt):',
+      '1) model returned an empty body — classify as empty-draw, not unparseable',
+      '2) route method-anchor cases to the clade template (registerUser/createArticle/…)',
+      '3) drop messaging says N empty draws — do not burn attempt budget',
+    ].join(' '),
+    fixtureName: 't',
+    fixtureMessage: 'dropped — unparseable: Unexpected end of input at "(empty)"',
   },
   {
     id: 'nullread',
@@ -161,8 +203,8 @@ const SPEC: RepairOracleSpec[] = [
     fixtureName: 't',
     fixtureMessage: 'expect(...).toThrow failed — actual: (fn)',
   },
-  // SET 35d — generic runtime (after nullread). Pattern excludes nullread and
-  // leaves truly-unknown runtime keys to no-handler when they don't match.
+  // SET 35d/39 — generic runtime (after nullread). Use a cataloged V8 runtime
+  // fixture (Maximum call stack) so classifyFailure stays on runtime|* keys.
   {
     id: 'runtime-generic',
     classKeyPattern: '^runtime\\|(?!nullread\\|).+',
@@ -176,7 +218,7 @@ const SPEC: RepairOracleSpec[] = [
       '4) if the suite synthesizes code at runtime, route to IR-case surgery (dynamic-eval lint)',
     ].join(' '),
     fixtureName: 't',
-    fixtureMessage: 'boom exploded in handler',
+    fixtureMessage: 'Maximum call stack size exceeded',
   },
   {
     id: 'dynamic-eval-impl',
@@ -244,13 +286,13 @@ export function lookupRepairOracle(classKey: string | undefined | null): RepairO
 }
 
 /**
- * SET 16d — hint text for repair/permutation prompts.
- * Classified failures always get their entry; unknown classes state no-handler.
+ * SET 16d/39 — hint text for repair/permutation prompts.
+ * Unknown classes → catalog-drift (no-handler wording kept for legacy matchers).
  */
 export function formatRepairOracleHint(classKey: string | undefined | null): string {
   const e = lookupRepairOracle(classKey);
   if (!e) {
-    return 'Repair oracle: no-handler — no enumerated strategy for this classKey; enumerate candidates bounded by the frozen contract.';
+    return 'Repair oracle: catalog-drift (no-handler) — no enumerated strategy for this classKey; enumerate candidates bounded by the frozen contract.';
   }
   return \`Repair oracle [\${e.id} | \${e.category}/\${e.route}]: \${e.hint}\`;
 }

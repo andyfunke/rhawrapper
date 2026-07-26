@@ -17,6 +17,7 @@ const FAMILY_BRANCH: Record<string, IRClade['branch']> = {
   'rejects-empty': 'contract',
   'null-safety': 'contract',
   'uses-dep': 'contract',
+  'method-anchor': 'contract',
   'crud-lifecycle': 'state',
   expiry: 'state',
   'collision-uniqueness': 'state',
@@ -31,12 +32,49 @@ const FAMILY_BRANCH: Record<string, IRClade['branch']> = {
 export const MODEL_SCHEMA_CLADE = 'model-schema';
 /** SET 31d — template/planner family for `uses <dependency>` integration cases. */
 export const USES_DEP_CLADE = 'uses-dep';
+/**
+ * SET 37d — method-anchor clade (registerUser / createArticle / checkRateLimit).
+ * Substrate-templated: invoke stub-signature + return-shape assert. Runner wiring
+ * is Integration; planSuite/testgen belong to Stream C.
+ */
+export const METHOD_ANCHOR_CLADE = 'method-anchor';
 
 const MODEL_NAME_RE = /^[A-Z][A-Za-z0-9_]*Model$/;
+/** camelCase verb+Noun method anchors that concentrate empty-draws. */
+const METHOD_ANCHOR_RE =
+  /^(register|create|check|update|delete|get|set|find|list|add|remove|validate|authenticate|authorize)[A-Z][A-Za-z0-9_]*$/;
 
 /** True when a planned/case name is an XModel class-anchor. */
 export function isModelSchemaName(name: string): boolean {
   return MODEL_NAME_RE.test(name);
+}
+
+/** SET 37d — true for method-name anchors (registerUser, createArticle, …). */
+export function isMethodAnchorName(name: string): boolean {
+  return METHOD_ANCHOR_RE.test(name);
+}
+
+/**
+ * SET 37d — pure helper: substrate-templated case body for a method anchor.
+ * Invokes the stub symbol with a contract placeholder arg and asserts a
+ * defined return shape (optionally narrowed by a feature-text hint).
+ */
+export function methodAnchorBody(symbol: string, returnShapeHint?: string): string {
+  const sym = symbol || 'fn';
+  const shape = (returnShapeHint ?? '').toLowerCase();
+  if (/string|slug|id|token/.test(shape)) {
+    return `const __got = ${sym}({} as never);\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('string');`;
+  }
+  if (/number|count|limit/.test(shape)) {
+    return `const __got = ${sym}({} as never);\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('number');`;
+  }
+  if (/bool|ok|valid/.test(shape)) {
+    return `const __got = ${sym}({} as never);\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('boolean');`;
+  }
+  if (/object|record|article|user|session/.test(shape)) {
+    return `const __got = ${sym}({} as never);\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('object');`;
+  }
+  return `const __got = ${sym}({} as never);\nexpect(__got).toBeDefined();`;
 }
 
 /**
@@ -57,6 +95,9 @@ export function plannedCladeFamily(p: {
   }
   if (p.kind === 'integration' || p.source === 'dep' || /^uses\s+/i.test(p.name)) {
     return USES_DEP_CLADE;
+  }
+  if (isMethodAnchorName(p.name) || (p.symbol != null && isMethodAnchorName(p.symbol))) {
+    return METHOD_ANCHOR_CLADE;
   }
   return null;
 }
@@ -81,6 +122,10 @@ export function classifyCaseClade(c: IRCaseGen, symbol?: string): IRClade {
   }
   if (c.kind === 'integration' || /^uses\s+/i.test(c.name) || c.clade?.family === USES_DEP_CLADE) {
     return { branch: 'contract', family: USES_DEP_CLADE, bindings: bind };
+  }
+  // SET 37d — method-anchor (registerUser / createArticle / checkRateLimit).
+  if (isMethodAnchorName(c.name) || c.clade?.family === METHOD_ANCHOR_CLADE) {
+    return { branch: 'contract', family: METHOD_ANCHOR_CLADE, bindings: bind };
   }
 
   if (/decode\s*\(\s*encode|encode\s*\(\s*decode|SYM\s*\(\s*SYM/.test(body)
@@ -142,6 +187,8 @@ export function rebindCladeBody(c: IRCaseGen): string | null {
       return `expect(() => new ${sym}({})).not.toThrow();\nexpect(new ${sym}({})).toBeInstanceOf(${sym});`;
     case USES_DEP_CLADE:
       return `expect(${sym}).toBeDefined();\nexpect(typeof ${sym}).toBe('function');`;
+    case METHOD_ANCHOR_CLADE:
+      return methodAnchorBody(sym);
     default:
       return null; // freeform / unrebindable — model path
   }
@@ -205,6 +252,7 @@ export function caseFamily(name: string): string {
   if (isModelSchemaName(name)) return MODEL_SCHEMA_FAMILY;
   // Per-run recurring loss (5abf390b): `uses <dep>` integration cases share one clade.
   if (/^uses\s+/i.test(name)) return USES_DEP_CLADE;
+  if (isMethodAnchorName(name)) return METHOD_ANCHOR_CLADE;
   const norm = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   return norm || 'freeform';
 }

@@ -15,8 +15,17 @@
  *
  * The LLM only sees what survives the mechanical pass — and it sees it one
  * failure class at a time (serial resolution), never as a shotgun blast.
+ *
+ * SET 39c — clade/superbuffer escalation is residual AFTER stratum exhaust or
+ * catalog-drift only; never the first response to a classifiable error.
+ * (Do not edit superbuffer.ts from this stream — Integration wires the gate.)
  */
 import type { FeatureSpec, GeneratedFile } from '../core/types';
+import {
+  classifyCataloged,
+  formatCatalogDriftTripwire,
+  type ErrorStratum,
+} from './errorCatalog.generated';
 import {
   caseSyntaxErrors,
   dynamicEvalLint,
@@ -35,7 +44,9 @@ export type FailureKind =
   | 'assertion'
   | 'throw-mismatch'
   | 'runtime'
-  | 'crash';
+  | 'crash'
+  | 'empty-draw'
+  | 'catalog-drift';
 
 export interface ClassifiedFailure {
   kind: FailureKind;
@@ -43,6 +54,9 @@ export interface ClassifiedFailure {
   /** Test case name, or '__suite__' for module-level crashes. */
   name: string;
   message: string;
+  /** SET 39 — catalog template + stratum (catalog-drift when unmatched). */
+  templateId?: string;
+  stratum?: ErrorStratum | 'catalog-drift';
   /** Extracted structure, when the message yields it. */
   detail: {
     spec?: string;
@@ -119,12 +133,69 @@ export interface Tier1Lesson {
   ts: string;
 }
 
+/** SET 37c — mock-API classKeys that NEVER request a model draw. */
+const MOCK_API_CLASSKEY_RE =
+  /^(undefined-symbol\|(jest|fn)|is-not-a-function\|spyOn)$/;
+
+/** True when substrate must refuse model draws (mechanical / fixed path only). */
+export function refusesModelDraw(classKey: string | undefined | null): boolean {
+  if (!classKey) return false;
+  return MOCK_API_CLASSKEY_RE.test(classKey) || classKey === 'empty-draw';
+}
+
+/** SET 37d — empty draws never count as attempts in drop messaging. */
+export function formatEmptyDraws(n: number): string {
+  const k = Math.max(0, Math.floor(n));
+  return `${k} empty draw${k === 1 ? '' : 's'}`;
+}
+
+/** SET 37d — detect empty model body / unparseable-at-(empty). */
+export function isEmptyDrawMessage(message: string): boolean {
+  const m = message ?? '';
+  if (/unparseable at "\(empty\)"/i.test(m)) return true;
+  if (/unparseable:.*at "\(empty\)"/i.test(m)) return true;
+  if (/^model returned empty$/i.test(m.trim())) return true;
+  if (m.trim() === '' || m.trim() === '(empty)') return true;
+  return false;
+}
+
+/** Attach catalog templateId/stratum; never clobber a richer classKey. */
+function withCatalog(failure: ClassifiedFailure, message: string): ClassifiedFailure {
+  const cat = classifyCataloged(message);
+  return { ...failure, templateId: cat.templateId, stratum: cat.stratum };
+}
+
+function kindFromCatalogClassKey(classKey: string): FailureKind {
+  const head = classKey.split('|')[0] ?? 'runtime';
+  const known: FailureKind[] = [
+    'unresolved-import', 'undefined-symbol', 'is-not-a-function', 'transpile',
+    'regex-literal', 'duplicate-decl', 'assertion', 'throw-mismatch', 'runtime',
+    'crash', 'empty-draw', 'catalog-drift',
+  ];
+  return (known as string[]).includes(head) ? head as FailureKind : 'runtime';
+}
+
 // ---------------------------------------------------------------------------
 // 1. Taxonomy
 // ---------------------------------------------------------------------------
 
 export function classifyFailure(name: string, message: string): ClassifiedFailure {
+  return withCatalog(classifyFailureCore(name, message), message);
+}
+
+function classifyFailureCore(name: string, message: string): ClassifiedFailure {
   const first = message.split('\n')[0];
+
+  // SET 37d — empty model body / unparseable at "(empty)" is a DISTINCT class.
+  if (isEmptyDrawMessage(message)) {
+    return {
+      kind: 'empty-draw',
+      classKey: 'empty-draw',
+      name,
+      message,
+      detail: {},
+    };
+  }
 
   // SET 35a/36a — execution-position / load-line attribution (may wrap a deeper message).
   const execPos = parseExecutionCrash(message);
@@ -267,7 +338,19 @@ export function classifyFailure(name: string, message: string): ClassifiedFailur
   if (name === '__suite__') {
     return { kind: 'crash', classKey: 'crash|suite', name, message, detail: {} };
   }
-  return { kind: 'runtime', classKey: `runtime|${first.slice(0, 40)}`, name, message, detail: {} };
+  // SET 39 — catalog may still classify what the rich path missed.
+  const cat = classifyCataloged(message);
+  if (cat.templateId !== 'catalog-drift') {
+    return {
+      kind: kindFromCatalogClassKey(cat.classKey),
+      classKey: cat.classKey,
+      name,
+      message,
+      detail: {},
+    };
+  }
+  // SET 39 — unmatched by every template → catalog-drift (tripwire, not shrug).
+  return { kind: 'catalog-drift', classKey: 'catalog-drift', name, message, detail: {} };
 }
 
 // ---------------------------------------------------------------------------
@@ -325,14 +408,33 @@ function replaceImportSpec(content: string, oldSpec: string, newSpec: string): s
   return null;
 }
 
-export type MechanicalFixStatus = 'fixed' | 'refused' | 'no-handler';
+/**
+ * SET 39b — `no-handler` abolished as a primary outcome. Non-mechanical
+ * outcomes are `cataloged` or `catalog-drift`. Legacy `no-handler` remains in
+ * the union for Integration migration; attemptMechanicalFix never emits it.
+ */
+export type MechanicalFixStatus = 'fixed' | 'refused' | 'cataloged' | 'catalog-drift' | 'no-handler';
 
 export interface MechanicalFixAttempt {
   fix: MechanicalFix | null;
   status: MechanicalFixStatus;
   reason?: string;
+  /** SET 39 — response stratum when status is cataloged. */
+  stratum?: ErrorStratum | 'catalog-drift';
   /** SET 20a — multi-file mechanical rewrites (duplicate-decl). */
   fixes?: MechanicalFix[];
+}
+
+/** SET 39b — human/metrics label; replaces bare no-handler. */
+export function formatAttemptStatus(attempt: MechanicalFixAttempt): string {
+  if (attempt.status === 'catalog-drift') return 'catalog-drift';
+  if (attempt.status === 'cataloged' || attempt.status === 'no-handler') {
+    const s = attempt.stratum
+      ?? (attempt.reason?.match(/stratum:\s*([^)]+)/)?.[1]?.trim())
+      ?? 'unknown';
+    return `cataloged (stratum: ${s})`;
+  }
+  return attempt.status;
 }
 
 const MECHANICAL_KINDS = new Set<FailureKind>([
@@ -522,7 +624,8 @@ function rewireDeclToImport(
 }
 
 /**
- * SET 16a — attempt a deterministic repair and report fixed|refused|no-handler.
+ * SET 16a/39b — attempt a deterministic repair and report
+ * fixed|refused|cataloged|catalog-drift (`no-handler` abolished).
  * Ambiguity / missing structure → refused (handler exists but cannot prove a fix).
  */
 export function attemptMechanicalFix(
@@ -531,8 +634,44 @@ export function attemptMechanicalFix(
   suite: GeneratedFile,
   spec: FeatureSpec,
 ): MechanicalFixAttempt {
-  if (!MECHANICAL_KINDS.has(failure.kind)) {
-    return { fix: null, status: 'no-handler', reason: `no mechanical handler for ${failure.kind}` };
+  // SET 37d — empty-draw: clade/template path; never a model attempt.
+  if (failure.kind === 'empty-draw' || failure.classKey === 'empty-draw') {
+    return {
+      fix: null,
+      status: 'cataloged',
+      stratum: 'mechanical-first',
+      reason: 'cataloged (stratum: mechanical-first) — empty-draw routes to clade template, not model',
+    };
+  }
+  // SET 37c — mock-API: fall into mechanical handlers below; never catalog→model.
+  if (refusesModelDraw(failure.classKey)) {
+    // continue into jest/fn/spyOn handlers
+  } else if (!MECHANICAL_KINDS.has(failure.kind) && failure.kind !== 'is-not-a-function') {
+    const cat = classifyCataloged(failure.message);
+    if (cat.templateId === 'catalog-drift' || failure.kind === 'catalog-drift'
+      || failure.templateId === 'catalog-drift') {
+      return {
+        fix: null,
+        status: 'catalog-drift',
+        stratum: 'catalog-drift',
+        reason: formatCatalogDriftTripwire(failure.message),
+      };
+    }
+    return {
+      fix: null,
+      status: 'cataloged',
+      stratum: cat.stratum === 'catalog-drift' ? 'semantic-procedure' : cat.stratum,
+      reason: `cataloged (stratum: ${cat.stratum})`,
+    };
+  } else if (!MECHANICAL_KINDS.has(failure.kind) && failure.kind === 'is-not-a-function'
+    && !refusesModelDraw(failure.classKey)) {
+    const cat = classifyCataloged(failure.message);
+    return {
+      fix: null,
+      status: 'cataloged',
+      stratum: cat.stratum === 'catalog-drift' ? 'playbook' : cat.stratum,
+      reason: `cataloged (stratum: ${cat.stratum === 'catalog-drift' ? 'playbook' : cat.stratum})`,
+    };
   }
   const everything = [...artifact, suite];
 
@@ -615,7 +754,7 @@ export function attemptMechanicalFix(
 
   if (failure.kind === 'undefined-symbol' && failure.detail.symbol) {
     const sym = failure.detail.symbol;
-    // SET 35d — jest under vitest: mechanical suite rewrite (0 tokens, ever).
+    // SET 35d/37c — jest under vitest: mechanical suite rewrite (0 tokens, ever).
     if (sym === 'jest') {
       const suiteNext = rewriteJestToVi(suite.content);
       if (suiteNext && suiteSyntaxError(suiteNext) == null && !dynamicEvalLint(suiteNext)) {
@@ -635,6 +774,14 @@ export function attemptMechanicalFix(
       }
       // Harness already aliases jest=vi at runtime; refuse only if rewrite unsafe.
       return { fix: null, status: 'refused', reason: 'jest rewrite unsafe or unnecessary (harness aliases jest)' };
+    }
+    // SET 37c — bare `fn` mock binding: harness provides vi.fn; never model.
+    if (sym === 'fn') {
+      return {
+        fix: null,
+        status: 'refused',
+        reason: 'mock-API mechanical only — harness binds fn→vi.fn (Stream B); never model',
+      };
     }
     const exporters = artifact.filter(f =>
       new RegExp(`export (?:async )?(?:function|class|const|interface|type|enum)\\s+${sym}\\b`).test(f.content));
@@ -665,6 +812,15 @@ export function attemptMechanicalFix(
         note: `added missing import { ${sym} } from '${spec}' to ${user.path}`,
         classKey: failure.classKey,
       },
+    };
+  }
+
+  // SET 37c — spyOn mock binding: harness provides vi.spyOn; never model.
+  if (failure.kind === 'is-not-a-function' && failure.detail.symbol === 'spyOn') {
+    return {
+      fix: null,
+      status: 'refused',
+      reason: 'mock-API mechanical only — harness binds spyOn→vi.spyOn (Stream B); never model',
     };
   }
 
@@ -1602,8 +1758,14 @@ export function distillLesson(classKey: string, exampleMessage: string, resoluti
 
 const KIND_PRIORITY: FailureKind[] = [
   'transpile', 'duplicate-decl', 'regex-literal', 'crash', 'unresolved-import', 'undefined-symbol',
-  'is-not-a-function', 'runtime', 'throw-mismatch', 'assertion',
+  'is-not-a-function', 'empty-draw', 'catalog-drift', 'runtime', 'throw-mismatch', 'assertion',
 ];
+
+/** Re-export catalog TOTAL classifier + tripwire for Integration. */
+export { classifyCataloged, formatCatalogDriftTripwire } from './errorCatalog.generated';
+export type { CatalogClassification, ErrorStratum } from './errorCatalog.generated';
+export { strategyOrderForClass, solutionStratumForClass, SOLUTION_STRATA } from './solutionStrata';
+export type { Strategy, SolutionStratumRow } from './solutionStrata';
 
 /** Pick the single class to resolve this pass: structural before behavioral,
  *  then largest group. Returns its members. */

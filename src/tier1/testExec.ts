@@ -12,8 +12,22 @@
  */
 import { transform } from 'sucrase';
 import type { GeneratedFile } from '../core/types';
+import {
+  ddminFailureEvent,
+  ddminHealMinimalSet,
+  ddminMinimalFailingSetWithEval,
+} from './ddmin';
 import type { SeamDump } from './reportEvidence';
 import { SEAM_DUMP_RADIUS } from './reportEvidence';
+
+export {
+  ddmin,
+  ddminFailureEvent,
+  ddminHealMinimalSet,
+  detectRegexLiteralPoisonPatterns,
+  formatMinimalFailingSetEvent,
+  formatParsePoisonIncidents,
+} from './ddmin';
 
 export interface SuiteRunResult {
   total: number;
@@ -171,11 +185,28 @@ const vi = {
     const calls = [];
     const f = (...args) => { calls.push(args); return impl ? impl(...args) : undefined; };
     f.mock = { calls };
+    f.mockImplementation = (i) => { impl = i; return f; };
+    f.mockReturnValue = (v) => { impl = () => v; return f; };
+    return f;
+  },
+  spyOn: (obj, method) => {
+    const original = obj[method];
+    const calls = [];
+    let impl = typeof original === 'function' ? original.bind(obj) : undefined;
+    const f = (...args) => { calls.push(args); return impl ? impl(...args) : undefined; };
+    f.mock = { calls };
+    f.mockImplementation = (i) => { impl = i; return f; };
+    f.mockReturnValue = (v) => { impl = () => v; return f; };
+    f.mockRestore = () => { obj[method] = original; };
+    obj[method] = f;
     return f;
   },
 };
 // SET 35d — suites that call jest.fn under vitest get a harness alias (0 tok).
 const jest = vi;
+// SET 37c — bare spyOn/fn in the suite sandbox (0 tok; no import required).
+const fn = (...args) => vi.fn(...args);
+const spyOn = (...args) => vi.spyOn(...args);
 `;
 
 /** Normalize a module path: strip ./ ../ prefixes relative to importer dir, drop .ts/.js. */
@@ -333,7 +364,7 @@ function __isRuntimePoison(e) {
 }
 function __require(from, spec) {
   const key = __resolve(from, spec);
-  if (key === 'vitest') return { describe, it, test, expect, beforeEach, afterEach, vi, jest };
+  if (key === 'vitest') return { describe, it, test, expect, beforeEach, afterEach, vi, jest, spyOn, fn };
   if (__instances.has(key)) return __instances.get(key).exports;
   const factory = __registry.get(key);
   if (!factory) throw new Error('unresolved import ' + spec + ' (from ' + from + ')');
@@ -548,6 +579,104 @@ export function vetArtifactWrites(
   return { ok, rejected };
 }
 
+// ---------------------------------------------------------------------------
+// SET 38a — Incremental whole-program parse validation
+// ---------------------------------------------------------------------------
+
+/**
+ * SET 38a / 36a alias — assemble the full test program (harness + modules +
+ * epilogue). Integration and parse gates compose with this.
+ */
+export function assembleProgram(
+  files: GeneratedFile[],
+  test: GeneratedFile,
+): { program: string; spans: ModuleLineSpan[] } {
+  return assembleTestProgram(files, test);
+}
+
+/**
+ * Modules-only parse program (harness + isolated IIFEs, no run epilogue).
+ * Used by ddmin subset evaluates and early-build parse gates.
+ */
+export function assembleProgramModules(files: GeneratedFile[]): string {
+  const modules = files.map(f =>
+    registerModuleSource(f.path.replace(/\.(ts|js)$/, ''), transformModuleJs(f.path, f.content)));
+  return [
+    '"use strict";',
+    HARNESS,
+    RESOLVER,
+    String.raw`
+const __registry = new Map();
+function __register(key, factory) { __registry.set(key, factory); }
+`,
+    modules.join('\n'),
+  ].join('\n');
+}
+
+/** Return construct-time crash message for a file set, or null if `new Function` succeeds. */
+export function programParseError(files: GeneratedFile[], test?: GeneratedFile | null): string | null {
+  try {
+    let program: string;
+    if (test) {
+      program = assembleTestProgram(files, test).program;
+    } else {
+      const suite = files.find(f => /\.test\.(ts|js)$/.test(f.path));
+      if (suite) {
+        const impls = files.filter(f => f.path !== suite.path);
+        program = assembleTestProgram(impls, suite).program;
+      } else {
+        program = assembleProgramModules(files);
+      }
+    }
+    // eslint-disable-next-line no-new-func
+    new Function(program);
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
+
+export type ProgramParseVetResult =
+  | { ok: true }
+  | { ok: false; message: string; event: string };
+
+/**
+ * SET 38a — after every artifact write: assemble the full program and
+ * `new Function(program)` (0 tok). On fail, reject the write (caller keeps
+ * incumbent). Event string is exactly:
+ *   `program-parse regression: <file> rejected (crash: <msg>)`
+ */
+export function vetProgramParse(
+  artifact: GeneratedFile[],
+  justWrittenPath: string,
+): ProgramParseVetResult {
+  const msg = programParseError(artifact);
+  if (msg == null) return { ok: true };
+  const event = `program-parse regression: ${justWrittenPath} rejected (crash: ${msg})`;
+  return { ok: false, message: msg, event };
+}
+
+/**
+ * SET 38a — parallel gate for Integration: call after every write with the
+ * candidate already substituted into the artifact. Reject semantics match
+ * 36c (caller keeps incumbent).
+ */
+export function vetProgramParseAfterWrite(
+  candidate: GeneratedFile,
+  artifactWithCandidate: GeneratedFile[],
+): ProgramParseVetResult {
+  return vetProgramParse(artifactWithCandidate, candidate.path);
+}
+
+/** Distill a lesson key from a rejected program-parse write. */
+export function distillProgramParseLessonKey(
+  justWrittenPath: string,
+  crashMessage: string,
+): string {
+  const core = (crashMessage.split('\n')[0] ?? crashMessage).slice(0, 80);
+  return `program-parse|${justWrittenPath}|${core}`;
+}
+
 /**
  * SET 35b — reject case bodies (and flag impls) that synthesize code at
  * runtime: `eval(`, `new Function(`, or `new RegExp(` with a non-literal
@@ -575,6 +704,7 @@ export function dynamicEvalLint(source: string): string | null {
 /**
  * SET 35d — deterministic jest→vi rewrite for suites (accept iff re-parse
  * and the only identifier change is jest→vi). Returns null when no rewrite.
+ * Kept jest-only so substrate's stripped-equality gate stays sound.
  */
 export function rewriteJestToVi(content: string): string | null {
   if (!/\bjest\s*\./.test(content) && !/\bjest\b/.test(content)) return null;
@@ -588,6 +718,29 @@ export function rewriteJestToVi(content: string): string | null {
       const inner = `${a}vi${b}`.replace(/,\s*,/g, ',').replace(/^\s*,|,\s*$/g, '');
       return `import { ${inner} } from 'vitest'`;
     });
+  if (next === content) return null;
+  return next;
+}
+
+/**
+ * SET 37c — full mock-API surface rewrite (0 tok): jest→vi PLUS bare
+ * spyOn/fn → vi.spyOn/vi.fn fallback. Harness already binds bare names;
+ * this is the mechanical suite-text fallback. Returns null when unchanged.
+ */
+export function rewriteMockApiSurface(content: string): string | null {
+  let next = rewriteJestToVi(content) ?? content;
+  if (/\bspyOn\s*\(/.test(next) && !/\bvi\.spyOn\s*\(/.test(next) && !/import\s*\{[^}]*\bspyOn\b/.test(next)) {
+    next = next.replace(/\bspyOn\s*\(/g, 'vi.spyOn(');
+  }
+  // Bare mock-factory `fn(` only — skip when a local fn binding exists.
+  if (
+    /\bfn\s*\(/.test(next)
+    && !/\bvi\.fn\s*\(/.test(next)
+    && !/import\s*\{[^}]*\bfn\b/.test(next)
+    && !/\b(?:const|let|var|function)\s+fn\b/.test(next)
+  ) {
+    next = next.replace(/(^|[^.\w$])fn\s*\(/g, '$1vi.fn(');
+  }
   if (next === content) return null;
   return next;
 }
@@ -677,7 +830,7 @@ const __instances = new Map();
 function __register(key, factory) { __registry.set(key, factory); }
 function __require(from, spec) {
   const key = __resolve(from, spec);
-  if (key === 'vitest') return { describe, it, test, expect, beforeEach, afterEach, vi };
+  if (key === 'vitest') return { describe, it, test, expect, beforeEach, afterEach, vi, jest, spyOn, fn };
   if (__instances.has(key)) return __instances.get(key).exports;
   const factory = __registry.get(key);
   if (!factory) throw new Error('unresolved import ' + spec + ' (from ' + from + ')');
@@ -1164,4 +1317,92 @@ export function dumpConcatenationSeams(
     pos += 1; // skip the join newline
   }
   return dumps;
+}
+
+// ---------------------------------------------------------------------------
+// SET 38b — ddmin over module-IIFE sets (quarantine path for Integration)
+// ---------------------------------------------------------------------------
+
+/**
+ * SET 38b — delta-debug the module set via O(n log n) `new Function` parses.
+ * Event is `minimal failing set: [A, B]` or `ddmin-failure: …`.
+ */
+export function ddminMinimalFailingSet(
+  files: GeneratedFile[],
+  crashMessage?: string,
+): { set: string[]; event: string } {
+  return ddminMinimalFailingSetWithEval(
+    files,
+    subset => {
+      const mods = subset
+        .map(s => files.find(f => f.path === s.path))
+        .filter((f): f is GeneratedFile => !!f);
+      return programParseError(mods);
+    },
+    crashMessage,
+  );
+}
+
+/**
+ * SET 38b — true when quarantine has a crash and every single-module probe
+ * is clean (the ddmin trigger; subsumes 31b's rarely-firing boundary-fault path).
+ */
+export function ddminTriggerHolds(
+  files: GeneratedFile[],
+  test: GeneratedFile,
+  crashMessage?: string,
+): boolean {
+  if (!crashMessage) return false;
+  const all = [...files, test];
+  return all.every(f => probeModuleEval(all, f.path) == null);
+}
+
+/**
+ * SET 38b — quarantine entry: when the ddmin trigger holds, MUST emit either
+ * `minimal failing set:` or `ddmin-failure` (silent non-fire is a defect).
+ * Returns null only when the trigger does NOT hold.
+ */
+export function ddminForQuarantine(
+  files: GeneratedFile[],
+  test: GeneratedFile,
+  crashMessage?: string,
+): { set: string[]; event: string; fixes?: { path: string; content: string; note: string }[] } | null {
+  if (!ddminTriggerHolds(files, test, crashMessage)) return null;
+
+  const all = [...files, test];
+  // Trigger held — always emit (never silent).
+  const result = ddminMinimalFailingSet(all, crashMessage);
+  if (!/^minimal failing set:|^ddmin-failure/.test(result.event)) {
+    return { set: [], event: ddminFailureEvent('emission contract violated') };
+  }
+  return result;
+}
+
+/**
+ * SET 38b — delimiter-oracle over minimal-set members' FULL text, then
+ * re-check program parse. Returns fixes that strictly heal the parse.
+ */
+export function ddminHealWithOracle(
+  files: GeneratedFile[],
+  minimalPaths: string[],
+  oracle: (content: string, errorHint?: string) => { content: string; classKey: string; edits: number } | null,
+  crashMessage?: string,
+): { path: string; content: string; note: string }[] {
+  const candidates = ddminHealMinimalSet(files, minimalPaths, oracle, crashMessage);
+  if (candidates.length === 0) return [];
+  const patched = files.map(f => {
+    const hit = candidates.find(c => c.path === f.path);
+    return hit ? { path: f.path, content: hit.content } : f;
+  });
+  if (programParseError(patched) != null) {
+    // Keep fixes that individually improve their file's solo parse, even if
+    // the combo still fails — Integration may iterate.
+    return candidates.filter(c => {
+      const solo = files.map(f => f.path === c.path ? { path: c.path, content: c.content } : f);
+      const before = programParseError(files);
+      const after = programParseError(solo);
+      return before != null && after == null;
+    });
+  }
+  return candidates;
 }

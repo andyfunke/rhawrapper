@@ -1,6 +1,10 @@
 /**
  * SET 2a — deterministic IR suite plan. The substrate authors the case list
  * and imports; the model only fills bodies for holes the template bank cannot.
+ *
+ * SET 38d — tag edge cases with planner-consumable family hints
+ * (determinism, rejects-empty, roundtrip, model-schema) so applyTemplates
+ * can substrate-fill them (no false planner-bypass alarms).
  */
 import type { FeatureNode, FeatureSpec } from '../core/types';
 import type { IRImport } from '../core/irScaffold';
@@ -10,6 +14,33 @@ import {
   plannedCladeFamily,
   USES_DEP_CLADE,
 } from './clades';
+// clades.ts is Stream-A owned for method-anchor; 38d family wiring stays here.
+
+/** Families the planner can consume via applyTemplates (38d). */
+export const PLANNER_CONSUMABLE_FAMILIES = [
+  'determinism',
+  'rejects-empty',
+  'roundtrip',
+  'model-schema',
+  'uses-dep',
+] as const;
+
+export type PlannerConsumableFamily = (typeof PLANNER_CONSUMABLE_FAMILIES)[number];
+
+/**
+ * SET 38d — map edge-case / license text → consumable clade family.
+ * Kept in planSuite (not clades.ts) so Stream C owns planner wiring.
+ */
+export function edgeCladeFamilyHint(text: string): PlannerConsumableFamily | undefined {
+  const t = text.toLowerCase();
+  if (/round.?trip/.test(t)) return 'roundtrip';
+  if (/rejects?-?empty|empty\s*input|\bempty\b/.test(t) && !/boundary/.test(t)) {
+    return 'rejects-empty';
+  }
+  if (/determin|idempot|same\s*input|repeatable/.test(t)) return 'determinism';
+  if (isModelSchemaName(text.trim())) return 'model-schema';
+  return undefined;
+}
 
 export type PlannedCaseKind = 'behavior' | 'edge' | 'integration';
 
@@ -151,6 +182,11 @@ export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
   for (const edge of feature.edgeCases) {
     const name = edge.trim();
     if (!name) continue;
+    // SET 38d — prefer edge-text family hint, then structural plannedCladeFamily.
+    const cladeFamily =
+      edgeCladeFamilyHint(name)
+      ?? plannedCladeFamily({ name, kind: 'edge', source: 'edge', symbol: primary?.symbol })
+      ?? undefined;
     cases.push({
       name,
       kind: 'edge',
@@ -158,9 +194,7 @@ export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
       source: 'edge',
       symbol: primary?.symbol,
       signature: primarySig,
-      // Edges named *Model (rare) still get the model-schema planner tag.
-      cladeFamily: plannedCladeFamily({ name, kind: 'edge', source: 'edge', symbol: primary?.symbol })
-        ?? undefined,
+      cladeFamily,
     });
   }
   for (const depId of feature.deps) {

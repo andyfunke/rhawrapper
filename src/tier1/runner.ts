@@ -26,6 +26,9 @@ import {
   attributeEvalCrash,
   attributeEvalCrashDetailed,
   caseSyntaxErrors,
+  ddminForQuarantine,
+  ddminHealWithOracle,
+  distillProgramParseLessonKey,
   dumpConcatenationSeams,
   dynamicEvalLint,
   findTranspilePlaceholders,
@@ -33,16 +36,22 @@ import {
   probeWholeArtifactEval,
   suiteSyntaxError,
   vetArtifactWrites,
+  vetProgramParseAfterWrite,
 } from './testExec';
 import type { SuiteRunner } from './testExec';
 import {
   countMatchingTemplatesForPlan,
   encodeOutputCanonical,
   formatAttributionMissEvidence,
+  formatContinueProjectReplanNote,
+  formatParsePoisonIncidents,
+  formatPermanentDeferral,
   formatPlannerBypass,
+  formatSolutionStrataTable,
   formatSpecHashLine,
   formatSuperbufferEfficacy,
   formatUnparseableDropReason,
+  loadSolutionStrataTable,
   programStateHash,
   resolveSpecHashMatch,
   sha256Hex8,
@@ -61,12 +70,17 @@ import {
   dominantClass,
   findPromptLineNumber,
   formatAssertionDiff,
+  formatAttemptStatus,
+  formatEmptyDraws,
   healCaseBody,
   isCrashClass,
+  isEmptyDrawMessage,
   matchLessons,
   normalizeCrashSignature,
   polishParseCrashContent,
+  refusesModelDraw,
   scanCapabilities,
+  strategyOrderForClass,
   unwrapCaseBody,
 } from './substrate';
 import type { CapabilityHit, ClassifiedFailure, Tier1Lesson } from './substrate';
@@ -75,10 +89,11 @@ import { formatRepairOracleHint } from './repairOracle.generated';
 import {
   assembleSuperbuffer,
   draftCladePromotion,
+  encodeFeatureSpecText,
   formatCladeCandidateMessage,
+  formatConceptDrawEvent,
   formatSuperbufferForPrompt,
   freeformPatternKey,
-  isNoHandlerClass,
   shouldProposeCladePromotion,
 } from './superbuffer';
 import type { CladePromotionProposal } from './superbuffer';
@@ -106,18 +121,33 @@ import {
   worldChanged,
 } from './fillRelay';
 import type { MetaloopPhase, WorldSignature } from './fillRelay';
-import { classifyCaseClade, cladeRatio, rebindCladeBody } from './clades';
+import { METHOD_ANCHOR_CLADE, classifyCaseClade, cladeRatio, isMethodAnchorName, methodAnchorBody, rebindCladeBody } from './clades';
 import {
   PERMUTATION_TEMPS,
   defaultBatchParams,
   escalateBatchParams,
   escalateEntropyEvent,
+  freshRelayBatchParams,
   incumbentKeptEvent,
   isStrictImprovement,
   permutationEvent,
   selectPermutation,
 } from './permutation';
 import type { BatchParams, PermutationCandidate } from './permutation';
+import {
+  FAILURE_STACK_INSTANCE_CAP,
+  emptyFailureStack,
+  formatRelayReenter,
+  formatStackDropReason,
+  formatStackRepairPrompt,
+  mayReenter,
+  popDeferredFailure,
+  pushDeferredFailure,
+  rememberWorld,
+  worldDelta,
+} from './failureStack';
+import type { FailureStackState } from './failureStack';
+import { formatCatalogDriftTripwire } from './errorCatalog.generated';
 
 /** SET 16d — prepend oracle hint to every fixTestCases error list. */
 function withOracleHints(
@@ -169,6 +199,10 @@ export interface Tier1Metrics {
   /** SET 17 — superbuffer draws / wins. */
   superbufferDraws: number;
   superbufferWins: number;
+  /** SET 37f — bounded concept ideation draws (context only). */
+  conceptDraws: number;
+  /** SET 38c — program-parse poison rejections this run. */
+  parsePoisonIncidents: number;
   /** SET 3b / 18f — aggregate Σ schemad : Σ freeform across features. */
   cladeRatio?: string;
   /** Findings observed on first authentication, healed by the ladder, remaining. */
@@ -290,6 +324,13 @@ export async function runTier1Job(opts: {
    * otherwise `NEW carve`.
    */
   priorSpecHashes?: { runId: string; hash: string }[];
+  /**
+   * SET 37g — continue-project: case names dropped in a prior epoch.
+   * Replanned FIRST (coverage backfill) before compiling new features.
+   */
+  priorDroppedCaseNames?: string[];
+  /** SET 38c — prior-run parse-poison count for recurrence report line. */
+  priorParsePoisonIncidents?: number;
 }): Promise<Tier1Result> {
   const gates = { ...TIER1_DEFAULT_GATES, ...opts.gates };
   const startedAt = Date.now();
@@ -301,6 +342,7 @@ export async function runTier1Job(opts: {
     templatedCases: 0, permutationDraws: 0, permutationWins: 0,
     permBatches: 0, permCandidates: 0, permImproved: 0,
     superbufferDraws: 0, superbufferWins: 0,
+    conceptDraws: 0, parsePoisonIncidents: 0,
     bugsObserved: 0, bugsPatched: 0, bugsRemaining: 0,
     artifactFaults: 0, artifactFaultsRemaining: 0, artifactFaultsAffectedFeatures: 0,
   };
@@ -309,6 +351,15 @@ export async function runTier1Job(opts: {
   const deferred: CapabilityHit[] = [];
   // SET 34 — claim-bound evidence lines (also mirrored onto log events).
   const evidence: string[] = [];
+  // SET 37h — shared failure stack (parse/fill/stalled); model draws from the end.
+  let failureStack: FailureStackState = emptyFailureStack();
+  // SET 37f — per-feature concept page (context only; never extracted as code).
+  const conceptByFeature = new Map<string, string>();
+  // SET 37g — continue-project replan-first disclosure.
+  const priorDropped = [...new Set(opts.priorDroppedCaseNames ?? [])].filter(Boolean);
+  if (priorDropped.length) {
+    evidence.push(formatContinueProjectReplanNote(priorDropped.length));
+  }
   // SET 34d — superbuffer efficacy: fills WITH templates vs WITHOUT.
   const sbWithTpl: EfficacyBucket = { cases: 0, filled: 0 };
   const sbNoTpl: EfficacyBucket = { cases: 0, filled: 0 };
@@ -561,7 +612,14 @@ export async function runTier1Job(opts: {
       }
     // SET 2c + 3a — per-case fill with permutation-select (K=3 temps).
     // Only draw for holes still unfilled (in trialParts).
-    const stillHoles = fill.holes.filter(h => !trialParts.cases.some(c => caseNamesMatch(c.name, h.name)));
+    // SET 37g — previously-dropped cases fill FIRST (coverage backfill).
+    const stillHoles = fill.holes
+      .filter(h => !trialParts.cases.some(c => caseNamesMatch(c.name, h.name)))
+      .sort((a, b) => {
+        const ap = priorDropped.some(n => caseNamesMatch(n, a.name)) ? 0 : 1;
+        const bp = priorDropped.some(n => caseNamesMatch(n, b.name)) ? 0 : 1;
+        return ap - bp;
+      });
     for (let i = 0; i < stillHoles.length; i += 3) {
       bail();
       const batch = stillHoles.slice(i, i + 3);
@@ -583,6 +641,8 @@ export async function runTier1Job(opts: {
             lessons: opts.lessons ?? [],
             siblingParts: irPartsByFeature,
             target: freeHole.name,
+            stage: 'fill',
+            conceptText: conceptByFeature.get(feature.id) ?? null,
             signature: freeHole.signature
               ? {
                 name: freeHole.signature.name,
@@ -805,50 +865,130 @@ export async function runTier1Job(opts: {
         emit('ir', feature.id, `case "${pp.name}" healed via ${healed.via} (${healed.token}, 0 tok)`);
       }
       pinpoints = caseSyntaxErrors(trialParts.cases);
+      // SET 37h — mechanical already ran in place; residual parse failures go to
+      // the failure stack (model draws from the END with a warm buffer).
       if (pinpoints.length) {
-        for (let redraw = 0; redraw < 2 && pinpoints.length; redraw++) {
-          bail();
-          try {
-            const redrawReq = pinpoints.map(pp => {
-              const c = trialParts.cases.find(x => caseNamesMatch(x.name, pp.name))!;
-              return { name: c.name, kind: c.kind, errors: [pp.error] };
-            });
-            for (const r of redrawReq) {
-              fillDraws.set(r.name, (fillDraws.get(r.name) ?? 0) + 1);
-              fillFallBatch.set(r.name, (fillFallBatch.get(r.name) ?? 0) + 1);
-            }
-            const fixed = await opts.llm.fixTestCases(
-              spec, feature, redrawReq, [], trialParts.imports,
-              { temperature: TEMPS[Math.min(redraw + 1, TEMPS.length - 1)], attempt: redraw + 1 },
-            );
-            metrics.irGenAttempts++;
-            // SET 5a — index-bind redraw results to requested pinpoints.
-            const bound = bindFixTestCases(redrawReq, fixed.cases);
-            metrics.mechanicalFixes += bound.unwrapFixes;
-            for (let i = 0; i < bound.cases.length; i++) {
-              const fc = bound.cases[i]!;
-              const idx = trialParts.cases.findIndex(c => caseNamesMatch(c.name, redrawReq[i]!.name));
-              if (idx < 0) continue;
-              if (acceptCaseBody(fc.body) && !surfaceConformanceErrors(fc.body, allowed).length) {
-                trialParts.cases[idx] = { ...trialParts.cases[idx]!, name: redrawReq[i]!.name, body: fc.body };
+        for (const pp of pinpoints) {
+          const body = trialParts.cases.find(c => caseNamesMatch(c.name, pp.name))?.body ?? '';
+          if (isEmptyDrawMessage(pp.error) || !body.trim()) {
+            // SET 37d — empty-draw skips stack; try method-anchor clade template.
+            if (isMethodAnchorName(pp.name)) {
+              const tmpl = methodAnchorBody(pp.name);
+              const idx = trialParts.cases.findIndex(c => caseNamesMatch(c.name, pp.name));
+              if (idx >= 0 && acceptCaseBody(tmpl) && !surfaceConformanceErrors(tmpl, allowed).length) {
+                trialParts.cases[idx] = {
+                  ...trialParts.cases[idx]!,
+                  body: tmpl,
+                  clade: classifyCaseClade({ name: pp.name, kind: trialParts.cases[idx]!.kind, body: tmpl }, pp.name),
+                };
+                metrics.templatedCases++;
+                metrics.mechanicalFixes++;
+                emit('ir', feature.id, `case "${pp.name}" filled via ${METHOD_ANCHOR_CLADE} (0 tok, empty-draw)`);
+                continue;
               }
             }
-          } catch { /* next redraw */ }
-          pinpoints = caseSyntaxErrors(trialParts.cases);
-        }
-      }
-      if (pinpoints.length) {
-        const brokenNames = new Set(pinpoints.map(p => p.name));
-        const kept = trialParts.cases.filter(c => !brokenNames.has(c.name) && acceptCaseBody(c.body));
-        if (kept.length >= 1) {
-          for (const pp of pinpoints) {
-            // SET 34b — fallback-drop carries parse evidence.
-            const body = trialParts.cases.find(c => caseNamesMatch(c.name, pp.name))?.body ?? '';
+            emit('ir', feature.id, `case "${pp.name}" ${formatEmptyDraws(1)} — skipped failure stack`);
+            continue;
+          }
+          const snippet = body.replace(/\s+/g, ' ').slice(0, 80);
+          const pushed = pushDeferredFailure(failureStack, {
+            featureId: feature.id,
+            caseName: pp.name,
+            kind: 'parse',
+            brokenDraw: body,
+            parseError: pp.error,
+            snippet,
+          });
+          failureStack = pushed.state;
+          if (pushed.pushed) {
+            emit('ir', feature.id,
+              `case "${pp.name}" deferred to failure stack (instance ${pushed.pushed.instance}/${FAILURE_STACK_INSTANCE_CAP})`);
+          } else {
             const dropReason = formatUnparseableDropReason(pp.error, body);
             problems.push(`${feature.id}: case "${pp.name}" ${dropReason} (coverage reduced)`);
             emit('ir', feature.id, `case "${pp.name}" ${dropReason} (coverage reduced)`);
           }
-          trialParts = { ...trialParts, cases: kept };
+        }
+        // Drain stack: ONE warm targeted redraw per entry (end of queue).
+        while (failureStack.queue.some(e => e.featureId === feature.id)) {
+          bail();
+          const popped = popDeferredFailure(failureStack);
+          failureStack = popped.state;
+          const entry = popped.entry;
+          if (!entry || entry.featureId !== feature.id) {
+            if (entry) {
+              // Not ours — push back to end.
+              const back = pushDeferredFailure(failureStack, entry);
+              failureStack = back.state;
+            }
+            break;
+          }
+          try {
+            const warmSb = assembleSuperbuffer({
+              spec, feature, parts: trialParts,
+              stubs: feature.stubs,
+              lessons: opts.lessons ?? [],
+              siblingParts: irPartsByFeature,
+              target: entry.caseName,
+              stage: 'fill',
+              conceptText: conceptByFeature.get(feature.id) ?? null,
+              findingEvidence: formatStackRepairPrompt(entry),
+            });
+            emit('ir', feature.id, warmSb.logLine);
+            fillDraws.set(entry.caseName, (fillDraws.get(entry.caseName) ?? 0) + 1);
+            const c = trialParts.cases.find(x => caseNamesMatch(x.name, entry.caseName));
+            if (!c) continue;
+            const fixed = await opts.llm.fixTestCases(
+              spec, feature,
+              [{
+                name: c.name, kind: c.kind,
+                errors: [formatStackRepairPrompt(entry), formatSuperbufferForPrompt(warmSb)],
+              }],
+              [], trialParts.imports,
+              { temperature: TEMPS[TEMPS.length - 1], attempt: entry.instance },
+            );
+            metrics.irGenAttempts++;
+            const bound = bindFixTestCases([{ name: c.name, kind: c.kind }], fixed.cases);
+            metrics.mechanicalFixes += bound.unwrapFixes;
+            const fc = bound.cases[0];
+            let body = fc?.body ?? '';
+            const syn = caseSyntaxErrors([{ name: c.name, body }])[0];
+            if (syn) {
+              const healed = healCaseBody(body, syn.error);
+              if (healed) { body = healed.body; metrics.mechanicalFixes++; }
+            }
+            const idx = trialParts.cases.findIndex(x => caseNamesMatch(x.name, entry.caseName));
+            if (idx >= 0 && acceptCaseBody(body) && !caseSyntaxErrors([{ name: c.name, body }]).length
+              && !surfaceConformanceErrors(body, allowed).length) {
+              trialParts.cases[idx] = { ...trialParts.cases[idx]!, body };
+              emit('ir', feature.id, `case "${entry.caseName}" warm-repaired from failure stack`);
+            } else {
+              const dropReason = formatStackDropReason({ oraclePass: true, warmRedraw: true });
+              problems.push(`${feature.id}: case "${entry.caseName}" ${dropReason} (coverage reduced)`);
+              emit('ir', feature.id, `case "${entry.caseName}" ${dropReason} (coverage reduced)`);
+              trialParts = {
+                ...trialParts,
+                cases: trialParts.cases.filter(x => !caseNamesMatch(x.name, entry.caseName)),
+              };
+            }
+          } catch {
+            const dropReason = formatStackDropReason({ oraclePass: true, warmRedraw: true });
+            problems.push(`${feature.id}: case "${entry.caseName}" ${dropReason} (coverage reduced)`);
+            emit('ir', feature.id, `case "${entry.caseName}" ${dropReason} (coverage reduced)`);
+            trialParts = {
+              ...trialParts,
+              cases: trialParts.cases.filter(x => !caseNamesMatch(x.name, entry.caseName)),
+            };
+          }
+        }
+        // Drop any residual broken cases still present.
+        pinpoints = caseSyntaxErrors(trialParts.cases);
+        if (pinpoints.length) {
+          const brokenNames = new Set(pinpoints.map(p => p.name));
+          trialParts = {
+            ...trialParts,
+            cases: trialParts.cases.filter(c => !brokenNames.has(c.name) && acceptCaseBody(c.body)),
+          };
         }
       }
     }
@@ -1057,7 +1197,25 @@ export async function runTier1Job(opts: {
       .flatMap(id => spec.features.find(f => f.id === id)?.files ?? [])
       .map(p => built.get(p))
       .filter((f): f is GeneratedFile => f != null);
-    // SET 36d — pack build prompts with superbuffer (templates/lessons/sibling impls).
+    // SET 37f — ONE bounded concept draw per feature (high t); context only.
+    if (typeof opts.llm.drawConcept === 'function' && !conceptByFeature.has(feature.id)) {
+      try {
+        const specPage = encodeFeatureSpecText(feature, spec);
+        const concept = await opts.llm.drawConcept!(specPage, feature, {
+          temperature: 1.1,
+          purpose: `concept: ${feature.id}`,
+        });
+        if (concept?.trim()) {
+          conceptByFeature.set(feature.id, concept.trim());
+          metrics.conceptDraws++;
+          emit('build', feature.id, formatConceptDrawEvent(feature.id, concept.trim().length));
+        }
+      } catch (e) {
+        emit('build', feature.id,
+          `concept draw failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    // SET 36d / 37e — pack build prompts with named superbuffer pages.
     const siblingImpls = [...built.values()].filter(f => !feature.files.includes(f.path));
     const buildSb = assembleSuperbuffer({
       spec,
@@ -1068,6 +1226,8 @@ export async function runTier1Job(opts: {
       siblingParts: irPartsByFeature,
       siblingImpls,
       target: `build|${feature.id}`,
+      stage: 'build',
+      conceptText: conceptByFeature.get(feature.id) ?? null,
       signature: feature.exports[0]
         ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
         : null,
@@ -1084,13 +1244,29 @@ export async function runTier1Job(opts: {
       emit('build', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
     }
     // SET 36c — build gate: transpile + lint (probe deferred to auth/substrate).
+    // SET 38a — whole-program parse after every accepted write.
     const owned = files.filter(f => feature.files.includes(f.path));
     const baseArt = [...built.values()];
     const vetted = vetArtifactWrites(owned, baseArt, 'build');
     for (const r of vetted.rejected) {
       emit('build', feature.id, `build draw rejected: ${r.reason} in ${r.path}`);
     }
-    for (const f of vetted.ok) built.set(f.path, f);
+    for (const f of vetted.ok) {
+      const trial = [...baseArt.filter(b => b.path !== f.path), f];
+      const prog = vetProgramParseAfterWrite(f, trial);
+      if (!prog.ok) {
+        metrics.parsePoisonIncidents++;
+        emit('build', feature.id, prog.event);
+        opts.onLesson?.(distillLesson(
+          distillProgramParseLessonKey(f.path, prog.message),
+          prog.message,
+          'program-parse rejection — incumbent kept',
+        ));
+        continue;
+      }
+      built.set(f.path, f);
+      baseArt.push(f);
+    }
     emit('build', feature.id, `built ${feature.files.filter(p => built.has(p)).length}/${feature.files.length} owned files`);
   }
 
@@ -1363,7 +1539,13 @@ export async function runTier1Job(opts: {
         toApply = attempt.fixes?.length ? attempt.fixes : [attempt.fix];
       } else {
         if (attempt.status === 'refused') metrics.substrateRefusals++;
-        else if (attempt.status === 'no-handler') metrics.substrateNoHandler++;
+        else if (attempt.status === 'cataloged' || attempt.status === 'catalog-drift' || attempt.status === 'no-handler') {
+          metrics.substrateNoHandler++;
+          emit('rha', null, `substrate: ${liveCls.classKey} → ${formatAttemptStatus(attempt)} (0 tok)`);
+          if (attempt.status === 'catalog-drift') {
+            noteEvidence('rha', null, [formatCatalogDriftTripwire(liveCls.message)]);
+          }
+        }
         // SET 25d — delimiter oracle last-sweep on the SUITE + attributed file
         // before returning false. Zero tokens. Byte-minimal spot-edits.
         const targets: { path: string; content: string }[] = [
@@ -1556,8 +1738,17 @@ export async function runTier1Job(opts: {
                 metrics.substrateRefusals++;
                 emit('rha', feature.id,
                   `substrate: ${c0.classKey} → refused(${attempt.reason ?? 'unproven'}) (0 tok)`);
-              } else if (attempt.status === 'no-handler') {
+              } else if (
+                attempt.status === 'cataloged'
+                || attempt.status === 'catalog-drift'
+                || attempt.status === 'no-handler'
+              ) {
                 metrics.substrateNoHandler++;
+                emit('rha', feature.id,
+                  `substrate: ${c0.classKey} → ${formatAttemptStatus(attempt)} (0 tok)`);
+                if (attempt.status === 'catalog-drift') {
+                  noteEvidence('rha', feature.id, [formatCatalogDriftTripwire(c0.message)]);
+                }
               }
               const again = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen });
               const againCls = classifyMeasure(feature, again, frozen)[0]?.cls ?? c0;
@@ -1624,21 +1815,46 @@ export async function runTier1Job(opts: {
        * SET 36c — when `vet` is true, reject writes that fail transpile /
        * module-probe / dynamic-eval lint (incumbent kept for rejected paths).
        */
-      const applyFiles = (fresh: GeneratedFile[], opts?: { vet?: boolean; label?: string }): boolean => {
+      const applyFiles = (fresh: GeneratedFile[], applyOpts?: { vet?: boolean; label?: string }): boolean => {
         const violations = boundaryViolations(fresh, feature);
         if (violations.length) emit('rha', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
         const owned = fresh.filter(f => feature.files.includes(f.path));
-        if (opts?.vet) {
+        const acceptWrite = (f: GeneratedFile, base: GeneratedFile[]): boolean => {
+          const trial = [...base.filter(b => b.path !== f.path), f];
+          const prog = vetProgramParseAfterWrite(f, trial);
+          if (!prog.ok) {
+            metrics.parsePoisonIncidents++;
+            emit('rha', feature.id, prog.event);
+            opts.onLesson?.(distillLesson(
+              distillProgramParseLessonKey(f.path, prog.message),
+              prog.message,
+              'program-parse rejection — incumbent kept',
+            ));
+            return false;
+          }
+          built.set(f.path, f);
+          return true;
+        };
+        if (applyOpts?.vet) {
           const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
           const { ok, rejected } = vetArtifactWrites(owned, base);
           for (const r of rejected) {
-            emit('rha', feature.id, `${opts.label ?? 'draw'} rejected: ${r.reason} in ${r.path}`);
+            emit('rha', feature.id, `${applyOpts.label ?? 'draw'} rejected: ${r.reason} in ${r.path}`);
           }
-          for (const f of ok) built.set(f.path, f);
-          return rejected.length === 0;
+          let allOk = rejected.length === 0;
+          const accepted: GeneratedFile[] = [];
+          for (const f of ok) {
+            const trialBase = [...base, ...accepted];
+            if (!acceptWrite(f, trialBase)) { allOk = false; continue; }
+            accepted.push(f);
+          }
+          return allOk;
         }
-        for (const f of owned) built.set(f.path, f);
-        return true;
+        let allOk = true;
+        for (const f of owned) {
+          if (!acceptWrite(f, artifactFiles())) allOk = false;
+        }
+        return allOk;
       };
 
       const findingsOf = (errs: AuthErr[]): Finding[] => errs.map(e => {
@@ -1669,6 +1885,49 @@ export async function runTier1Job(opts: {
           frozen = frozenByFeature.get(feature.id) ?? frozen;
           return true;
         }
+        // SET 38b — ddmin over module set when all probes are clean (tripwire: must emit).
+        if (lastCrashMsg) {
+          const suiteFile: GeneratedFile = { path: feature.testFile, content: frozen! };
+          const dd = ddminForQuarantine(artifactFiles(), suiteFile, lastCrashMsg);
+          if (dd) {
+            emit('rha', feature.id, dd.event);
+            noteEvidence('rha', feature.id, [dd.event]);
+            if (dd.set.length) {
+              const fixes = ddminHealWithOracle(
+                [...artifactFiles(), suiteFile],
+                dd.set,
+                applyDelimiterOracle,
+                lastCrashMsg,
+              );
+              if (fixes.length) {
+                applyMechFixes(
+                  fixes.map(fx => ({
+                    ...fx,
+                    classKey: `ddmin|${dd.set.join('⨝')}`,
+                  })),
+                  feature.id,
+                  feature.testFile,
+                );
+                frozen = frozenByFeature.get(feature.id) ?? frozen;
+                emit('rha', feature.id, `ddmin heal applied on [${dd.set.join(', ')}] (0 tok)`);
+                const cleared = unparkBySignature(sig);
+                if (cleared === 0) {
+                  // Feature was not yet parked — stay in ladder.
+                }
+                return true;
+              }
+              // Parking permitted only with minimal set NAMED.
+              abortLadder = true;
+              parked.set(feature.id, { sig });
+              const named = `crash|unattributed — ${dd.event}`;
+              if (!problems.some(p => p.startsWith(`${feature.id}: crash|unattributed`))) {
+                problems.push(`${feature.id}: ${named}`);
+              }
+              emit('rha', feature.id, `blocked-crash: parked (${dd.event})`);
+              return false;
+            }
+          }
+        }
         abortLadder = true;
         parked.set(feature.id, { sig });
         if (!problems.some(p => p.startsWith(`${feature.id}: crash|unattributed`))) {
@@ -1697,10 +1956,18 @@ export async function runTier1Job(opts: {
           for (const c of classified) {
             metrics.substrateAttempts++;
             const attempt = attemptMechanicalFix(c, artifactFiles(), suiteFile, spec);
-            if (attempt.status === 'no-handler') {
+            if (
+              attempt.status === 'cataloged'
+              || attempt.status === 'catalog-drift'
+              || attempt.status === 'no-handler'
+            ) {
               metrics.substrateNoHandler++;
-              emit('rha', feature.id, `substrate: ${c.classKey} → no-handler (0 tok)`);
-              continue;
+              emit('rha', feature.id,
+                `substrate: ${c.classKey} → ${formatAttemptStatus(attempt)} (0 tok)`);
+              if (attempt.status === 'catalog-drift') {
+                noteEvidence('rha', feature.id, [formatCatalogDriftTripwire(c.message)]);
+              }
+              continue; // no mechanical fix; LLM path gated below via refusesModelDraw
             }
             if (attempt.status === 'refused' || !attempt.fix) {
               metrics.substrateRefusals++;
@@ -1998,7 +2265,13 @@ export async function runTier1Job(opts: {
             ? errs.filter(e => e.cls && e.cls.classKey === focus[0].classKey)
             : errs;
           const idioms = checkedIdiomsText(matchLessons(opts.lessons ?? [], focus.map(f => f.classKey)));
-          const oracleHint = formatRepairOracleHint(focus[0]?.classKey);
+          const focusKey = focus[0]?.classKey ?? '';
+          // SET 37b — strategy order from empirical strata feeds the oracle hint.
+          const strataOrder = focusKey ? strategyOrderForClass(focusKey) : [];
+          const oracleHint = [
+            formatRepairOracleHint(focusKey),
+            strataOrder.length ? `solution-strata order: ${strataOrder.join(' → ')}` : '',
+          ].filter(Boolean).join('\n');
           // SET 36f — assertion / throw-mismatch diffs into the repair prompt.
           const assertionDiffs = focusErrs
             .map(e => (e.cls ? formatAssertionDiff(e.cls) : null))
@@ -2006,8 +2279,14 @@ export async function runTier1Job(opts: {
           let superbufferBlock = '';
           /** SET 34d — template presence for this repair-pass superbuffer. */
           let rhaSbHadTemplates: boolean | null = null;
-          const focusKey = focus[0]?.classKey ?? '';
           const focusIsCrash = focus[0] ? isCrashClass(focus[0].kind) : false;
+
+          // SET 37c — mock-API mechanical class: never spend a model call.
+          if (focusKey && refusesModelDraw(focusKey)) {
+            emit('rha', feature.id,
+              `repair skipped: ${focusKey} is mechanical-only (0 model draws)`);
+            return;
+          }
 
           // SET 36e — after 2 consecutive no-improvement passes on the same
           // finding, escalate batch structure before another identical pass.
@@ -2021,7 +2300,11 @@ export async function runTier1Job(opts: {
             emit('rha', feature.id, escalateEntropyEvent(pass, 'spread widened'));
           }
 
-          if (!focusIsCrash && isNoHandlerClass(focusKey)) {
+          // SET 37e — repair-stage pages on every non-crash model repair draw.
+          // SET 39c — clade/superbuffer residual after stratum exhaust is still
+          // page-backed context; mechanical-first classes that refused already
+          // fell through here only when a model draw is warranted.
+          if (!focusIsCrash) {
             const assembly = assembleSuperbuffer({
               spec, feature, parts,
               stubs: feature.stubs,
@@ -2029,6 +2312,12 @@ export async function runTier1Job(opts: {
               siblingParts: irPartsByFeature,
               siblingImpls: artifactFiles().filter(f => !feature.files.includes(f.path)),
               target: focusKey || focusErrs[0]?.name || 'freeform',
+              stage: 'repair',
+              conceptText: conceptByFeature.get(feature.id) ?? null,
+              findingEvidence: [
+                ...assertionDiffs,
+                ...focusErrs.map(e => e.message.split('\n')[0] ?? ''),
+              ].filter(Boolean).join('\n'),
               signature: feature.exports[0]
                 ? {
                   name: feature.exports[0].symbol,
@@ -2219,6 +2508,8 @@ export async function runTier1Job(opts: {
               siblingParts: irPartsByFeature,
               siblingImpls: artifactFiles().filter(f => !feature.files.includes(f.path)),
               target: `entropy-reset|${feature.id}`,
+              stage: 'build',
+              conceptText: conceptByFeature.get(feature.id) ?? null,
               signature: feature.exports[0]
                 ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
                 : null,
@@ -2277,10 +2568,133 @@ export async function runTier1Job(opts: {
         problems.push(
           `${feature.id}: ${describeErrs(outcome.errors, lastTotal)} after ${outcome.passes} passes${outcome.stalled ? ' (stalled)' : ''}`,
         );
+        if (outcome.stalled) {
+          const pushed = pushDeferredFailure(failureStack, {
+            featureId: feature.id,
+            caseName: '__feature__',
+            kind: 'stalled',
+            brokenDraw: '(stalled ladder)',
+            parseError: describeErrs(outcome.errors, lastTotal),
+            snippet: describeErrs(outcome.errors, lastTotal).slice(0, 80),
+          });
+          failureStack = pushed.state;
+        }
       } else {
         emit('auth', feature.id, `converged in ${outcome.passes} pass${outcome.passes === 1 ? '' : 'es'}`);
       }
       await remeasureParked();
+    }
+
+    // SET 37a — repair-phase relay: stalled features re-enter AFTER main RHA
+    // with fresh entropy (up to 3 instances) then one metaloop.
+    {
+      let prevWorld = makeWorldSignature({
+        frozenByFeature, lessonKeys: lessonKeysSeen, irPartsByFeature,
+      });
+      let prevBatch: BatchParams | null = null;
+      for (let instance = 1; instance <= FAILURE_STACK_INSTANCE_CAP; instance++) {
+        const stalledIds = [...new Set(
+          problems
+            .filter(p => /\(stalled\)/.test(p))
+            .map(p => p.split(':')[0]!.trim())
+            .filter(Boolean),
+        )];
+        if (!stalledIds.length) break;
+        const nowWorld = makeWorldSignature({
+          frozenByFeature, lessonKeys: lessonKeysSeen, irPartsByFeature,
+        });
+        const delta = worldDelta(prevWorld, nowWorld);
+        let anyReentered = false;
+        for (const fid of stalledIds) {
+          const gate = mayReenter(failureStack, fid, nowWorld);
+          if (!gate.ok && instance > 1) {
+            emit('rha', fid, `relay skipped: ${gate.reason ?? 'blocked'}`);
+            continue;
+          }
+          const feature = ordered.find(f => f.id === fid);
+          const frozenContent = feature ? frozenByFeature.get(fid) : undefined;
+          if (!feature || frozenContent == null || parked.has(fid)) continue;
+          emit('rha', fid, formatRelayReenter({
+            featureId: fid,
+            instance,
+            healsDelta: delta.heals,
+            lessonsDelta: delta.lessons,
+            worldChanged: instance === 1 || (delta.heals + delta.lessons + delta.siblings) > 0,
+          }));
+          failureStack = rememberWorld(failureStack, fid, nowWorld);
+          anyReentered = true;
+          prevBatch = freshRelayBatchParams(prevBatch, { instance, salt: instance * 31 });
+          // Mini re-entry: measure + mechanical + one permutation repair with fresh temps.
+          bail();
+          const r = await opts.runSuite!(artifactFiles(), {
+            path: feature.testFile, content: frozenContent,
+          });
+          if (!r.crashed && r.failures.length === 0) {
+            // Clear stalled problem lines.
+            for (let i = problems.length - 1; i >= 0; i--) {
+              if (problems[i]!.startsWith(`${fid}:`) && /\(stalled\)/.test(problems[i]!)) {
+                problems.splice(i, 1);
+              }
+            }
+            emit('auth', fid, `relay converged (instance ${instance})`);
+            continue;
+          }
+          const errs = classifyMeasure(feature, r, frozenContent);
+          const suiteFile: GeneratedFile = { path: feature.testFile, content: frozenContent };
+          for (const e of errs) {
+            if (!e.cls) continue;
+            const attempt = attemptMechanicalFix(e.cls, artifactFiles(), suiteFile, spec);
+            metrics.substrateAttempts++;
+            if (attempt.status === 'fixed' && attempt.fix) {
+              applyMechFixes(
+                (attempt.fixes?.length ? attempt.fixes : [attempt.fix]).map(fx => ({
+                  ...fx, classKey: e.cls!.classKey,
+                })),
+                fid, feature.testFile,
+              );
+              emit('rha', fid, `relay substrate: ${e.cls.classKey} → fixed (0 tok)`);
+            }
+          }
+          const post = await opts.runSuite!(artifactFiles(), {
+            path: feature.testFile,
+            content: frozenByFeature.get(fid) ?? frozenContent,
+          });
+          if (!post.crashed && post.failures.length === 0) {
+            for (let i = problems.length - 1; i >= 0; i--) {
+              if (problems[i]!.startsWith(`${fid}:`) && /\(stalled\)/.test(problems[i]!)) {
+                problems.splice(i, 1);
+              }
+            }
+            emit('auth', fid, `relay converged after mechanical (instance ${instance})`);
+          }
+        }
+        prevWorld = nowWorld;
+        if (!anyReentered) break;
+      }
+      // One metaloop over everything still stalled.
+      const stillStalled = [...new Set(
+        problems.filter(p => /\(stalled\)/.test(p)).map(p => p.split(':')[0]!.trim()),
+      )];
+      if (stillStalled.length) {
+        emit('rha', null, `relay metaloop: [${stillStalled.join(', ')}]`);
+        for (const fid of stillStalled) {
+          const feature = ordered.find(f => f.id === fid);
+          const frozenContent = feature ? frozenByFeature.get(fid) : undefined;
+          if (!feature || frozenContent == null) continue;
+          bail();
+          const r = await opts.runSuite!(artifactFiles(), {
+            path: feature.testFile, content: frozenContent,
+          });
+          if (!r.crashed && r.failures.length === 0) {
+            for (let i = problems.length - 1; i >= 0; i--) {
+              if (problems[i]!.startsWith(`${fid}:`) && /\(stalled\)/.test(problems[i]!)) {
+                problems.splice(i, 1);
+              }
+            }
+            emit('auth', fid, 'relay metaloop converged');
+          }
+        }
+      }
     }
 
     await remeasureParked();
@@ -2334,7 +2748,17 @@ export async function runTier1Job(opts: {
     `${built.size} files built, ${frozenTests.length} suites frozen, ${problems.length} problems — `
     + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched${faultSuffix}${uncoveredSuffix}, `
     + `${Math.round(metrics.elapsedMs / 1000)}s`);
+  // SET 38c / 37b — evidence AFTER the summary done line so hosts that
+  // `find(phase==='done')` still see the cycle/fault summary first.
+  noteEvidence('done', null, [
+    formatParsePoisonIncidents(metrics.parsePoisonIncidents, opts.priorParsePoisonIncidents ?? 0),
+    ...formatSolutionStrataTable(await loadSolutionStrataTable().catch(() => undefined)),
+  ]);
   if (deferred.length) {
+    // SET 37g — permanent until capability tier exists (no false later-pickup).
+    for (const d of deferred) {
+      problems.push(formatPermanentDeferral(d.capability));
+    }
     const caps = [...new Set(deferred.map(d => d.capability))].sort().join(', ');
     problems.push(
       `${deferred.length} prompt items deferred (capabilities: ${caps}) — see TRACEABILITY.md`,

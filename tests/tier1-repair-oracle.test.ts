@@ -66,7 +66,7 @@ describe('SET 16b parser-guided siblings', () => {
 });
 
 describe('SET 16a attemptMechanicalFix status', () => {
-  it('reports fixed | refused | no-handler', () => {
+  it('reports fixed | refused | cataloged (no-handler abolished)', () => {
     const suite: GeneratedFile = {
       path: 'tests/f1.test.ts',
       content: "import { describe, it, expect } from 'vitest';\ndescribe('x', () => { it('y', () => { expect(1).toBe(1); }); });\n",
@@ -94,7 +94,8 @@ describe('SET 16a attemptMechanicalFix status', () => {
       classifyFailure('t', 'expect(...).toBe failed — actual: 1, expected: 2'),
       artifact, suite, spec,
     );
-    expect(none.status).toBe('no-handler');
+    expect(none.status).toBe('cataloged');
+    expect(none.status).not.toBe('no-handler');
   });
 });
 
@@ -180,7 +181,7 @@ describe('SET 16d oracle-guided repair prompts', () => {
       gates: { maxPasses: 3, stallLimit: 2, progressStall: 2 },
     });
 
-    expect(events.some(m => /substrate: .+ → (fixed|refused|no-handler)/.test(m))).toBe(true);
+    expect(events.some(m => /substrate: .+ → (fixed|refused|cataloged|catalog-drift|no-handler)/.test(m))).toBe(true);
     expect(inputs.length).toBeGreaterThan(0);
     const withUndef = inputs.find(i => /undefined-symbol|ghost|is not defined/i.test(i.failureOutput + i.findings.map(f => f.message).join('\n')));
     // Pass-1 repair must carry oracle hint for the focused class.

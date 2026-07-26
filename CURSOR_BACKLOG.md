@@ -1,6 +1,6 @@
 # RHA Wrapper — Cursor Instructions (ACTIVE) — Execution epoch 2026-07-26G
 
-Shipped and pruned: sets 1–28, 29a/b/c, 30, 31a/b/c, 31d (planner + cross-run corpus compounding), 31e, 32, 33, 34 (report evidence), 35a–e (runtime-poison instrument + lint, monotonicity, repair-oracle/jest, perm aggregate + entropy lint), 36a–g (program-line attribution, placeholder attribution, artifact vet gate, build superbuffer, stall-adaptive entropy, assertion diffs, seam-dump hygiene), R1/R2/R3/R4. Live-verified through vault 1.7.18; 1.7.19 ships SET 36. Doctrine (substrate first; LLM = permutation supplier, algorithm selects; free draw last; prompt = intent oracle) remains binding.
+Shipped and pruned: sets 1–28, 29a/b/c, 30, 31a/b/c, 31d (planner + cross-run corpus compounding), 31e, 32, 33, 34 (report evidence), 35a–e, 36a–g, 37a–i (repair relay, solution strata, mock-API mechanical, empty-draw, superbuffer pages, ideation entropy, failure stack, tone map, continue-project), 38a–d (program-parse gate, ddmin, parse-poison loop, planner-bypass), 39a–c (total error catalog), R1/R2/R3/R4. Live-verified through vault 1.7.19; 1.7.20 ships SET 37–39. Doctrine (substrate first; LLM = permutation supplier, algorithm selects; free draw last; prompt = intent oracle) remains binding.
 
 ## A. Version bump — standing duty
 Any change under `extension/`, `web/`, `src/tier1/`, `src/core/`: bump `extension/manifest.json` patch version.
@@ -18,6 +18,4 @@ At every manifest bump, BEFORE deploy: commit the working tree and tag `vault-<v
 
 ---
 
-## Residual verifications
-
-- **R3 (exercised by 35a / 36).** Heal-then-unpark wiring (25d) remains: quarantine diagnosis success → re-measure → un-park → ladders resume. Confirm live combat that healed features un-park after SET 36 attribution + vet gates.
+_No active sets. Next queue TBD._

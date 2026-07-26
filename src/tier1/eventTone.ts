@@ -1,0 +1,319 @@
+/**
+ * SET 37i — SINGLE source of truth: event-kind → tone map.
+ *
+ * GREEN  = verified success only
+ * YELLOW = operational work in flight / neutral machinery
+ * RED    = crash, drop, park, stall, abandonment, fault, rejection
+ * DIM    = deferrals, notify, provenance, evidence, honest refusals
+ *
+ * UI maps these to CSS: green→ok, yellow→warn, red→bad, dim→neutral/dim.
+ */
+
+export type EventTone = 'green' | 'yellow' | 'red' | 'dim';
+
+/** CSS class suffix used by App.tsx log rows (`tone-${css}`). */
+export type ToneCss = 'ok' | 'warn' | 'bad' | 'dim' | 'neutral';
+
+export function toneToCss(tone: EventTone): ToneCss {
+  switch (tone) {
+    case 'green': return 'ok';
+    case 'yellow': return 'warn';
+    case 'red': return 'bad';
+    case 'dim': return 'dim';
+  }
+}
+
+/**
+ * Canonical event kinds the classifier knows. Every kind has a tone.
+ * Message-prefix / phase heuristics below map free-form pipeline strings
+ * onto these kinds before lookup.
+ */
+export const EVENT_KIND_TONES: Record<string, EventTone> = {
+  // GREEN — verified success only
+  'filled': 'green',
+  'frozen': 'green',
+  'converged': 'green',
+  'healed': 'green',
+  'surgery-refrozen': 'green',
+  'unparked': 'green',
+  'vet-accepted': 'green',
+  'clean-run': 'green',
+  'auth-all-passing': 'green',
+  'gate-clean': 'green',
+  'stubs-ready': 'green',
+  'consistency-pass': 'green',
+  'fresh-take-kept': 'green',
+  'built-files': 'green',
+
+  // YELLOW — operational
+  'llm-call': 'yellow',
+  'llm-usage': 'yellow',
+  'fill-batch': 'yellow',
+  'superbuffer': 'yellow',
+  'page-assembly': 'yellow',
+  'permutation-select': 'yellow',
+  'build': 'yellow',
+  'building': 'yellow',
+  'quarantine-diagnosis': 'yellow',
+  'relay': 'yellow',
+  'failure-stack': 'yellow',
+  'entropy': 'yellow',
+  'entropy-reset': 'yellow',
+  'entropy-escalate': 'yellow',
+  'desync': 'yellow',
+  'replan': 'yellow',
+  'encoding': 'yellow',
+  'phase': 'yellow',
+  'metaloop': 'yellow',
+  'plan': 'yellow',
+  'templated': 'yellow',
+  'concept-draw': 'yellow',
+  'rha-sweep': 'yellow',
+  'rha-episode': 'yellow',
+  'rha-supervisor': 'yellow',
+  'stub-repair': 'yellow',
+  'ir-repair': 'yellow',
+  'encoding-retry': 'yellow',
+  'fixStub': 'yellow',
+  'recompute': 'yellow',
+  'resume': 'yellow',
+  'autopilot': 'yellow',
+  'gate-override': 'yellow',
+  'prompt-gate-enum': 'yellow',
+  'feature-encoded': 'yellow',
+  'ir-generated': 'yellow',
+  'ir-feature': 'yellow',
+  'build-feature': 'yellow',
+
+  // RED — failures / faults
+  'crash': 'red',
+  'dropped': 'red',
+  'parked': 'red',
+  'stalled': 'red',
+  'abandonment': 'red',
+  'abandoned': 'red',
+  'artifact-fault': 'red',
+  'rejected-draw': 'red',
+  'provider-error': 'red',
+  'catalog-drift': 'red',
+  'sev1': 'red',
+  'no-coverage': 'red',
+  'dependency-uncovered': 'red',
+  'consistency-fail': 'red',
+  'auth-failing': 'red',
+  'ir-escalated': 'red',
+  'build-rejected': 'red',
+  'provider-degraded': 'red',
+
+  // DIM — deferrals / evidence / notify / honest substrate
+  'deferral': 'dim',
+  'deferred': 'dim',
+  'notify': 'dim',
+  'provenance': 'dim',
+  'spec-hash': 'dim',
+  'evidence': 'dim',
+  'incumbent-kept': 'dim',
+  'substrate-refused': 'dim',
+  'substrate-no-handler': 'dim',
+  'cataloged-honest': 'dim',
+  'skip-no-track': 'dim',
+  'partially-deferred': 'dim',
+  'clade-candidate': 'dim',
+  'planner-bypass': 'dim',
+  'seam-dump': 'dim',
+  'attribution-miss': 'dim',
+  'prompt-gate-probe-fail': 'dim',
+  'prompt-gate-insufficient': 'dim',
+};
+
+/** Every registered kind (for exhaustive tests). */
+export function allEventKinds(): string[] {
+  return Object.keys(EVENT_KIND_TONES);
+}
+
+export function toneForKind(kind: string): EventTone {
+  const t = EVENT_KIND_TONES[kind];
+  if (!t) throw new Error(`eventTone: unmapped kind "${kind}"`);
+  return t;
+}
+
+/** Success-predicate kinds — the ONLY ones allowed to be green. */
+export const GREEN_SUCCESS_KINDS = new Set(
+  Object.entries(EVENT_KIND_TONES)
+    .filter(([, t]) => t === 'green')
+    .map(([k]) => k),
+);
+
+export function isSuccessKind(kind: string): boolean {
+  return GREEN_SUCCESS_KINDS.has(kind);
+}
+
+/**
+ * Classify a free-form pipeline message (+ optional phase / job-event kind)
+ * into a canonical event kind, then return its tone.
+ */
+export function classifyEventKind(input: {
+  message?: string;
+  phase?: string;
+  kind?: string;
+}): string {
+  const m = (input.message ?? '').trim();
+  const kind = input.kind ?? '';
+
+  // Explicit JobEvent kinds (engine audit log).
+  if (kind === 'llm-usage') return 'llm-usage';
+  if (kind === 'sev1') return 'sev1';
+  if (kind === 'stubs-ready') return 'stubs-ready';
+  if (kind === 'rha-fresh-take' || kind === 'ir-fresh-take') return 'entropy-reset';
+  if (kind === 'ir-fresh-take-kept') return 'fresh-take-kept';
+  if (kind === 'ir-escalated' || kind === 'ir-escalations') return 'ir-escalated';
+  if (kind === 'encoding-retry') return 'encoding-retry';
+  if (kind === 'stub-repair') return 'stub-repair';
+  if (kind === 'fixStub') return 'fixStub';
+  if (kind === 'ir-repair') return 'ir-repair';
+  if (kind === 'feature-encoded') return 'feature-encoded';
+  if (kind === 'ir-generated') return 'ir-generated';
+  if (kind === 'ir-feature') return 'ir-feature';
+  if (kind === 'build-feature') return 'build-feature';
+  if (kind === 'rha-sweep') return 'rha-sweep';
+  if (kind === 'rha-episode') return 'rha-episode';
+  if (kind === 'rha-supervisor') return 'rha-supervisor';
+  if (kind === 'recompute') return 'recompute';
+  if (kind === 'resume') return 'resume';
+  if (kind === 'autopilot' || kind === 'gate-override') return kind === 'autopilot' ? 'autopilot' : 'gate-override';
+  if (kind === 'prompt-gate-enum') return 'prompt-gate-enum';
+  if (kind === 'prompt-gate-probe') {
+    return /probe ✓|clear/.test(m) || /\u2713/.test(m) ? 'gate-clean' : 'prompt-gate-probe-fail';
+  }
+  if (kind === 'prompt-gate') {
+    return /demarcated|sufficient/.test(m) && !/ambiguous|insufficient/.test(m)
+      ? 'gate-clean'
+      : 'prompt-gate-insufficient';
+  }
+  if (kind === 'consistency-gate') {
+    return /✓|pass/.test(m) && !/✗|fail/.test(m) ? 'consistency-pass' : 'consistency-fail';
+  }
+  if (kind === 'auth-result') {
+    return /passed ✓|0 failed/.test(m) || /\/\d+ passed ✓/.test(m) ? 'auth-all-passing' : 'auth-failing';
+  }
+  if (kind === 'rha-repair') {
+    return /healed/.test(m) ? 'healed' : 'rejected-draw';
+  }
+  if (kind === 'complete') {
+    return /failing|escalated/.test(m) ? 'auth-failing' : 'clean-run';
+  }
+  if (kind === 'phase') return 'phase';
+
+  // Message-prefix heuristics (Tier1 log).
+  if (/^superbuffer:/.test(m) || /^pages:/.test(m)) return 'superbuffer';
+  if (/^relay:/.test(m)) return 'relay';
+  if (/^permutation-select:/.test(m)) return 'permutation-select';
+  if (/^fill batch|^fallback batch|^batch \d+:/i.test(m) || /fill targets:/.test(m)) return 'fill-batch';
+  if (/^plan:/.test(m)) return 'plan';
+  if (/^templated /.test(m)) return 'templated';
+  if (/^replan \(substrate-anchored\)/.test(m)) return 'replan';
+  if (/^metaloop /.test(m)) return 'metaloop';
+  if (/^concept /.test(m) || /concept page|concept draw/i.test(m)) return 'concept-draw';
+  if (/^LLM |^llm /i.test(m) || /still generating/.test(m)) return 'llm-call';
+  if (/escalating entropy|entropy reset|fresh draw/i.test(m)) return 'entropy';
+  if (/desync/i.test(m)) return 'desync';
+  if (/crash quarantine diagnosis/i.test(m)) return 'quarantine-diagnosis';
+  if (/provider degraded|provider unreachable|provider connection lost/i.test(m)) {
+    return /recovered/i.test(m) ? 'llm-call' : 'provider-error';
+  }
+  if (/catalog.?drift/i.test(m)) return 'catalog-drift';
+  if (/artifact (fault|vet rejected)|vet rejected/i.test(m)) return 'artifact-fault';
+  if (/rejected:|draw rejected|build draw rejected/i.test(m)) return 'rejected-draw';
+  if (/no-coverage|abandoned after metaloop/i.test(m)) return 'abandonment';
+  if (/dependency uncovered|uses .+ — dependency uncovered/i.test(m)) return 'dependency-uncovered';
+  if (/blocked-crash: parked|parked \(crash/i.test(m)) return 'parked';
+  if (/\bstalled\b/i.test(m)) return 'stalled';
+  if (/dropped —|case ".+" dropped|unfilled after retries/i.test(m)) return 'dropped';
+  if (/^crash:|crash while |crashed/i.test(m)) return 'crash';
+  if (/SEV1|algorithm breakdown/i.test(m)) return 'sev1';
+  if (/run paused/i.test(m)) return 'provider-error';
+
+  // GREEN success predicates (message)
+  if (/case ".+" filled by model|filled by model/.test(m)) return 'filled';
+  if (/frozen suite |suite re-frozen|IR frozen|frozen \(/.test(m)) return 'frozen';
+  if (/converged in \d+ passes|converged/.test(m)) return 'converged';
+  if (/healed via |→ fixed \(0 tok\)|outcome.?healed|: healed/.test(m)) return 'healed';
+  if (/suite re-frozen after (quarantine|surgery)/i.test(m)) return 'surgery-refrozen';
+  if (/^unparked —/.test(m)) return 'unparked';
+  if (/vet[- ]accepted|artifact vet (accepted|clean)/i.test(m)) return 'vet-accepted';
+  if (/gate.*clean|cross-suite consistency gate ✓/i.test(m)) return 'gate-clean';
+  if (/built \d+\/\d+ owned files/.test(m)) return 'built-files';
+  if (/\d+\/\d+ passing/.test(m)) {
+    const frac = /(\d+)\/(\d+) passing/.exec(m);
+    if (frac && frac[1] === frac[2]) return 'auth-all-passing';
+    if (frac && frac[1] === '0') return 'auth-failing';
+    return 'build'; // partial — operational yellow
+  }
+
+  // DIM
+  if (/feature deferred|partially deferred|deferred to end-of-phase/i.test(m)) return 'deferral';
+  if (/deferred \(permanent until/i.test(m)) return 'deferred';
+  if (/no improvement — incumbent kept/.test(m)) return 'incumbent-kept';
+  if (/substrate:.*→ refused|refused\(/i.test(m)) return 'substrate-refused';
+  if (/substrate:.*→ no-handler|no-handler \(0 tok\)/i.test(m)) return 'substrate-no-handler';
+  if (/cataloged|honest \(no-handler\)/i.test(m)) return 'cataloged-honest';
+  if (/retry skipped: no new track/.test(m)) return 'skip-no-track';
+  if (/^clade-candidate:/.test(m)) return 'clade-candidate';
+  if (/^planner bypass:/.test(m)) return 'planner-bypass';
+  if (/^spec: .+ of encode output/.test(m)) return 'spec-hash';
+  if (/^seam-dump:|^seam-dump-program:/.test(m)) return 'seam-dump';
+  if (/^attribution-miss:/.test(m)) return 'attribution-miss';
+  if (/^buffer had templates:|^parse-poison incidents:|^solution-strata/i.test(m)) return 'evidence';
+  if (/provenance|notify/i.test(m)) return /notify/i.test(m) ? 'notify' : 'provenance';
+  if (/boundary violations dropped/i.test(m)) return 'deferral';
+
+  // Phase fallbacks (never green without success predicate)
+  switch (input.phase) {
+    case 'encode': return 'encoding';
+    case 'gate': return 'phase';
+    case 'ir': return 'plan';
+    case 'build': return 'build';
+    case 'auth': return 'build';
+    case 'rha': return 'rha-sweep';
+    case 'done': return 'phase';
+    default: return 'phase';
+  }
+}
+
+export function eventTone(input: {
+  message?: string;
+  phase?: string;
+  kind?: string;
+}): EventTone {
+  const k = classifyEventKind(input);
+  return toneForKind(k);
+}
+
+/** App.tsx helper — CSS tone class for Tier1 log rows. */
+export function t1EventToneCss(e: { phase: string; message: string }): ToneCss {
+  return toneToCss(eventTone({ phase: e.phase, message: e.message }));
+}
+
+/** App.tsx helper — CSS tone for engine JobEvent audit log. */
+export function jobEventToneCss(ev: { kind: string; data?: Record<string, unknown> }): ToneCss {
+  const d = ev.data ?? {};
+  // Synthesize a short message for kinds that encode outcome in data.
+  let message = '';
+  if (ev.kind === 'prompt-gate-probe') {
+    message = d.clear ? 'probe ✓' : 'probe ✗';
+  } else if (ev.kind === 'prompt-gate') {
+    message = d.sufficient ? 'demarcated' : 'ambiguous';
+  } else if (ev.kind === 'consistency-gate') {
+    message = d.pass ? 'pass ✓' : 'fail ✗';
+  } else if (ev.kind === 'auth-result') {
+    message = Number(d.failed) === 0 ? 'passed ✓' : 'failed';
+  } else if (ev.kind === 'rha-repair') {
+    message = String(d.outcome ?? '');
+  } else if (ev.kind === 'complete') {
+    const r = d.report as { failed?: number } | undefined;
+    message = r && r.failed && r.failed > 0 ? 'failing escalated' : 'complete clean';
+  } else if (ev.kind === 'rha-supervisor') {
+    message = d.error ? 'error' : 'attempt';
+  }
+  return toneToCss(eventTone({ kind: ev.kind, message }));
+}

@@ -244,7 +244,10 @@ function awaitTier1Resume() {
 }
 
 async function tier1Run(payload) {
-  const { prompt, corpusBase, provider, projectId, parentId, baseline } = payload;
+  const {
+    prompt, corpusBase, provider, projectId, parentId, baseline,
+    priorDroppedCaseNames, priorParsePoisonIncidents,
+  } = payload;
   const mode = payload.mode === 'vanilla' || payload.mode === 'referee' ? payload.mode : 'rha';
   tier1.running = true;
   tier1.id = crypto.randomUUID().slice(0, 8);
@@ -387,6 +390,9 @@ async function tier1Run(payload) {
         isCancelled: () => !!tier1.cancelRequested,
         onMetrics: (m) => { tier1.liveMetrics = m; },
         lessons,
+        // SET 37g / 38c — continue-project lineage from SW.
+        priorDroppedCaseNames: Array.isArray(priorDroppedCaseNames) ? priorDroppedCaseNames : [],
+        priorParsePoisonIncidents: Number(priorParsePoisonIncidents) || 0,
         onLesson: (l) => {
           void chrome.runtime.sendMessage({ action: 'lessons:add', lesson: l }).catch(() => {});
         },
