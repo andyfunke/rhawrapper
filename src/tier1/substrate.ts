@@ -17,7 +17,13 @@
  * failure class at a time (serial resolution), never as a shotgun blast.
  */
 import type { FeatureSpec, GeneratedFile } from '../core/types';
-import { caseSyntaxErrors, suiteSyntaxError } from './testExec';
+import {
+  caseSyntaxErrors,
+  dynamicEvalLint,
+  parseExecutionCrash,
+  rewriteJestToVi,
+  suiteSyntaxError,
+} from './testExec';
 
 export type FailureKind =
   | 'unresolved-import'
@@ -38,7 +44,15 @@ export interface ClassifiedFailure {
   name: string;
   message: string;
   /** Extracted structure, when the message yields it. */
-  detail: { spec?: string; importer?: string; symbol?: string; matcher?: string; file?: string };
+  detail: {
+    spec?: string;
+    importer?: string;
+    symbol?: string;
+    matcher?: string;
+    file?: string;
+    /** SET 35a — case name from execution-position attribution. */
+    caseName?: string;
+  };
 }
 
 /** SET 20 — crash classes that must not naked-fall-through to K draws. */
@@ -84,6 +98,49 @@ export interface Tier1Lesson {
 
 export function classifyFailure(name: string, message: string): ClassifiedFailure {
   const first = message.split('\n')[0];
+
+  // SET 35a — execution-position attribution (may wrap a deeper message).
+  const execPos = parseExecutionCrash(message);
+  if (execPos) {
+    const nested = message.split('\n').filter(l => !/^\s*at\s/.test(l) && !/^crash while executing /.test(l)).join('\n').trim();
+    const inner = nested ? classifyFailure(name, nested) : null;
+    const fileHint = execPos.caseName
+      ? (execPos.module.endsWith('.test') || /tests?\//.test(execPos.module)
+        ? (execPos.module.endsWith('.ts') ? execPos.module : `${execPos.module}.ts`)
+        : undefined)
+      : (execPos.module !== '(unknown)' && execPos.module !== '(suite)'
+        ? (execPos.module.endsWith('.ts') ? execPos.module : `${execPos.module}.ts`)
+        : undefined);
+    if (inner && inner.kind !== 'runtime' && inner.kind !== 'crash') {
+      return {
+        ...inner,
+        message,
+        detail: {
+          ...inner.detail,
+          file: inner.detail.file ?? fileHint,
+          caseName: execPos.caseName ?? undefined,
+        },
+      };
+    }
+    return {
+      kind: 'crash',
+      classKey: execPos.caseName
+        ? `crash|exec|${execPos.caseName.slice(0, 40)}`
+        : `crash|exec|${execPos.module.slice(0, 40)}`,
+      name, message,
+      detail: { file: fileHint, caseName: execPos.caseName ?? undefined },
+    };
+  }
+
+  // SET 35b — lint / WARN findings for runtime code synthesis.
+  if (/^dynamic-eval:/.test(first)) {
+    return {
+      kind: 'runtime',
+      classKey: `dynamic-eval|${first.replace(/^dynamic-eval:\s*/, '').slice(0, 40)}`,
+      name, message,
+      detail: {},
+    };
+  }
 
   let m = /^unresolved import (.+?) \(from (.+?)\)$/.exec(first);
   if (m) {
@@ -505,6 +562,27 @@ export function attemptMechanicalFix(
 
   if (failure.kind === 'undefined-symbol' && failure.detail.symbol) {
     const sym = failure.detail.symbol;
+    // SET 35d — jest under vitest: mechanical suite rewrite (0 tokens, ever).
+    if (sym === 'jest') {
+      const suiteNext = rewriteJestToVi(suite.content);
+      if (suiteNext && suiteSyntaxError(suiteNext) == null && !dynamicEvalLint(suiteNext)) {
+        // Accept only when the rewrite is jest→vi shaped (no other diffs beyond jest/vi).
+        const stripped = (s: string) => s.replace(/\bjest\b/g, 'vi');
+        if (stripped(suite.content) === suiteNext || suiteNext.includes('vi.')) {
+          return {
+            status: 'fixed',
+            fix: {
+              path: suite.path,
+              content: suiteNext,
+              note: `rewrote jest → vi in ${suite.path} (0 tok)`,
+              classKey: failure.classKey,
+            },
+          };
+        }
+      }
+      // Harness already aliases jest=vi at runtime; refuse only if rewrite unsafe.
+      return { fix: null, status: 'refused', reason: 'jest rewrite unsafe or unnecessary (harness aliases jest)' };
+    }
     const exporters = artifact.filter(f =>
       new RegExp(`export (?:async )?(?:function|class|const|interface|type|enum)\\s+${sym}\\b`).test(f.content));
     if (exporters.length !== 1) {
@@ -688,9 +766,10 @@ export function healUnterminatedRegexLiteral(content: string): string | null {
 // 2b. IR case-body syntax repair (SET 1) — zero tokens, parse-oracle only
 // ---------------------------------------------------------------------------
 
-/** Accept a repaired case body only when it parses and still asserts. */
+/** Accept a repaired case body only when it parses, asserts, and passes 35b lint. */
 export function acceptCaseBody(candidate: string): boolean {
   if (!candidate.includes('expect(')) return false;
+  if (dynamicEvalLint(candidate)) return false;
   return caseSyntaxErrors([{ name: '_', body: candidate }]).length === 0;
 }
 

@@ -209,8 +209,8 @@ export function runSnapshot(rec: RunRecordLike): Record<string, number | null> {
     templatedCases: num(m.templatedCases),
     superbufferDraws: num(m.superbufferDraws),
     superbufferWins: num(m.superbufferWins),
-    permBatches: num(m.permBatches ?? m.permutationDraws),
-    permCandidates: num(m.permCandidates),
+    permBatches: num(m.permBatches),
+    permCandidates: num(m.permCandidates != null ? m.permCandidates : m.permutationDraws),
     permImproved: num(m.permImproved ?? m.permutationWins),
     surgeryIrCase: num(m.irSurgeries),
     surgeryCrash: numOrNull(m.crashSurgeries) ?? null,
@@ -300,8 +300,13 @@ export function contributeRunToTotals(totals: StatsTotals, rec: RunRecordLike): 
   t.substrate.sbDraws += num(m.superbufferDraws);
   t.substrate.sbWins += num(m.superbufferWins);
 
-  t.perm.batches += num(m.permBatches ?? m.permutationDraws);
-  t.perm.candidates += num(m.permCandidates);
+  // SET 35e — never treat permutationDraws as batches (draws ≈ candidates;
+  // candidates should be ~3× batches). Legacy rows with only permutationDraws
+  // fold into candidates; batches stay 0 unless permBatches is present.
+  t.perm.batches += num(m.permBatches);
+  t.perm.candidates += num(
+    m.permCandidates != null ? m.permCandidates : m.permutationDraws,
+  );
   t.perm.improved += num(m.permImproved ?? m.permutationWins);
 
   t.surgeries.irCase += num(m.irSurgeries);

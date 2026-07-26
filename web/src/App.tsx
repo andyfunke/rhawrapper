@@ -1169,8 +1169,9 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
         const elapsedS = t1.running
           ? Math.max(0, Math.floor((Date.now() - new Date(startTs).getTime()) / 1000))
           : Math.max(0, Math.floor((m.elapsedMs ?? 0) / 1000));
-        const permBatches = m.permBatches ?? m.permutationDraws ?? 0;
-        const permCandidates = m.permCandidates ?? 0;
+        // SET 35e — permutationDraws are candidates, not batches.
+        const permBatches = m.permBatches ?? 0;
+        const permCandidates = m.permCandidates ?? m.permutationDraws ?? 0;
         const permImproved = m.permImproved ?? m.permutationWins ?? 0;
         const showPerm = permBatches > 0 || permCandidates > 0 || permImproved > 0;
         const ppf = m.passesPerFeature ?? {};

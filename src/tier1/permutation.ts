@@ -39,3 +39,16 @@ export function permutationEvent(r: PermutationResult<unknown>): string {
   const passLabel = r.picked.label ?? `${r.picked.score}`;
   return `permutation-select: ${r.candidates.length} candidates, picked t=${r.picked.temp} (${passLabel})`;
 }
+
+/** SET 35c — all-worse batch: keep incumbent, pass still counts toward stall. */
+export function incumbentKeptEvent(pass: number): string {
+  return `pass ${pass}: no improvement — incumbent kept`;
+}
+
+/**
+ * SET 35c — true when the picked candidate is strictly better than the
+ * incumbent fitness (pass count / score). Equal or worse → keep incumbent.
+ */
+export function isStrictImprovement(pickedScore: number, incumbentScore: number): boolean {
+  return pickedScore > incumbentScore;
+}

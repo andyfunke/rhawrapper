@@ -324,8 +324,9 @@ function contributeRunToTotals(totals, rec) {
   t.mechanicalFixes += mech;
   t.modelRepairs += statsNum(m.repairDraws);
   t.templatedCases += statsNum(m.templatedCases);
-  t.perm.batches += statsNum(m.permBatches ?? m.permutationDraws);
-  t.perm.candidates += statsNum(m.permCandidates);
+  // SET 35e — never fold permutationDraws into batches (draws ≈ candidates).
+  t.perm.batches += statsNum(m.permBatches);
+  t.perm.candidates += statsNum(m.permCandidates != null ? m.permCandidates : m.permutationDraws);
   t.perm.improved += statsNum(m.permImproved ?? m.permutationWins);
   t.surgeries.irCase += statsNum(m.irSurgeries);
   t.surgeries.crash += statsNum(m.crashSurgeries);
@@ -400,8 +401,10 @@ function subtractRunFromTotals(totals, rec) {
   t.mechanicalFixes = Math.max(0, t.mechanicalFixes - mech);
   t.modelRepairs = Math.max(0, t.modelRepairs - model);
   t.templatedCases = Math.max(0, t.templatedCases - templated);
-  t.perm.batches = Math.max(0, t.perm.batches - statsNum(m.permBatches ?? m.permutationDraws));
-  t.perm.candidates = Math.max(0, t.perm.candidates - statsNum(m.permCandidates));
+  t.perm.batches = Math.max(0, t.perm.batches - statsNum(m.permBatches));
+  t.perm.candidates = Math.max(0, t.perm.candidates - statsNum(
+    m.permCandidates != null ? m.permCandidates : m.permutationDraws,
+  ));
   t.perm.improved = Math.max(0, t.perm.improved - statsNum(m.permImproved ?? m.permutationWins));
   t.surgeries.irCase = Math.max(0, t.surgeries.irCase - statsNum(m.irSurgeries));
   t.surgeries.crash = Math.max(0, t.surgeries.crash - statsNum(m.crashSurgeries));
@@ -639,8 +642,8 @@ function runSnap(rec) {
     templatedCases: statsNum(m.templatedCases),
     superbufferDraws: statsNum(m.superbufferDraws),
     superbufferWins: statsNum(m.superbufferWins),
-    permBatches: statsNum(m.permBatches ?? m.permutationDraws),
-    permCandidates: statsNum(m.permCandidates),
+    permBatches: statsNum(m.permBatches),
+    permCandidates: statsNum(m.permCandidates != null ? m.permCandidates : m.permutationDraws),
     permImproved: statsNum(m.permImproved ?? m.permutationWins),
     surgeryIrCase: statsNum(m.irSurgeries),
     surgeryCrash: nOr(m.crashSurgeries),

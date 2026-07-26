@@ -30,9 +30,27 @@ const __cases = [];
 const __beforeEach = [];
 const __afterEach = [];
 const __names = [];
+// SET 35a — execution-position cursor (module + case); 0 tokens.
+globalThis.__RHA_CURRENT__ = null;
 function describe(name, fn) { __names.push(name); try { fn(); } finally { __names.pop(); } }
 describe.skip = () => {};
-function it(name, fn) { __cases.push({ name: [...__names, name].join(' > '), fn }); }
+function it(name, fn) {
+  const full = [...__names, name].join(' > ');
+  __cases.push({
+    name: full,
+    fn: async () => {
+      const prev = globalThis.__RHA_CURRENT__;
+      globalThis.__RHA_CURRENT__ = {
+        module: (prev && prev.module)
+          || globalThis.__RHA_SUITE_MODULE__
+          || '(suite)',
+        caseName: full,
+      };
+      try { return await fn(); }
+      finally { globalThis.__RHA_CURRENT__ = prev; }
+    },
+  });
+}
 it.skip = () => {};
 const test = it;
 function beforeEach(fn) { __beforeEach.push(fn); }
@@ -156,6 +174,8 @@ const vi = {
     return f;
   },
 };
+// SET 35d — suites that call jest.fn under vitest get a harness alias (0 tok).
+const jest = vi;
 `;
 
 /** Normalize a module path: strip ./ ../ prefixes relative to importer dir, drop .ts/.js. */
@@ -195,7 +215,89 @@ function transformModuleJs(path: string, source: string): string {
  * Exposed so any future ancillary probe honors the same seam contract.
  */
 export function registerModuleSource(key: string, js: string): string {
-  return `;(function(){ __register(${JSON.stringify(key)}, function (require, module, exports) {\n${js}\n}); })();`;
+  // SET 35a — wrap factory so load-time crashes name the module.
+  return `;(function(){ __register(${JSON.stringify(key)}, function (require, module, exports) {
+var __rhaPrev = globalThis.__RHA_CURRENT__;
+globalThis.__RHA_CURRENT__ = { module: ${JSON.stringify(key)}, caseName: ( __rhaPrev && __rhaPrev.caseName) || null };
+try {
+${js}
+} finally {
+  globalThis.__RHA_CURRENT__ = __rhaPrev;
+}
+}); })();`;
+}
+
+/**
+ * SET 35a — format a program crash with the execution-position cursor and
+ * the top 3 stack frames (bounded). Deterministic, 0 tokens.
+ */
+export function formatExecutionCrash(
+  err: unknown,
+  current?: { module?: string | null; caseName?: string | null } | null,
+): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  const mod = current?.module || '(unknown)';
+  const caseLabel = current?.caseName ? `"${current.caseName}"` : '"(load)"';
+  const stack = err instanceof Error && err.stack
+    ? err.stack.split('\n').slice(1).map(l => l.trim()).filter(Boolean).slice(0, 3)
+    : [];
+  const head = `crash while executing ${mod} # ${caseLabel}`;
+  return stack.length ? `${head}\n  ${stack.join('\n  ')}\n${msg}` : `${head}\n${msg}`;
+}
+
+/** Parse SET 35a attribution from a crash message (module + optional case). */
+export function parseExecutionCrash(message: string): {
+  module: string;
+  caseName: string | null;
+} | null {
+  const m = /^crash while executing (.+?) # "([^"]*)"/.exec(message.split('\n')[0] ?? '');
+  if (!m) return null;
+  const caseName = m[2] === '(load)' ? null : m[2]!;
+  return { module: m[1]!, caseName };
+}
+
+/**
+ * SET 35b — reject case bodies (and flag impls) that synthesize code at
+ * runtime: `eval(`, `new Function(`, or `new RegExp(` with a non-literal
+ * argument. Frozen tests must never contain runtime code synthesis.
+ * Returns a human reason or null when clean.
+ */
+export function dynamicEvalLint(source: string): string | null {
+  if (/\beval\s*\(/.test(source)) return 'dynamic-eval: eval( is forbidden in frozen tests/impls';
+  if (/\bnew\s+Function\s*\(/.test(source)) {
+    return 'dynamic-eval: new Function( is forbidden in frozen tests/impls';
+  }
+  // new RegExp( with a non-literal first arg — allow new RegExp('a'), new RegExp("a"), new RegExp(`a`).
+  const re = /\bnew\s+RegExp\s*\(\s*([^)\n]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(source)) !== null) {
+    const arg = (m[1] ?? '').trim();
+    if (!arg) continue;
+    // Literal string/regex or simple string concat of literals — reject identifiers/calls.
+    if (/^(['"`]|\/)/.test(arg)) continue;
+    return 'dynamic-eval: new RegExp( with non-literal argument is forbidden';
+  }
+  return null;
+}
+
+/**
+ * SET 35d — deterministic jest→vi rewrite for suites (accept iff re-parse
+ * and the only identifier change is jest→vi). Returns null when no rewrite.
+ */
+export function rewriteJestToVi(content: string): string | null {
+  if (!/\bjest\s*\./.test(content) && !/\bjest\b/.test(content)) return null;
+  // Only rewrite jest. API calls and bare jest bindings — leave the word in comments alone when possible.
+  const next = content
+    .replace(/\bjest\s*\./g, 'vi.')
+    .replace(/(\{[^}]*)\bjest\b(\s*,)/g, '$1vi$2')
+    .replace(/(,\s*)\bjest\b(\s*\})/g, '$1vi$2')
+    .replace(/import\s*\{\s*jest\s*\}\s*from\s*['"]vitest['"]/, "import { vi } from 'vitest'")
+    .replace(/import\s*\{\s*([^}]*)\bjest\b([^}]*)\}\s*from\s*['"]vitest['"]/, (_a, a, b) => {
+      const inner = `${a}vi${b}`.replace(/,\s*,/g, ',').replace(/^\s*,|,\s*$/g, '');
+      return `import { ${inner} } from 'vitest'`;
+    });
+  if (next === content) return null;
+  return next;
 }
 
 /**
@@ -220,9 +322,33 @@ export function buildTestProgram(files: GeneratedFile[], test: GeneratedFile): s
 const __registry = new Map();
 const __instances = new Map();
 function __register(key, factory) { __registry.set(key, factory); }
+function __nl() { return String.fromCharCode(10); }
+function __stackTop3(err) {
+  if (!err || !err.stack) return [];
+  return String(err.stack).split(__nl()).slice(1).map(function (l) { return l.trim(); }).filter(Boolean).slice(0, 3);
+}
+function __formatExecCrash(err) {
+  var cur = globalThis.__RHA_CURRENT__;
+  var mod = (cur && cur.module) || '(unknown)';
+  var caseLabel = (cur && cur.caseName) ? ('"' + cur.caseName + '"') : '"(load)"';
+  var head = 'crash while executing ' + mod + ' # ' + caseLabel;
+  var frames = __stackTop3(err);
+  var msg = err instanceof Error ? err.message : String(err);
+  var nl = __nl();
+  return frames.length ? (head + nl + '  ' + frames.join(nl + '  ') + nl + msg) : (head + nl + msg);
+}
+function __isAssertFail(e) {
+  return e && e.constructor && e.constructor.name === '__Fail';
+}
+function __isRuntimePoison(e) {
+  if (!e) return false;
+  if (e.name === 'SyntaxError') return true;
+  var msg = e instanceof Error ? e.message : String(e);
+  return /Invalid regular expression|Invalid or unexpected token/i.test(msg);
+}
 function __require(from, spec) {
   const key = __resolve(from, spec);
-  if (key === 'vitest') return { describe, it, test, expect, beforeEach, afterEach, vi };
+  if (key === 'vitest') return { describe, it, test, expect, beforeEach, afterEach, vi, jest };
   if (__instances.has(key)) return __instances.get(key).exports;
   const factory = __registry.get(key);
   if (!factory) throw new Error('unresolved import ' + spec + ' (from ' + from + ')');
@@ -236,18 +362,32 @@ function __require(from, spec) {
     String.raw`
 globalThis.__RHA_RUN__ = async function () {
   const failures = [];
+  globalThis.__RHA_SUITE_MODULE__ = ${JSON.stringify(testKey)};
   try {
     __require('.', ${JSON.stringify('./' + testKey)});
   } catch (e) {
-    return { total: 0, failures: [], crashed: e instanceof Error ? e.message : String(e) };
+    return { total: 0, failures: [], crashed: __formatExecCrash(e) };
   }
   for (const c of __cases) {
+    // SET 35a — set cursor in the runner loop so finally-blocks inside case
+    // wrappers cannot clear it before we format a crash.
+    globalThis.__RHA_CURRENT__ = {
+      module: globalThis.__RHA_SUITE_MODULE__ || '(suite)',
+      caseName: c.name,
+    };
     try {
       for (const b of __beforeEach) await b();
       await c.fn();
       for (const a of __afterEach) await a();
     } catch (e) {
+      // SET 35a — runtime-poison detonations escalate to program crash with
+      // execution-position attribution (assertions stay soft failures).
+      if (!__isAssertFail(e) && __isRuntimePoison(e)) {
+        return { total: __cases.length, failures, crashed: __formatExecCrash(e) };
+      }
       failures.push({ name: c.name, message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      globalThis.__RHA_CURRENT__ = null;
     }
   }
   return { total: __cases.length, failures };
@@ -362,12 +502,21 @@ function __require(from, spec) {
   }
 }
 
+/** Strip SET 35a execution-position wrapper so probes can match program crashes. */
+function crashCoreMessage(msg: string): string {
+  if (!/^crash while executing /.test(msg.split('\n')[0] ?? '')) return msg;
+  const lines = msg.split('\n').filter(l => !/^crash while executing /.test(l) && !/^\s*at\s/.test(l));
+  return lines.join('\n').trim() || msg;
+}
+
 function sameCrashClass(a: string, b: string): boolean {
-  if (/Invalid regular expression/i.test(a) && /Invalid regular expression/i.test(b)) return true;
-  const idA = /Identifier '([A-Za-z_$][\w$]*)' has already been declared/i.exec(a);
-  const idB = /Identifier '([A-Za-z_$][\w$]*)' has already been declared/i.exec(b);
+  const aa = crashCoreMessage(a);
+  const bb = crashCoreMessage(b);
+  if (/Invalid regular expression/i.test(aa) && /Invalid regular expression/i.test(bb)) return true;
+  const idA = /Identifier '([A-Za-z_$][\w$]*)' has already been declared/i.exec(aa);
+  const idB = /Identifier '([A-Za-z_$][\w$]*)' has already been declared/i.exec(bb);
   if (idA && idB) return idA[1] === idB[1];
-  return a.split('\n')[0]!.slice(0, 60) === b.split('\n')[0]!.slice(0, 60);
+  return aa.split('\n')[0]!.slice(0, 60) === bb.split('\n')[0]!.slice(0, 60);
 }
 
 /**
@@ -463,6 +612,22 @@ export function attributeEvalCrashDetailed(
 ): AttributeEvalCrashResult {
   const all = [...files, test];
   const probed = new Set<string>();
+  // SET 35a — if execution-position already names a module path, prefer it
+  // when that file is in the program set (still verify via probe when possible).
+  const execPos = parseExecutionCrash(crashMessage);
+  if (execPos?.module && execPos.module !== '(unknown)' && execPos.module !== '(suite)') {
+    const hint = execPos.module.endsWith('.ts') || execPos.module.endsWith('.js')
+      ? execPos.module
+      : `${execPos.module}.ts`;
+    const hit = all.find(f => f.path === hint || f.path.replace(/\.(ts|js)$/, '') === execPos.module);
+    if (hit) {
+      probed.add(hit.path);
+      const narrow = probeModuleEval(moduleClosure(all, hit.path), hit.path);
+      if (!narrow || sameCrashClass(narrow, crashMessage) || execPos.caseName) {
+        return { file: hit.path };
+      }
+    }
+  }
 
   const tryCandidate = (f: GeneratedFile): boolean => {
     probed.add(f.path);

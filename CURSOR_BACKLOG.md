@@ -1,6 +1,6 @@
-# RHA Wrapper — Cursor Instructions (ACTIVE) — Execution epoch 2026-07-26E
+# RHA Wrapper — Cursor Instructions (ACTIVE) — Execution epoch 2026-07-26F
 
-Shipped and pruned: sets 1–28, 29a/b/c, 30, 31a/c, 31d-planner (model-schema + uses-dep substrate-templated), 31e, 32, 33, 34 (report evidence), R1/R2/R4. Live-verified through vault 1.7.17. Doctrine (substrate first; LLM = permutation supplier, algorithm selects; free draw last; prompt = intent oracle) remains binding.
+Shipped and pruned: sets 1–28, 29a/b/c, 30, 31a/b/c, 31d (planner + cross-run corpus compounding), 31e, 32, 33, 34 (report evidence), 35a–e (runtime-poison instrument + lint, selection monotonicity, repair-oracle/jest, perm aggregate + entropy lint), R1/R2/R3/R4. Live-verified through vault 1.7.18. Doctrine (substrate first; LLM = permutation supplier, algorithm selects; free draw last; prompt = intent oracle) remains binding.
 
 ## A. Version bump — standing duty
 Any change under `extension/`, `web/`, `src/tier1/`, `src/core/`: bump `extension/manifest.json` patch version.
@@ -18,14 +18,10 @@ At every manifest bump, BEFORE deploy: commit the working tree and tag `vault-<v
 
 ---
 
-## SET 31 — leftovers (31a/c/planner shipped)
+## Residual verifications
 
-**31b. Deterministic recursive seam attribution (fallback).** If crash-with-all-probes-clean ever recurs under 31a isolation: binary-search prefix subsets of the concatenation to the minimal failing adjacent pair (O(log n) evals, 0 tokens); emit `boundary-fault: <A> ⨝ <B>`; delimiter-oracle edits at the seam; whole-program probe → heal → un-park per 25d. Test: synthetic seam fixture → pair named, healed, 0 LLM calls. Keep `attribution-miss` as the tripwire that 31a regressed.
-
-**31d residual — cross-run corpus compounding.** Planner half shipped (model-schema + uses-dep substrate-templated → M>0). Still open: (i) distilled lessons persist to chrome.storage AND reload into the next run's retrieval; (ii) ≥3-recurrence scan over stored records → `clade-candidate: "<family>" (failed N consecutive runs)` proposals. In-run compounding already proven.
+- **R3 (exercised by 35a).** Heal-then-unpark wiring (25d) remains: quarantine diagnosis success → re-measure → un-park → ladders resume. 35a case-attributed exec crashes route to IR surgery; confirm live combat that healed features un-park.
 
 ---
 
-## Residual verifications
-
-- **R3.** Heal-then-unpark wiring (25d): quarantine diagnosis success → re-measure → un-park all features under that signature → ladders resume. 31b's seam fixture must END with features un-parked and converging.
+*(No open SET work queued. Combat follow-ups enqueue here.)*

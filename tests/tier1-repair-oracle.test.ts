@@ -23,14 +23,19 @@ describe('SET 16c repair oracle table', () => {
     for (const id of [
       'undefined-symbol', 'is-not-a-function', 'nullread',
       'assertion', 'regex-literal', 'throw-mismatch',
+      'assertion-toBe', 'assertion-toHaveProperty', 'runtime-generic', 'undefined-symbol-jest',
     ]) {
       expect(ids.has(id)).toBe(true);
       expect(lookupRepairOracle(
         id === 'nullread' ? 'runtime|nullread|x'
-          : id === 'assertion' ? 'assertion|toBe'
-            : id === 'throw-mismatch' ? 'throw-mismatch|toThrow'
-              : id === 'regex-literal' ? 'regex-literal|Invalid'
-                : `${id}|sym`,
+          : id === 'assertion' ? 'assertion|toEqual'
+            : id === 'assertion-toBe' ? 'assertion|toBe'
+              : id === 'assertion-toHaveProperty' ? 'assertion|toHaveProperty'
+                : id === 'runtime-generic' ? 'runtime|boom'
+                  : id === 'undefined-symbol-jest' ? 'undefined-symbol|jest'
+                    : id === 'throw-mismatch' ? 'throw-mismatch|toThrow'
+                      : id === 'regex-literal' ? 'regex-literal|Invalid'
+                        : `${id}|sym`,
       )?.hint.length).toBeGreaterThan(40);
     }
   });
@@ -184,7 +189,8 @@ describe('SET 16d oracle-guided repair prompts', () => {
       expect(withUndef.failureOutput).toMatch(/export\/import wiring|undefined-symbol playbook/);
     }
     // Unclassified / no-handler path states it explicitly when focused class has no entry.
-    const noHandlerFmt = formatRepairOracleHint('runtime|totally-unknown');
+    // runtime-generic covers ordinary runtime|* keys; use a family with no entry.
+    const noHandlerFmt = formatRepairOracleHint('crash|suite');
     expect(noHandlerFmt).toMatch(/no-handler/);
   });
 });

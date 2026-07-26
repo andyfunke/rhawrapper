@@ -27,6 +27,7 @@ import {
   attributeEvalCrashDetailed,
   caseSyntaxErrors,
   dumpConcatenationSeams,
+  dynamicEvalLint,
   probeModuleEval,
   probeWholeArtifactEval,
   suiteSyntaxError,
@@ -103,6 +104,8 @@ import type { MetaloopPhase, WorldSignature } from './fillRelay';
 import { classifyCaseClade, cladeRatio, rebindCladeBody } from './clades';
 import {
   PERMUTATION_TEMPS,
+  incumbentKeptEvent,
+  isStrictImprovement,
   permutationEvent,
   selectPermutation,
 } from './permutation';
@@ -740,7 +743,15 @@ export async function runTier1Job(opts: {
             let body = c.body;
             const uw = unwrapCaseBody(body);
             if (uw.unwrapped) { body = uw.body; metrics.mechanicalFixes++; }
-            if (!acceptCaseBody(body)) continue;
+            if (!acceptCaseBody(body)) {
+              const lint = dynamicEvalLint(body);
+              if (lint) {
+                problems.push(`${feature.id}: case "${planned.name}" dropped — ${lint} (coverage reduced)`);
+                emit('ir', feature.id, `case "${planned.name}" dropped — ${lint} (coverage reduced)`);
+                have.add(planned.name); // do not retry a forbidden synthesis pattern
+              }
+              continue;
+            }
             if (surfaceConformanceErrors(body, allowed).length) continue;
             if (!have.has(planned.name)) {
               trialParts.cases.push({ ...c, name: planned.name, kind: planned.kind, body });
@@ -864,6 +875,26 @@ export async function runTier1Job(opts: {
     let trialContent = assembleTestFile(feature, trialParts.imports, trialParts.cases);
     const errs = validateSuiteShape(trialContent);
     let syntaxErr = errs.length ? null : suiteSyntaxError(trialContent);
+    // SET 35b — reject dynamic-eval synthesis at the IR gate (same severity
+    // as unparseable). Drop poisoned cases before freeze.
+    if (!errs.length && !syntaxErr) {
+      const poisoned = trialParts.cases.filter(c => dynamicEvalLint(c.body));
+      if (poisoned.length) {
+        for (const c of poisoned) {
+          const reason = dynamicEvalLint(c.body)!;
+          problems.push(`${feature.id}: case "${c.name}" dropped — ${reason} (coverage reduced)`);
+          emit('ir', feature.id, `case "${c.name}" dropped — ${reason} (coverage reduced)`);
+        }
+        trialParts = {
+          imports: trialParts.imports,
+          cases: trialParts.cases.filter(c => !dynamicEvalLint(c.body)),
+        };
+        trialContent = assembleTestFile(feature, trialParts.imports, trialParts.cases);
+        if (!trialParts.cases.length) {
+          syntaxErr = 'dynamic-eval: all cases rejected (runtime code synthesis)';
+        }
+      }
+    }
     // SET 25b — never freeze a suite with a broken literal. Try the delimiter
     // oracle for last-mile mechanical heals (regex char-class, quote closer,
     // brace balance) before abandoning the feature.
@@ -1677,8 +1708,13 @@ export async function runTier1Job(opts: {
           if (abortLadder) return;
 
           const cls0 = errs[0]?.cls;
-          const suiteAttributed = !!cls0?.detail.file && cls0.detail.file === feature.testFile;
-          const suiteCrashSurgery = suiteAttributed && (
+          const suiteAttributed = !!cls0?.detail.file && (
+            cls0.detail.file === feature.testFile
+            || cls0.detail.file.replace(/\.(ts|js)$/, '') === feature.testFile.replace(/\.(ts|js)$/, '')
+          );
+          // SET 35a — case-attributed exec crashes route to IR surgery even when
+          // the path form differs slightly from feature.testFile.
+          const suiteCrashSurgery = (suiteAttributed || !!cls0?.detail.caseName) && (
             cls0!.kind === 'transpile'
             || cls0!.kind === 'regex-literal'
             || cls0!.kind === 'crash'
@@ -1687,10 +1723,34 @@ export async function runTier1Job(opts: {
           if (parts && crashSurgeryCount < 2 && suiteCrashSurgery) {
             crashSurgeryCount++;
             const pinpoints = caseSyntaxErrors(parts.cases);
-            const brokenCases = pinpoints.map(pp => {
+            let brokenCases = pinpoints.map(pp => {
               const c = parts!.cases.find(x => x.name === pp.name)!;
               return { name: c.name, kind: c.kind as IRCaseGen['kind'], errors: [pp.error] };
             });
+            // SET 35a — execution-position names the offender even when the
+            // case body still parses (eval/new Function detonation).
+            if (!brokenCases.length && cls0?.detail.caseName) {
+              const hit = parts.cases.find(c =>
+                c.name === cls0!.detail.caseName
+                || caseNamesMatch(c.name, cls0!.detail.caseName!)
+                || cls0!.detail.caseName!.endsWith(c.name));
+              if (hit) {
+                brokenCases = [{
+                  name: hit.name,
+                  kind: hit.kind as IRCaseGen['kind'],
+                  errors: [errs[0]?.message ?? 'execution-position crash'],
+                }];
+              }
+            }
+            // SET 35b — also surger cases that carry dynamic-eval poison.
+            if (!brokenCases.length) {
+              const poison = parts.cases.filter(c => dynamicEvalLint(c.body));
+              brokenCases = poison.map(c => ({
+                name: c.name,
+                kind: c.kind as IRCaseGen['kind'],
+                errors: [dynamicEvalLint(c.body)!],
+              }));
+            }
             if (brokenCases.length) {
               emit('rha', feature.id, `substrate: pinpointed ${brokenCases.length} unparseable case(s) — IR-side regeneration (impl untouched)`);
               try {
@@ -1974,30 +2034,38 @@ export async function runTier1Job(opts: {
             if (cands.length) {
               const pick = selectPermutation(cands);
               metrics.permutationWins++;
-              if (pick.picked.score > preScore) metrics.permImproved++;
-              emit('rha', feature.id, permutationEvent(pick));
-              restoreOwned();
-              applyFiles(pick.picked.value);
-              if (superbufferBlock && pick.picked.score > preScore) {
-                metrics.superbufferWins++;
-                const pk = freeformPatternKey({ classKey: focusKey, caseName: focusErrs[0]?.name });
-                const n = (freeformWinCounts.get(pk) ?? 0) + 1;
-                freeformWinCounts.set(pk, n);
-                if (shouldProposeCladePromotion(n)) {
-                  const proposal = draftCladePromotion({
-                    patternKey: pk,
-                    featureId: feature.id,
-                    wins: n,
-                    stubSketch: feature.stubs[0]?.content,
-                    source: 'in-run-win',
-                  });
-                  opts.onCladeCandidate?.(proposal);
-                  emit('rha', feature.id, formatCladeCandidateMessage(proposal));
+              // SET 35c — replace incumbent ONLY on strictly better fitness.
+              if (!isStrictImprovement(pick.picked.score, preScore)) {
+                restoreOwned();
+                emit('rha', feature.id, permutationEvent(pick));
+                emit('rha', feature.id, incumbentKeptEvent(pass));
+                if (rhaSbHadTemplates != null) noteSbEfficacy(rhaSbHadTemplates, false);
+              } else {
+                metrics.permImproved++;
+                emit('rha', feature.id, permutationEvent(pick));
+                restoreOwned();
+                applyFiles(pick.picked.value);
+                if (superbufferBlock) {
+                  metrics.superbufferWins++;
+                  const pk = freeformPatternKey({ classKey: focusKey, caseName: focusErrs[0]?.name });
+                  const n = (freeformWinCounts.get(pk) ?? 0) + 1;
+                  freeformWinCounts.set(pk, n);
+                  if (shouldProposeCladePromotion(n)) {
+                    const proposal = draftCladePromotion({
+                      patternKey: pk,
+                      featureId: feature.id,
+                      wins: n,
+                      stubSketch: feature.stubs[0]?.content,
+                      source: 'in-run-win',
+                    });
+                    opts.onCladeCandidate?.(proposal);
+                    emit('rha', feature.id, formatCladeCandidateMessage(proposal));
+                  }
                 }
-              }
-              // SET 34d — repair-pass superbuffer efficacy sample.
-              if (rhaSbHadTemplates != null) {
-                noteSbEfficacy(rhaSbHadTemplates, pick.picked.score > preScore);
+                // SET 34d — repair-pass superbuffer efficacy sample.
+                if (rhaSbHadTemplates != null) {
+                  noteSbEfficacy(rhaSbHadTemplates, true);
+                }
               }
             }
           } catch (e) {
@@ -2040,6 +2108,13 @@ export async function runTier1Job(opts: {
                 attemptLabel: 'pass',
               },
             );
+            // SET 35e — entropy resets inherit 35b lint before acceptance.
+            const poison = fresh.find(f => dynamicEvalLint(f.content));
+            if (poison) {
+              emit('rha', feature.id,
+                `entropy reset rejected @ pass ${pass}: ${dynamicEvalLint(poison.content)} in ${poison.path}`);
+              return false;
+            }
             applyFiles(fresh);
             return true;
           } catch (e) {

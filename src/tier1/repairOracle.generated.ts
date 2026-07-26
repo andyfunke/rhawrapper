@@ -9,6 +9,13 @@ export interface RepairOracleEntry {
 
 export const REPAIR_ORACLE: RepairOracleEntry[] = [
   {
+    "id": "undefined-symbol-jest",
+    "classKeyPattern": "^undefined-symbol\\|jest$",
+    "category": "mechanical",
+    "route": "ir",
+    "hint": "undefined-symbol|jest mechanical fix (0 tok, never model): 1) harness provides jest as an alias of vi — prefer that 2) or rewrite jest. → vi. in the suite (accept iff re-parse + no other diffs) 3) do not ask the model to invent a jest shim"
+  },
+  {
     "id": "undefined-symbol",
     "classKeyPattern": "^undefined-symbol\\|",
     "category": "mechanical",
@@ -30,6 +37,20 @@ export const REPAIR_ORACLE: RepairOracleEntry[] = [
     "hint": "nullread playbook (apply in order): 1) identify which receiver is null/undefined at the property access 2) add a guard or early return matching the frozen contract 3) ensure upstream builders initialize the object before use 4) do not weaken tests — make the implementation satisfy them"
   },
   {
+    "id": "assertion-toBe",
+    "classKeyPattern": "^assertion\\|toBe$",
+    "category": "semantic",
+    "route": "impl",
+    "hint": "assertion|toBe value-shape playbook (apply in order): 1) compare actual vs expected primitives from the failure message 2) check type coercion (string vs number), Object.is edge cases (-0, NaN) 3) align return shape with the stub contract and frozen expect().toBe 4) prefer fixing implementation; do not weaken the frozen expected value"
+  },
+  {
+    "id": "assertion-toHaveProperty",
+    "classKeyPattern": "^assertion\\|toHaveProperty$",
+    "category": "semantic",
+    "route": "impl",
+    "hint": "assertion|toHaveProperty playbook (apply in order): 1) confirm the object is non-null and the path exists on the return value 2) check nested path segments and optional value equality when asserted 3) align the returned object shape with the stub / frozen suite 4) prefer fixing implementation builders over deleting properties in tests"
+  },
+  {
     "id": "assertion",
     "classKeyPattern": "^assertion\\|",
     "category": "semantic",
@@ -48,7 +69,21 @@ export const REPAIR_ORACLE: RepairOracleEntry[] = [
     "classKeyPattern": "^throw-mismatch\\|",
     "category": "semantic",
     "route": "impl",
-    "hint": "throw-mismatch playbook (apply in order): 1) read whether the test expects throw vs not.toThrow 2) throw on the exact contract edge (empty/null/invalid) named by the case 3) match error type/message only when the frozen suite asserts them 4) do not swallow errors the suite requires"
+    "hint": "throw-mismatch playbook (apply in order): 1) read whether the test expects throw vs not.toThrow 2) check impl validation branch vs case expectation (throw on the named edge) 3) match error TYPE vs message only when the frozen suite asserts them 4) check stub contract — do not swallow errors the suite requires"
+  },
+  {
+    "id": "runtime-generic",
+    "classKeyPattern": "^runtime\\|(?!nullread\\|).+",
+    "category": "semantic",
+    "route": "impl",
+    "hint": "runtime playbook (apply in order): 1) read the thrown message class first (TypeError/RangeError/custom) 2) locate the throw site from the attributed file / stack 3) satisfy the frozen contract with a guard or correct branch — do not catch-and-swallow 4) if the suite synthesizes code at runtime, route to IR-case surgery (dynamic-eval lint)"
+  },
+  {
+    "id": "dynamic-eval-impl",
+    "classKeyPattern": "^dynamic-eval\\|",
+    "category": "semantic",
+    "route": "impl",
+    "hint": "dynamic-eval playbook (apply in order): 1) replace eval / new Function / dynamic new RegExp with direct logic 2) prefer literal RegExp / static parsers matching the frozen contract 3) never synthesize code at runtime in this artifact class"
   }
 ];
 

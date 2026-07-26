@@ -25,6 +25,21 @@ export interface RepairOracleSpec {
 }
 
 const SPEC: RepairOracleSpec[] = [
+  // SET 35d — jest-specific BEFORE generic undefined-symbol (first-match wins).
+  {
+    id: 'undefined-symbol-jest',
+    classKeyPattern: '^undefined-symbol\\|jest$',
+    category: 'mechanical',
+    route: 'ir',
+    hint: [
+      'undefined-symbol|jest mechanical fix (0 tok, never model):',
+      '1) harness provides jest as an alias of vi — prefer that',
+      '2) or rewrite jest. → vi. in the suite (accept iff re-parse + no other diffs)',
+      '3) do not ask the model to invent a jest shim',
+    ].join(' '),
+    fixtureName: 't',
+    fixtureMessage: 'jest is not defined',
+  },
   {
     id: 'undefined-symbol',
     classKeyPattern: '^undefined-symbol\\|',
@@ -70,6 +85,37 @@ const SPEC: RepairOracleSpec[] = [
     fixtureName: 't',
     fixtureMessage: "Cannot read properties of null (reading 'id')",
   },
+  // SET 35d — more-specific assertion matchers before the generic assertion entry.
+  {
+    id: 'assertion-toBe',
+    classKeyPattern: '^assertion\\|toBe$',
+    category: 'semantic',
+    route: 'impl',
+    hint: [
+      'assertion|toBe value-shape playbook (apply in order):',
+      '1) compare actual vs expected primitives from the failure message',
+      '2) check type coercion (string vs number), Object.is edge cases (-0, NaN)',
+      '3) align return shape with the stub contract and frozen expect().toBe',
+      '4) prefer fixing implementation; do not weaken the frozen expected value',
+    ].join(' '),
+    fixtureName: 't',
+    fixtureMessage: 'expect(...).toBe failed — actual: 1, expected: 5',
+  },
+  {
+    id: 'assertion-toHaveProperty',
+    classKeyPattern: '^assertion\\|toHaveProperty$',
+    category: 'semantic',
+    route: 'impl',
+    hint: [
+      'assertion|toHaveProperty playbook (apply in order):',
+      '1) confirm the object is non-null and the path exists on the return value',
+      '2) check nested path segments and optional value equality when asserted',
+      '3) align the returned object shape with the stub / frozen suite',
+      '4) prefer fixing implementation builders over deleting properties in tests',
+    ].join(' '),
+    fixtureName: 't',
+    fixtureMessage: 'expect(...).toHaveProperty failed — actual: {}, expected: "id"',
+  },
   {
     id: 'assertion',
     classKeyPattern: '^assertion\\|',
@@ -83,7 +129,7 @@ const SPEC: RepairOracleSpec[] = [
       '4) prefer fixing implementation; IR surgery only after persistent multi-pass failure',
     ].join(' '),
     fixtureName: 't',
-    fixtureMessage: 'expect(...).toBe failed — actual: 1, expected: 5',
+    fixtureMessage: 'expect(...).toEqual failed — actual: 1, expected: 5',
   },
   {
     id: 'regex-literal',
@@ -108,12 +154,43 @@ const SPEC: RepairOracleSpec[] = [
     hint: [
       'throw-mismatch playbook (apply in order):',
       '1) read whether the test expects throw vs not.toThrow',
-      '2) throw on the exact contract edge (empty/null/invalid) named by the case',
-      '3) match error type/message only when the frozen suite asserts them',
-      '4) do not swallow errors the suite requires',
+      '2) check impl validation branch vs case expectation (throw on the named edge)',
+      '3) match error TYPE vs message only when the frozen suite asserts them',
+      '4) check stub contract — do not swallow errors the suite requires',
     ].join(' '),
     fixtureName: 't',
     fixtureMessage: 'expect(...).toThrow failed — actual: (fn)',
+  },
+  // SET 35d — generic runtime (after nullread). Pattern excludes nullread and
+  // leaves truly-unknown runtime keys to no-handler when they don't match.
+  {
+    id: 'runtime-generic',
+    classKeyPattern: '^runtime\\|(?!nullread\\|).+',
+    category: 'semantic',
+    route: 'impl',
+    hint: [
+      'runtime playbook (apply in order):',
+      '1) read the thrown message class first (TypeError/RangeError/custom)',
+      '2) locate the throw site from the attributed file / stack',
+      '3) satisfy the frozen contract with a guard or correct branch — do not catch-and-swallow',
+      '4) if the suite synthesizes code at runtime, route to IR-case surgery (dynamic-eval lint)',
+    ].join(' '),
+    fixtureName: 't',
+    fixtureMessage: 'boom exploded in handler',
+  },
+  {
+    id: 'dynamic-eval-impl',
+    classKeyPattern: '^dynamic-eval\\|',
+    category: 'semantic',
+    route: 'impl',
+    hint: [
+      'dynamic-eval playbook (apply in order):',
+      '1) replace eval / new Function / dynamic new RegExp with direct logic',
+      '2) prefer literal RegExp / static parsers matching the frozen contract',
+      '3) never synthesize code at runtime in this artifact class',
+    ].join(' '),
+    fixtureName: 't',
+    fixtureMessage: 'dynamic-eval: eval( is forbidden in frozen tests/impls',
   },
 ];
 
