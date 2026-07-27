@@ -87,6 +87,7 @@ export const REPORT_COUNTER_KEYS = [
   'nodesTotal', 'nodesBuiltCleanFirstPass',
   'boundedLoopNodes', 'boundedLoopIterations',
   'candidatesDrawn', 'candidatesAccepted',
+  'fillCandidatesDrawn', 'repairCandidatesDrawn', 'salvagedCases',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
@@ -879,8 +880,11 @@ const GRID_SPEC: {
     rows: [
       { key: 'boundedLoopNodes', label: 'Nodes entered', format: 'int' },
       { key: 'boundedLoopIterations', label: 'Iterations', format: 'int' },
-      { key: 'candidatesDrawn', label: 'Candidates drawn', format: 'int' },
+      { key: 'repairCandidatesDrawn', label: 'Loop draws', format: 'int' },
+      { key: 'fillCandidatesDrawn', label: 'Fill draws (IR)', format: 'int' },
+      { key: 'candidatesDrawn', label: 'Candidates drawn (all layers)', format: 'int' },
       { key: 'candidatesAccepted', label: 'Accepted as fills', format: 'int', tone: 'ok' },
+      { key: 'salvagedCases', label: 'Salvaged from losers', format: 'int', tone: 'ok' },
     ],
   },
   {

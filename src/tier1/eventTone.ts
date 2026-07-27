@@ -47,6 +47,8 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'consistency-pass': 'green',
   'fresh-take-kept': 'green',
   'built-files': 'green',
+  // SET 60 — a losing candidate's validated case composed into the suite.
+  'salvaged': 'green',
 
   // YELLOW — operational
   'llm-call': 'yellow',
@@ -258,6 +260,7 @@ export function classifyEventKind(input: {
   if (/converged in \d+ passes|converged/.test(m)) return 'converged';
   if (/healed via |→ fixed \(0 tok\)|outcome.?healed|: healed/.test(m)) return 'healed';
   if (/rebound via clade/.test(m)) return 'rebound';
+  if (/salvaged from candidate/.test(m)) return 'salvaged';
   if (/suite re-frozen after (quarantine|surgery)/i.test(m)) return 'surgery-refrozen';
   // hyphenated "un-parked" and compact "unparked"
   if (/^un-?parked —/.test(m)) return 'unparked';

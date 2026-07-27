@@ -23,6 +23,9 @@ export interface RunReportMetrics {
   boundedLoopIterations?: number;
   candidatesDrawn?: number;
   candidatesAccepted?: number;
+  fillCandidatesDrawn?: number;
+  repairCandidatesDrawn?: number;
+  salvagedCases?: number;
   errorsTotal?: number;
   errorsParse?: number;
   errorsConformance?: number;
@@ -154,9 +157,11 @@ export function RunReport({ metrics, costUsd }: {
         <Group title="BOUNDED LOOPS">
           <Row label="nodes entered" value={fmt(m.boundedLoopNodes)} />
           <Row label="iterations" value={fmt(m.boundedLoopIterations)} />
-          <Row label="candidates drawn" value={fmt(m.candidatesDrawn)} />
+          <Row label="loop draws" value={fmt(m.repairCandidatesDrawn ?? m.candidatesDrawn)} />
+          <Row label="fill draws (IR)" value={fmt(m.fillCandidatesDrawn)} />
           <Row label="accepted as fills" value={fmt(m.candidatesAccepted)} tone="ok" />
-          <Row label="acceptance" value={pct(acceptance)} />
+          <Row label="salvaged from losers" value={fmt(m.salvagedCases)} tone="ok" />
+          <Row label="acceptance (all layers)" value={pct(acceptance)} />
           <Row label="avg iterations / node" value={avgIterations} />
         </Group>
         <Group title="TOKENS">

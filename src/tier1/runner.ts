@@ -258,6 +258,11 @@ export interface Tier1Metrics {
   boundedLoopIterations: number;
   candidatesDrawn: number;
   candidatesAccepted: number;
+  /** SET 63 — candidatesDrawn split by layer (fill = IR, repair = bounded loop). */
+  fillCandidatesDrawn: number;
+  repairCandidatesDrawn: number;
+  /** SET 60 — losing candidates' validated cases composed into the suite. */
+  salvagedCases: number;
   errorsTotal: number;
   errorsParse: number;
   errorsConformance: number;
@@ -405,6 +410,7 @@ export async function runTier1Job(opts: {
     nodesTotal: 0, nodesBuiltCleanFirstPass: 0,
     boundedLoopNodes: 0, boundedLoopIterations: 0,
     candidatesDrawn: 0, candidatesAccepted: 0,
+    fillCandidatesDrawn: 0, repairCandidatesDrawn: 0, salvagedCases: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
@@ -848,6 +854,7 @@ export async function runTier1Job(opts: {
           metrics.permutationDraws++;
           metrics.permCandidates++;
           metrics.candidatesDrawn++;
+          metrics.fillCandidatesDrawn++;
           metrics.irGenAttempts++;
           for (const h of batch) fillDraws.set(h.name, (fillDraws.get(h.name) ?? 0) + 1);
           const fixed = await opts.llm.fixTestCases(
@@ -921,6 +928,28 @@ export async function runTier1Job(opts: {
               if (!trialParts.cases.some(c => caseNamesMatch(c.name, fc.name))) {
                 trialParts.cases.push(fc);
                 emit('ir', feature.id, `case "${fc.name}" filled by model`);
+              }
+            }
+            // SET 60 — per-case cross-candidate salvage: a losing candidate's
+            // accepted case is already paid for and already validated (syntax
+            // heal + conformance + accept ran at construction). Compose it in
+            // before rebind/drop ever runs. Deterministic order: higher score
+            // first, then cooler temperature.
+            {
+              const losers = cands
+                .filter(c => c !== pick.picked)
+                .sort((a, b) => (b.score - a.score) || (a.temp - b.temp));
+              for (const h of batch) {
+                if (trialParts.cases.some(c => caseNamesMatch(c.name, h.name))) continue;
+                for (const cand of losers) {
+                  const alt = cand.value.find(fc => caseNamesMatch(fc.name, h.name));
+                  if (!alt) continue;
+                  trialParts.cases.push(alt);
+                  metrics.salvagedCases++;
+                  emit('ir', feature.id,
+                    `case "${h.name}" salvaged from candidate t=${cand.temp} (cross-candidate, 0 extra tok)`);
+                  break;
+                }
               }
             }
             for (const h of batch) {
@@ -2761,6 +2790,7 @@ export async function runTier1Job(opts: {
               metrics.permutationDraws++;
               metrics.permCandidates++;
               metrics.candidatesDrawn++;
+              metrics.repairCandidatesDrawn++;
               metrics.repairDraws++;
               let fresh = await opts.llm.repair(input, {
                 temperature: t,

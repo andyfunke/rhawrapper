@@ -22279,6 +22279,9 @@ async function Sh(e) {
 		boundedLoopIterations: 0,
 		candidatesDrawn: 0,
 		candidatesAccepted: 0,
+		fillCandidatesDrawn: 0,
+		repairCandidatesDrawn: 0,
+		salvagedCases: 0,
 		errorsTotal: 0,
 		errorsParse: 0,
 		errorsConformance: 0,
@@ -22494,7 +22497,7 @@ async function Sh(e) {
 					i.permBatches++;
 					for (let r = 0; r < Ym.length; r++) {
 						let a = Ym[r];
-						ce(), i.permutationDraws++, i.permCandidates++, i.candidatesDrawn++, i.irGenAttempts++;
+						ce(), i.permutationDraws++, i.permCandidates++, i.candidatesDrawn++, i.fillCandidatesDrawn++, i.irGenAttempts++;
 						for (let e of o) l.set(e.name, (l.get(e.name) ?? 0) + 1);
 						let s = await e.llm.fixTestCases(z, n, c, [], v.imports, {
 							temperature: a,
@@ -22559,6 +22562,16 @@ async function Sh(e) {
 						}
 						if (L("ir", n.id, th(r)), r.picked.score > 0) {
 							for (let e of r.picked.value) v.cases.some((t) => sm(t.name, e.name)) || (v.cases.push(e), L("ir", n.id, `case "${e.name}" filled by model`));
+							{
+								let e = t.filter((e) => e !== r.picked).sort((e, t) => t.score - e.score || e.temp - t.temp);
+								for (let t of o) if (!v.cases.some((e) => sm(e.name, t.name))) for (let r of e) {
+									let e = r.value.find((e) => sm(e.name, t.name));
+									if (e) {
+										v.cases.push(e), i.salvagedCases++, L("ir", n.id, `case "${t.name}" salvaged from candidate t=${r.temp} (cross-candidate, 0 extra tok)`);
+										break;
+									}
+								}
+							}
 							for (let e of o) {
 								if (v.cases.some((t) => sm(t.name, e.name))) continue;
 								let t = Xl({
@@ -23727,7 +23740,7 @@ async function Sh(e) {
 						i.permBatches++;
 						for (let t = 0; t < A.k; t++) {
 							let o = A.temps[t] ?? A.temps[A.temps.length - 1];
-							ce(), U(), i.permutationDraws++, i.permCandidates++, i.candidatesDrawn++, i.repairDraws++;
+							ce(), U(), i.permutationDraws++, i.permCandidates++, i.candidatesDrawn++, i.repairCandidatesDrawn++, i.repairDraws++;
 							let s = await e.llm.repair(me, {
 								temperature: o,
 								candidate: {
@@ -36297,6 +36310,9 @@ function EE(e) {
 		boundedLoopIterations: 0,
 		candidatesDrawn: 0,
 		candidatesAccepted: 0,
+		fillCandidatesDrawn: 0,
+		repairCandidatesDrawn: 0,
+		salvagedCases: 0,
 		errorsTotal: 0,
 		errorsParse: 0,
 		errorsConformance: 0,

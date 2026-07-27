@@ -626,6 +626,7 @@ const REPORT_COUNTER_KEYS = [
   'nodesTotal', 'nodesBuiltCleanFirstPass',
   'boundedLoopNodes', 'boundedLoopIterations',
   'candidatesDrawn', 'candidatesAccepted',
+  'fillCandidatesDrawn', 'repairCandidatesDrawn', 'salvagedCases',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
