@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { Shell } from '../web/src/shell/Shell';
 import { CrashCard } from '../web/src/shell/ErrorShield';
+import { __resetStoreForTests } from '../web/src/shell/store';
 
 const T0 = '2026-07-27T10:00:00.000Z';
 const EVENTS = [
@@ -63,6 +64,7 @@ function scripted(msg: { action?: string }): unknown {
 }
 
 beforeEach(() => {
+  __resetStoreForTests();
   phase = 'live';
   (globalThis as Record<string, unknown>).fetch = async () => ({
     ok: true, status: 200, json: async () => ({}), text: async () => '{}',
@@ -124,6 +126,31 @@ describe('SET 58 — shell liveness', () => {
     expect(texts.some(t => t.includes('built 1/1 owned files'))).toBe(true);
     // And the failing status channel is VISIBLE, not swallowed.
     expect(container.querySelector('[data-rha-shell="diagnostics"]')?.textContent).toContain('no offscreen document');
+  });
+
+  it('detects the extension from the dataset signal ALONE (the 1.7.36 regression)', async () => {
+    // Andy's machine: nothing ever pre-sets window.__RHA_EXT__ — the content
+    // script's dataset attribute is the only boot-time signal.
+    delete window.__RHA_EXT__;
+    document.documentElement.dataset.rhaExt = JSON.stringify({ version: '9.9.9', extensionId: 'test-ext' });
+    const { container } = render(<Shell />);
+    await waitFor(() => {
+      expect(container.textContent).not.toContain('extension not detected');
+      expect(container.textContent).toContain('mock-model');
+    }, { timeout: 5000 });
+    delete document.documentElement.dataset.rhaExt;
+  });
+
+  it('detects the extension from the rha-ext-meta postMessage alone', async () => {
+    delete window.__RHA_EXT__;
+    const { container } = render(<Shell />);
+    await waitFor(() => {
+      expect(container.textContent).toContain('extension not detected');
+    }, { timeout: 4000 });
+    window.postMessage({ type: 'rha-ext-meta', source: 'rha-provider-vault', version: '9.9.9', extensionId: 'test-ext' }, '*');
+    await waitFor(() => {
+      expect(container.textContent).not.toContain('extension not detected');
+    }, { timeout: 5000 });
   });
 
   it('first law: a crash renders the crash card with the error text', () => {

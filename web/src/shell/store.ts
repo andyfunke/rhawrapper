@@ -119,8 +119,44 @@ async function poll(channel: string, msg: Record<string, unknown>, apply: (r: un
 let timer: ReturnType<typeof setInterval> | null = null;
 let slowTimer: ReturnType<typeof setInterval> | null = null;
 
+/**
+ * Extension handshake — BOTH signals the content script emits:
+ *  1. `document.documentElement.dataset.rhaExt` (set at document_start, so it
+ *     survives any mount-order race), and
+ *  2. the `rha-ext-meta` postMessage (fires before React mounts — listener
+ *     installed in startStore for late/re-announcements).
+ * Either one hydrates `window.__RHA_EXT__` so messaging learns the id.
+ */
 function detectExt(): void {
-  state.ext = window.__RHA_EXT__?.extensionId ? 'present' : (state.ext === 'present' ? 'present' : 'absent');
+  if (window.__RHA_EXT__?.extensionId) { state.ext = 'present'; return; }
+  try {
+    const raw = document.documentElement.dataset.rhaExt;
+    if (raw) {
+      const j = JSON.parse(raw) as { version?: string; extensionId?: string };
+      if (j?.extensionId) {
+        window.__RHA_EXT__ = { ...window.__RHA_EXT__, version: j.version, extensionId: j.extensionId };
+        if (state.ext !== 'present') noteDiag('handshake', true, `dataset: v${j.version ?? '?'}`);
+        state.ext = 'present';
+        return;
+      }
+    }
+  } catch (e) {
+    noteDiag('handshake', false, `dataset parse: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  state.ext = state.ext === 'present' ? 'present' : 'absent';
+}
+
+function onExtAnnounce(ev: MessageEvent): void {
+  const d = ev.data as { type?: string; source?: string; version?: string; extensionId?: string } | null;
+  if (!d || d.type !== 'rha-ext-meta' || d.source !== 'rha-provider-vault' || !d.extensionId) return;
+  window.__RHA_EXT__ = { ...window.__RHA_EXT__, version: d.version, extensionId: d.extensionId };
+  if (state.ext !== 'present') {
+    state.ext = 'present';
+    noteDiag('handshake', true, `postMessage: v${d.version ?? '?'}`);
+    publish();
+    void tick();
+    void slowTick();
+  }
 }
 
 async function tick(): Promise<void> {
@@ -150,6 +186,7 @@ async function slowTick(): Promise<void> {
 
 export function startStore(): void {
   if (timer) return;
+  window.addEventListener('message', onExtAnnounce);
   void tick();
   void slowTick();
   timer = setInterval(() => void tick(), 1000);
@@ -157,8 +194,18 @@ export function startStore(): void {
 }
 
 export function stopStore(): void {
+  window.removeEventListener('message', onExtAnnounce);
   if (timer) { clearInterval(timer); timer = null; }
   if (slowTimer) { clearInterval(slowTimer); slowTimer = null; }
+}
+
+/** Test-only: restore the module singleton to its boot state. */
+export function __resetStoreForTests(): void {
+  stopStore();
+  state.ext = 'unknown'; state.meta = null; state.liveId = null; state.liveRunning = false;
+  state.status = null; state.runs = []; state.records = {}; state.viewingId = null;
+  state.diags = []; state.lastError = null;
+  publish();
 }
 
 export function selectRun(id: string | null): void {
