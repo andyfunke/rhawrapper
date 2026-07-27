@@ -50,6 +50,7 @@ import { conformExportsToStubs } from './exportConformance';
 import { wireSuiteScaffoldImports } from './suiteScaffoldWire';
 import {
   promoteLessonsToHandlerCandidates,
+  distillEditShape,
 } from './handlerCandidate';
 import type { HealedInstance } from './handlerCandidate';
 import {
@@ -2044,6 +2045,10 @@ export async function runTier1Job(opts: {
       metrics.nodesTotal++;
       let parts = irPartsByFeature.get(feature.id) ?? null;
       const tabu = new Set<string>();
+      // SET 62 — a reset win is a heal; keep its before→after for the flywheel.
+      // (Holder object: the write happens inside the onStall closure, which TS
+      // flow analysis cannot see from the post-ladder read.)
+      const resetHeal: { cur: { classKey: string; before: string; after: string; path: string } | null } = { cur: null };
       const failStreak = new Map<string, number>();
       let irSurgeryUsed = false;
       let crashSurgeryCount = 0;
@@ -2583,6 +2588,9 @@ export async function runTier1Job(opts: {
             if (brokenCases.length) {
               emit('rha', feature.id, `IR-case surgery: ${brokenCases.length} cases fail every pass — bounded conform-to-stub redraw`);
               try {
+                // SET 62 — surgery wins must feed promotion: keep the pre-surgery
+                // bodies so the before→after delta is minable at re-freeze.
+                const preSurgeryBodies = new Map(parts.cases.map(c => [c.name, c.body]));
                 let nextCases = parts.cases.map(c => {
                   if (!brokenCases.some(b => b.name === c.name)) return c;
                   const rebound = rebindCladeBody(c);
@@ -2639,6 +2647,20 @@ export async function runTier1Job(opts: {
                   if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content };
                   irPartsByFeature.set(feature.id, parts);
                   metrics.irSurgeries++;
+                  // SET 62 — mine each surged case's delta into the flywheel.
+                  for (const b of brokenCases) {
+                    const beforeBody = preSurgeryBodies.get(b.name) ?? '';
+                    const afterBody = parts.cases.find(c => c.name === b.name)?.body ?? '';
+                    if (!afterBody || afterBody === beforeBody) continue;
+                    const cls = classifyFailure(b.name, b.errors[0] ?? '');
+                    healedInstances.push({
+                      classKey: cls.classKey,
+                      editShape: `surgery ${distillEditShape(beforeBody, afterBody)}`,
+                      beforeSnippet: beforeBody.slice(0, 240),
+                      afterSnippet: afterBody.slice(0, 240),
+                      path: feature.testFile,
+                    });
+                  }
                   emit('rha', feature.id, 'suite re-frozen after case surgery');
                   return;
                 }
@@ -2968,6 +2990,20 @@ export async function runTier1Job(opts: {
                 `entropy reset rejected @ pass ${pass}: ${r0.reason} in ${r0.path}`);
               return false;
             }
+            // SET 62 — stash before→after; pushed to the flywheel only if the
+            // feature subsequently converges (a reset that didn't heal teaches
+            // nothing worth promoting).
+            {
+              const p0 = owned[0]?.path ?? feature.files[0]!;
+              const prev = built.get(p0)?.content ?? '';
+              const next = owned[0]?.content ?? '';
+              resetHeal.cur = {
+                classKey: errs[0]?.cls?.classKey ?? 'entropy-reset',
+                before: prev,
+                after: next,
+                path: p0,
+              };
+            }
             await applyFiles(fresh, { vet: true, label: 'reset draw' });
             batchParams = defaultBatchParams();
             noImproveStreak = 0;
@@ -3012,6 +3048,18 @@ export async function runTier1Job(opts: {
         }
       } else {
         noteNodeHealed(feature.id);
+        // SET 62 — the reset healed this node: mine its delta into promotion.
+        const heal = resetHeal.cur;
+        if (heal && outcome.passes > 0 && heal.after) {
+          healedInstances.push({
+            classKey: heal.classKey,
+            editShape: `reset ${distillEditShape(heal.before, heal.after)}`,
+            beforeSnippet: heal.before.slice(0, 240),
+            afterSnippet: heal.after.slice(0, 240),
+            path: heal.path,
+          });
+          resetHeal.cur = null;
+        }
         emit('auth', feature.id, `converged in ${outcome.passes} pass${outcome.passes === 1 ? '' : 'es'}`);
       }
       await remeasureParked();

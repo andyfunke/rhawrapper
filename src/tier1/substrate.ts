@@ -307,6 +307,14 @@ function classifyFailureCore(name: string, message: string): ClassifiedFailure {
     return { kind: 'undefined-symbol', classKey: `undefined-symbol|${m[1]}`, name, message, detail: { symbol: m[1] } };
   }
 
+  // SET 61 — transpiled ESM-interop form: `(0 , slugify) is not a function`
+  // is how a bare-import mismatch presents after CJS lowering. Without this
+  // matcher the dominant bare-call failure class-drifts out of the catalog.
+  m = /\(0\s*,\s*([A-Za-z_$][\w$]*)\)\s+is not a function/.exec(first);
+  if (m) {
+    return { kind: 'is-not-a-function', classKey: `is-not-a-function|${m[1]}`, name, message, detail: { symbol: m[1] } };
+  }
+
   m = /([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*) is not a function/.exec(first);
   if (m) {
     const sym = m[1]!.split('.').pop()!;
@@ -821,6 +829,131 @@ function rewireDeclToImport(
  * fixed|refused|cataloged|catalog-drift (`no-handler` abolished).
  * Ambiguity / missing structure → refused (handler exists but cannot prove a fix).
  */
+/**
+ * SET 61 — is-not-a-function|<m>: exact-name delegation shims.
+ *
+ * The dominant small-model failure: right member NAMES, wrong container —
+ * the suite calls `store.create(...)` while the impl put `create` at module
+ * level (or vice versa). Repair is deterministic when names match exactly:
+ * append a delegation shim; never rewrite bodies, never guess names.
+ * Ambiguity (multiple donors) and non-trivial constructors REFUSE — this
+ * handler proves its preconditions or stands aside.
+ */
+export function attemptMemberConformance(
+  failure: ClassifiedFailure,
+  artifact: GeneratedFile[],
+  suite: GeneratedFile,
+): MechanicalFixAttempt | null {
+  const m = failure.detail.symbol;
+  if (!m || !/^[A-Za-z_$][\w$]*$/.test(m)) return null;
+  const s = suite.content;
+
+  // ── How does the suite expect to call `m`? ─────────────────────────────
+  const recvCall = new RegExp(`\\b([A-Za-z_$][\\w$]*)\\s*\\.\\s*${m}\\s*\\(`).exec(s);
+  let expect: { kind: 'instance'; klass: string } | { kind: 'static'; klass: string } | { kind: 'bare' } | null = null;
+  if (recvCall) {
+    const recv = recvCall[1]!;
+    const ctor = new RegExp(
+      `(?:const|let|var)\\s+${recv}\\s*=\\s*(?:await\\s+)?new\\s+([A-Za-z_$][\\w$]*)\\s*\\(`,
+    ).exec(s);
+    if (ctor) expect = { kind: 'instance', klass: ctor[1]! };
+    else if (/^[A-Z]/.test(recv)) expect = { kind: 'static', klass: recv };
+  } else if (new RegExp(`(?:^|[^.\\w$])${m}\\s*\\(`).test(s)) {
+    expect = { kind: 'bare' };
+  }
+  if (!expect) return null; // call shape unproven → catalog as before
+
+  // ── Donor scans (exact name only) ──────────────────────────────────────
+  const moduleFnRe = new RegExp(
+    `(?:^|\\n)[ \\t]*(?:export\\s+)?(?:async\\s+)?function\\s+${m}\\b`
+    + `|(?:^|\\n)[ \\t]*(?:export\\s+)?const\\s+${m}\\s*=`,
+  );
+  const classDeclRe = (k: string) =>
+    new RegExp(`(?:^|\\n)[ \\t]*export\\s+(?:default\\s+)?class\\s+${k}\\b`);
+  const methodInBodyRe = new RegExp(`\\n[ \\t]+(?:public\\s+|private\\s+|protected\\s+)?(?:static\\s+)?(?:async\\s+)?${m}\\s*\\(`);
+  const zeroArgCtor = (content: string, k: string): boolean => {
+    const body = content.slice(content.search(classDeclRe(k)));
+    const ctor = /constructor\s*\(([^)]*)\)/.exec(body);
+    if (!ctor) return true; // implicit constructor
+    const params = ctor[1]!.trim();
+    return params === '' || /^\.\.\./.test(params) || /=/.test(params.split(',')[0] ?? '');
+  };
+  const shimNote = (what: string) => `member-conformance: ${what} (exact-name delegation, 0 tok)`;
+  const done = (file: GeneratedFile, shim: string, what: string): MechanicalFixAttempt => ({
+    status: 'fixed',
+    fix: {
+      path: file.path,
+      content: `${file.content}\n// SET 61 — mechanical member conformance (0 tok)\n${shim}\n`,
+      note: shimNote(what),
+      classKey: failure.classKey,
+    },
+    fixes: undefined,
+  });
+
+  if (expect.kind === 'instance' || expect.kind === 'static') {
+    const k = expect.klass;
+    const classFiles = artifact.filter(f => classDeclRe(k).test(f.content));
+    if (classFiles.length !== 1) {
+      return { fix: null, status: 'refused', reason: `class ${k} declared in ${classFiles.length} files` };
+    }
+    const cf = classFiles[0]!;
+    if (expect.kind === 'instance') {
+      if (moduleFnRe.test(cf.content)) {
+        // H1 — same-file module function → prototype delegation.
+        return done(cf,
+          `(${k}.prototype as unknown as Record<string, unknown>)["${m}"] = function (...args: unknown[]) { return (${m} as unknown as (...a: unknown[]) => unknown)(...args); };`,
+          `prototype ${k}.${m} → module ${m} (same file)`);
+      }
+      const donors = artifact.filter(f => f.path !== cf.path && moduleFnRe.test(f.content)
+        && new RegExp(`export\\s+(?:async\\s+)?(?:function|const)\\s+${m}\\b`).test(f.content));
+      if (donors.length === 1) {
+        // H2 — cross-file exported function → import + prototype delegation.
+        const from = relativeSpec(keyOf(cf.path), keyOf(donors[0]!.path));
+        return done(cf,
+          `import { ${m} as __rha61_${m} } from '${from}';\n(${k}.prototype as unknown as Record<string, unknown>)["${m}"] = function (...args: unknown[]) { return (__rha61_${m} as unknown as (...a: unknown[]) => unknown)(...args); };`,
+          `prototype ${k}.${m} → ${donors[0]!.path} export ${m}`);
+      }
+      if (donors.length > 1) {
+        return { fix: null, status: 'refused', reason: `ambiguous: ${donors.length} exported '${m}' donors` };
+      }
+      if (methodInBodyRe.test(cf.content) === false) {
+        return { fix: null, status: 'refused', reason: `no exact-name donor for '${m}'` };
+      }
+      return null;
+    }
+    // static expected
+    if (moduleFnRe.test(cf.content)) {
+      return done(cf,
+        `(${k} as unknown as Record<string, unknown>)["${m}"] = function (...args: unknown[]) { return (${m} as unknown as (...a: unknown[]) => unknown)(...args); };`,
+        `static ${k}.${m} → module ${m}`);
+    }
+    if (methodInBodyRe.test(cf.content) && zeroArgCtor(cf.content, k)) {
+      return done(cf,
+        `(${k} as unknown as Record<string, unknown>)["${m}"] = function (...args: unknown[]) { return ((new ${k}()) as unknown as Record<string, (...a: unknown[]) => unknown>)["${m}"](...args); };`,
+        `static ${k}.${m} → instance method (zero-arg ctor)`);
+    }
+    return { fix: null, status: 'refused', reason: `no provable donor for static ${k}.${m}` };
+  }
+
+  // bare call expected: donor = exactly one class carrying method m, zero-arg ctor.
+  const classCarriers = artifact.filter(f =>
+    /(?:^|\n)[ \t]*export\s+(?:default\s+)?class\s+[A-Za-z_$][\w$]*/.test(f.content)
+    && methodInBodyRe.test(f.content));
+  if (classCarriers.length !== 1) {
+    return classCarriers.length === 0
+      ? { fix: null, status: 'refused', reason: `no exact-name donor for bare '${m}'` }
+      : { fix: null, status: 'refused', reason: `ambiguous: ${classCarriers.length} class donors for '${m}'` };
+  }
+  const carrier = classCarriers[0]!;
+  const kName = /(?:^|\n)[ \t]*export\s+(?:default\s+)?class\s+([A-Za-z_$][\w$]*)/.exec(carrier.content)?.[1];
+  if (!kName || !zeroArgCtor(carrier.content, kName)) {
+    return { fix: null, status: 'refused', reason: `donor class constructor not provably zero-arg` };
+  }
+  return done(carrier,
+    `export const ${m} = (...args: unknown[]) => (((new ${kName}()) as unknown as Record<string, (...a: unknown[]) => unknown>)["${m}"])(...args);`,
+    `module ${m} → ${kName}.${m} (zero-arg ctor)`);
+}
+
 export function attemptMechanicalFix(
   failure: ClassifiedFailure,
   artifact: GeneratedFile[],
@@ -877,6 +1010,10 @@ export function attemptMechanicalFix(
     };
   } else if (!MECHANICAL_KINDS.has(failure.kind) && failure.kind === 'is-not-a-function'
     && !refusesModelDraw(failure.classKey)) {
+    // SET 61 — exact-name delegation handlers try FIRST; catalog only when
+    // the call shape or donor is unprovable.
+    const shim = attemptMemberConformance(failure, artifact, suite);
+    if (shim) return shim;
     const cat = classifyCataloged(failure.message);
     return {
       fix: null,

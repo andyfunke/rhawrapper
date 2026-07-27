@@ -91,3 +91,19 @@ export function promoteLessonsToHandlerCandidates(
   }
   return out;
 }
+
+/**
+ * SET 62 — distill a before→after transform into a clusterable edit shape.
+ * Coarse and deterministic: identifier-set delta + size direction. Whole-file
+ * heals (surgery, entropy reset) get a minable fingerprint so they feed
+ * promotion instead of vanishing — the flywheel's missing fuel line.
+ */
+export function distillEditShape(before: string, after: string): string {
+  const ids = (t: string): Set<string> => new Set(t.match(/[A-Za-z_$][\w$]{2,}/g) ?? []);
+  const b = ids(before);
+  const a = ids(after);
+  const added = [...a].filter(x => !b.has(x)).sort().slice(0, 5);
+  const removed = [...b].filter(x => !a.has(x)).sort().slice(0, 5);
+  const dir = after.length > before.length ? '+' : after.length < before.length ? '-' : '=';
+  return `Δ${dir} +[${added.join(',')}] -[${removed.join(',')}]`;
+}

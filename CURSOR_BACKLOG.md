@@ -91,6 +91,31 @@ New `tests/set57-liveness.test.tsx` using jsdom + @testing-library/react (add as
 
 ---
 
+## THE 4-LAYER PROGRAM — SETs 61/62/64/65 (Andy-approved doctrine, 2026-07-27; SETs 60/63 shipped in 1.7.40)
+
+**Binding doctrine additions:** (1) four repair layers — L1 mechanical substrate → L2 schema-guided interpretation → L3 free permutation → L4 entropy reset; every finding enters at L1, categorization floor 95% (currently ~100% via error catalog); (2) supercache (per-run) + metasupercache (cross-run) inform LLM draws AND deterministic rules AND grammar gates; (3) rejects are fuel: salvage (shipped), corpse detection, flywheel; (4) tests get a full synthesis grammar; implementations get a locked shell with free bodies; (5) IR never feeds from generation output (no supergit→IR — provenance).
+
+### SET 61 — instance-method conformance handlers (L1 coverage)
+`src/tier1/substrate.ts` + generated oracle: deterministic handlers for the `is-not-a-function|*` family — classify the API-shape mismatch (class-method vs object-literal vs factory vs default-export) from the frozen suite's call shape + the impl's export AST, and mechanically restructure the impl shell to match. Fixture/mutation-verified per the gen-oracle pattern before freeze. Acceptance: the 7/27 Wikipedia-clone run replayed under mock fixtures resolves ≥3 of its 15 `is-not-a-function` consults at L1 (0 tok).
+
+### SET 62 — promotion flywheel from surgeries and resets
+Runner: capture before/after diffs of every IR-case surgery win and entropy-reset win (normalized, per-file); distill the DELTA into edit shapes feeding `handlerCandidate` promotion (support ≥3 unchanged). Unseals the loop where whole-file heals produce no minable shape. Acceptance: a run healing via reset emits ≥1 handler-candidate line naming the classKey.
+
+### SET 64 — L2 schema-guided interpretation + metasupercache
+**L2:** on L1 no-handler with successful classification, invoke the LLM as procedure executor: bug schema (classKey/stratum/finding evidence/assertion diffs) + full applicable strata clade (playbook steps, strategy order, checked idioms, handler-candidate sketches) + superbuffer. K=1 per loop, ≤3 loops, temp 0.3→0.7→1.0, bullseye exit on focused-finding resolution; partial improvement keeps the gain (strict-improvement) and re-enters at L1. L3 only after L2 exhausts. Crash-focus draws get the buffer too (close the bare-draw gap).
+**Metasupercache:** storage keys `metaSb:<runId>` (NEVER inside run records). Candidate record: `{classKey, layer, temp, score, findings, parseStatus, diffVsIncumbent≤1KB}`. Caps: 256KB/epoch, 4-epoch ring, 1MB total — enforced at write (trim diffs → evict oldest), >2× epoch-cap single write REFUSED (state kept, friction event + notify). Boot audit in SW rides the stale-sweep pass; footprint in stats:local + Diagnostics. Beyond the ring: distill to lessons.
+**Corpse detection:** every new draw hashed (normalized) against both caches; identical → rejected WITHOUT execution + forced escalation. Consumers: LLM negative context (supersedes string tabu), salvage, flywheel, grammar-gate/router feedback.
+**Report:** layer attribution (fixes by L1/L2/L3/L4), `classified %` with 95% floor, corpse rejections, metaSb bytes.
+
+### SET 65 — synthesis grammar (IR) + shell-locked codegen (build)
+**Grammar:** invariant taxonomy generalizing the 5 clade templates (existence/shape, roundtrip, idempotence, determinism, boundary, rejection, ordering, referential-integrity, error-contract, state-transition, uses-dep). Parseable skeletons with typed holes; deterministic conditional gates (case kind + signatures + spec tokens) choose the invariant set, fixture/mutation-verified and frozen; LLM fills holes only (K=1, per-hole conformance). Born-red vacuousness becomes a hole-level deterministic check. Schemad:freeform becomes IR-side layer attribution.
+**Shell-lock:** build emits the impl file frame (imports, export declarations, signatures) deterministically from stubs; model draws bodies only into the frame. Kills duplicate-declaration and parse-poison classes structurally.
+Acceptance for both: zero `unparseable at "(empty)"` drops and zero program-parse regressions on the Wikipedia-clone replay fixtures.
+
+Standing duties A/A2/A3/B apply per release; tier1 rebuild required for all four sets; never deploy/swap while a job is live.
+
+---
+
 ## SET 42a — OPEN: Bot Fight Mode still injecting challenge bootstrap (Andy-only)
 
 **Status.** Code for 42b/d/e/f/g/h + 43–45 + 47–53 is in 1.7.30. Live `/app` HTML may still contain `window.__CF$cv$params` + `/cdn-cgi/challenge-platform` — Edge remains broken until the zone challenge is off. Wrangler OAuth / CF MCP tokens lack `Zone Bot Management` / zone settings write (API 10000).
