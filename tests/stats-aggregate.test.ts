@@ -11,6 +11,7 @@ import {
   formatCell,
   metricsGridToCsv,
   metricsGridToJson,
+  substrateHitRate,
   type RunRecordLike,
 } from '../src/tier1/statsAggregate';
 
@@ -90,6 +91,10 @@ describe('aggregateInstallStats', () => {
     expect(summary.facets.cycles.max).toBe(5);
     expect(summary.facets.substrateFixes.lifetime).toBe(2);
     expect(summary.facets.substrateNoHandler.lifetime).toBe(2);
+    // SET 43f — hit-rate = lifetime fixes/attempts = 2/5
+    expect(summary.facets.substrateHitRate.lifetime).toBeCloseTo(0.4);
+    expect(summary.facets.substrateHitRate.latest).toBeCloseTo(0); // run b: 0/2
+    expect(substrateHitRate(2, 5)).toBeCloseTo(0.4);
     expect(summary.facets.costUsd.lifetime).toBeCloseTo(0.04);
     expect(summary.facets.costUsd.avg).toBeCloseTo(0.02);
     expect(summary.latestVsAvgPct).not.toBeNull();

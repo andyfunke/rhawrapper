@@ -6,8 +6,9 @@ import type { IRCaseGen, IRClade } from '../core/irScaffold';
 import type { TestgenTemplate } from './testgenOracle.generated';
 import { draftCladePromotion, nameTokenOverlap } from './superbuffer';
 import type { CladePromotionProposal } from './superbuffer';
+import { matchDraft43Family } from './cladeDrafts43';
 
-const FAMILY_BRANCH: Record<string, IRClade['branch']> = {
+export const FAMILY_BRANCH: Record<string, IRClade['branch']> = {
   roundtrip: 'algebraic',
   idempotency: 'algebraic',
   determinism: 'algebraic',
@@ -18,14 +19,18 @@ const FAMILY_BRANCH: Record<string, IRClade['branch']> = {
   'null-safety': 'contract',
   'uses-dep': 'contract',
   'method-anchor': 'contract',
+  // SET 43d — draft families (bodies in cladeDrafts43; mutation-oracle admission pending)
+  'response-shape': 'contract',
   'crud-lifecycle': 'state',
   expiry: 'state',
   'collision-uniqueness': 'state',
   ordering: 'state',
   'model-schema': 'state',
+  pagination: 'state',
   'empty-input': 'representation',
   'boundary-values': 'representation',
   unicode: 'representation',
+  'format-string': 'representation',
 };
 
 /** SET 31d — template/planner family for *Model class anchors. */
@@ -38,6 +43,14 @@ export const USES_DEP_CLADE = 'uses-dep';
  * is Integration; planSuite/testgen belong to Stream C.
  */
 export const METHOD_ANCHOR_CLADE = 'method-anchor';
+/**
+ * SET 43d — draft clade families from the empty-draw drop ledger.
+ * Draft bodies live in cladeDrafts43.ts; full admission still requires the
+ * mutation-fixture oracle (do not edit testgenOracle.generated.ts by hand).
+ */
+export const RESPONSE_SHAPE_CLADE = 'response-shape';
+export const FORMAT_STRING_CLADE = 'format-string';
+export const PAGINATION_CLADE = 'pagination';
 
 const MODEL_NAME_RE = /^[A-Z][A-Za-z0-9_]*Model$/;
 /** camelCase verb+Noun method anchors that concentrate empty-draws. */
@@ -99,6 +112,10 @@ export function plannedCladeFamily(p: {
   if (isMethodAnchorName(p.name) || (p.symbol != null && isMethodAnchorName(p.symbol))) {
     return METHOD_ANCHOR_CLADE;
   }
+  // SET 43d — draft family name patterns (Status/ErrorBody, LogFormat, Page/Offset/Link).
+  const draft43 = matchDraft43Family(p.name)
+    ?? (p.symbol != null ? matchDraft43Family(p.symbol) : null);
+  if (draft43) return draft43;
   return null;
 }
 

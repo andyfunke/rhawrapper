@@ -1,12 +1,13 @@
 /**
- * SET 17 / 37e — Superbuffer: substrate-sourced entropy as named PAGES.
+ * SET 17 / 37e / 43b(ii) — Superbuffer: substrate-sourced entropy as named PAGES.
  *
  * Pages under SUPERBUFFER_TOKEN_CAP, exposed per stage:
  *   fill:   spec + contract + corpus + siblings
- *   build:  spec + contract + frozen + concept + corpus
- *   repair: finding-evidence + contract + frozen + lessons + concept
+ *   build:  spec + contract + constants + frozen + concept + corpus
+ *   repair: finding-evidence + constants + contract + frozen + lessons + concept
  *
  * `spec` is the LITERAL encoded feature text from Parse (not discarded).
+ * `constants` are spec literals (statuses/limits/dimensions/format strings) — intent oracle.
  * `concept` is 37f ideation output — context only; never extract code.
  */
 import type { FeatureNode, FeatureSpec, GeneratedFile } from '../core/types';
@@ -19,10 +20,11 @@ import { lookupRepairOracle } from './repairOracle.generated';
 /** Soft token budget for the assembled buffer (~4 chars/token heuristic). */
 export const SUPERBUFFER_TOKEN_CAP = 1200;
 
-/** SET 37e — named pages. */
+/** SET 37e / 43b(ii) — named pages. */
 export type SuperbufferPageName =
   | 'spec'
   | 'contract'
+  | 'constants'
   | 'frozen'
   | 'corpus'
   | 'siblings'
@@ -41,9 +43,57 @@ export interface SuperbufferPage {
 /** Exposure policy per stage (order = pack priority). */
 export const STAGE_PAGE_POLICY: Record<SuperbufferStage, SuperbufferPageName[]> = {
   fill: ['spec', 'contract', 'corpus', 'siblings'],
-  build: ['spec', 'contract', 'frozen', 'concept', 'corpus'],
-  repair: ['finding-evidence', 'contract', 'frozen', 'lessons', 'concept'],
+  build: ['spec', 'contract', 'constants', 'frozen', 'concept', 'corpus'],
+  repair: ['finding-evidence', 'constants', 'contract', 'frozen', 'lessons', 'concept'],
 };
+
+/** Soft cap for extracted spec literals on the constants page. */
+const SPEC_CONSTANTS_CAP = 24;
+
+/**
+ * SET 43b(ii) — extract literal constants from encoded feature/spec text.
+ * Pulls quoted strings, ALL_CAPS tokens, status/limit/dimension numerics.
+ * Deterministic: dedupe → localeCompare sort → cap.
+ */
+export function extractSpecConstants(specText: string): string[] {
+  const found = new Set<string>();
+
+  for (const m of specText.matchAll(/"([^"\n]{1,80})"/g)) {
+    const v = m[1]!.trim();
+    if (v) found.add(v);
+  }
+  for (const m of specText.matchAll(/'([^'\n]{1,80})'/g)) {
+    const v = m[1]!.trim();
+    if (v) found.add(v);
+  }
+  for (const m of specText.matchAll(/`([^`\n]{1,80})`/g)) {
+    const v = m[1]!.trim();
+    if (v) found.add(v);
+  }
+
+  // ALL_CAPS tokens (statuses, enum-like names). Skip F1-style feature ids.
+  for (const m of specText.matchAll(/\b[A-Z][A-Z0-9_]{1,}\b/g)) {
+    const tok = m[0]!;
+    if (/^[A-Z]\d+$/.test(tok)) continue;
+    found.add(tok);
+  }
+
+  // Numerics tied to status/limit/dimension language.
+  for (const m of specText.matchAll(
+    /\b(?:status(?:es)?|code|limit|max(?:imum)?|min(?:imum)?|size|width|height|depth|timeout|retries?|port|capacity|threshold|ttl|len(?:gth)?|dim(?:ension)?s?)\s*[:=]?\s*(-?\d+(?:\.\d+)?)\b/gi,
+  )) {
+    found.add(m[1]!);
+  }
+  // Dimension pairs: 640x480
+  for (const m of specText.matchAll(/\b(\d{2,})\s*[x×]\s*(\d{2,})\b/gi)) {
+    found.add(`${m[1]}x${m[2]}`);
+  }
+
+  return [...found]
+    .filter(s => s.length > 0)
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, SPEC_CONSTANTS_CAP);
+}
 
 export interface SuperbufferContext {
   spec: FeatureSpec;
@@ -363,9 +413,19 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
     ? `Page finding-evidence:\n${(ctx.findingEvidence ?? '').trim().slice(0, 600)}`
     : '';
 
+  // SET 43b(ii) — spec literals as intent-oracle page (build/repair).
+  const constantItems = extractSpecConstants(specText);
+  const constantsText = constantItems.length
+    ? [
+      'Page constants — spec literals (intent oracle):',
+      ...constantItems.map(c => `- ${c}`),
+    ].join('\n')
+    : '';
+
   const pageSources: Partial<Record<SuperbufferPageName, string>> = {
     spec: `Page spec — encoded feature text:\n${specText}`,
     contract: contractText,
+    constants: constantsText,
     frozen: frozenText,
     corpus: corpusText,
     siblings: siblingsText,

@@ -70,6 +70,7 @@ export type { RunMode, VanillaResult, CounterfactualReport } from './vanilla';
 export { isPrivateHost } from '../core/netHost';
 export {
   assembleSuperbuffer,
+  extractSpecConstants,
   signatureSimilarity,
   nameTokenOverlap,
   freeformPatternKey,
@@ -78,14 +79,37 @@ export {
   formatCladeCandidateMessage,
 } from './superbuffer';
 export type { SuperbufferAssembly, CladePromotionProposal } from './superbuffer';
-export { parserGuidedImplRepair, polishParseCrashContent, mergeLessons } from './substrate';
+export {
+  attemptSpecConstantConformance,
+  parserGuidedImplRepair,
+  polishParseCrashContent,
+  mergeLessons,
+  selectMechanicalCandidate,
+} from './substrate';
 export { attributeEvalCrash, probeModuleEval, probeWholeArtifactEval } from './testExec';
 export {
   caseFamily,
   extractDroppedCaseNames,
   scanRecurringFailures,
+  RESPONSE_SHAPE_CLADE,
+  FORMAT_STRING_CLADE,
+  PAGINATION_CLADE,
 } from './clades';
 export type { RunFailureSnapshot } from './clades';
+export {
+  conformExportsToStubs,
+  diffExportsVsStubs,
+  parseExportedFunctions,
+} from './exportConformance';
+export type { ExportDiff, ExportContract } from './exportConformance';
+export {
+  promoteLessonsToHandlerCandidates,
+} from './handlerCandidate';
+export type { HandlerCandidate, HealedInstance } from './handlerCandidate';
+export {
+  formatSubstrateHitRate,
+  formatClassKeyCoverageRule,
+} from './reportEvidence';
 export {
   cloneSafeForPersist,
   formatPersistFailed,

@@ -107,6 +107,12 @@ function numOrNull(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** SET 43f — fixes/attempts; null when attempts ≤ 0. */
+export function substrateHitRate(fixes: number, attempts: number): number | null {
+  if (!Number.isFinite(fixes) || !Number.isFinite(attempts) || attempts <= 0) return null;
+  return fixes / attempts;
+}
+
 export function emptyStatsTotals(): StatsTotals {
   return {
     runs: { total: 0, successful: 0, partial: 0, failed: 0, cancelled: 0, running: 0 },
@@ -207,6 +213,7 @@ export function runSnapshot(rec: RunRecordLike): Record<string, number | null> {
     substrateAttempts: num(m.substrateAttempts),
     substrateRefusals: num(m.substrateRefusals),
     substrateNoHandler: num(m.substrateNoHandler),
+    substrateHitRate: substrateHitRate(fixes, num(m.substrateAttempts)),
     mechModelRatio: model > 0 ? mech / model : (mech > 0 ? Infinity : null),
     templatedCases: num(m.templatedCases),
     superbufferDraws: num(m.superbufferDraws),
@@ -478,6 +485,15 @@ export function aggregateInstallStats(
     substrateAttempts: cell(snap?.substrateAttempts ?? null, null, null, null, life.substrate.attempts),
     substrateRefusals: cell(snap?.substrateRefusals ?? null, null, null, null, life.substrate.refusals),
     substrateNoHandler: cell(snap?.substrateNoHandler ?? null, null, null, null, life.substrate.noHandler),
+    // SET 43f — driving metric: fixes/attempts (0–1 ratio). Lifetime from
+    // aggregated counters; latest from the newest run's own snapshot.
+    substrateHitRate: cell(
+      snap?.substrateHitRate ?? null,
+      null,
+      null,
+      null,
+      substrateHitRate(life.substrate.fixes, life.substrate.attempts),
+    ),
     mechModelRatio: cell(snap?.mechModelRatio ?? null, null, null, null, ratioLife),
     templatedCases: cell(snap?.templatedCases ?? null, null, null, null, life.substrate.templated),
     superbufferDraws: cell(snap?.superbufferDraws ?? null, null, null, null, life.substrate.sbDraws),
@@ -595,6 +611,7 @@ const GRID_SPEC: {
     rows: [
       { key: 'substrateFixes', label: 'Fixes', format: 'int', tone: 'ok' },
       { key: 'substrateAttempts', label: 'Attempts', format: 'int' },
+      { key: 'substrateHitRate', label: 'Hit-rate (fixes/attempts)', format: 'ratio', tone: 'ok' },
       { key: 'substrateRefusals', label: 'Refusals', format: 'int', tone: 'warn' },
       { key: 'substrateNoHandler', label: 'No-handler', format: 'int', tone: 'warn' },
       { key: 'mechModelRatio', label: 'Mech:model ratio', format: 'ratio', tone: 'ok' },

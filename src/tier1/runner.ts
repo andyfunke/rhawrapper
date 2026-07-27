@@ -45,16 +45,23 @@ import {
   stubArtifact,
   VACUOUS_CASE_FINDING,
 } from './bornRed';
+import { conformExportsToStubs } from './exportConformance';
+import {
+  promoteLessonsToHandlerCandidates,
+} from './handlerCandidate';
+import type { HealedInstance } from './handlerCandidate';
 import {
   countMatchingTemplatesForPlan,
   encodeOutputCanonical,
   formatAttributionMissEvidence,
+  formatClassKeyCoverageRule,
   formatContinueProjectReplanNote,
   formatParsePoisonIncidents,
   formatPermanentDeferral,
   formatPlannerBypass,
   formatSolutionStrataTable,
   formatSpecHashLine,
+  formatSubstrateHitRate,
   formatSuperbufferEfficacy,
   formatUnparseableDropReason,
   loadSolutionStrataTable,
@@ -63,6 +70,7 @@ import {
   sha256Hex8,
   shouldEmitSeamDumps,
 } from './reportEvidence';
+import type { ClassKeyCoverageStratum } from './reportEvidence';
 import type { EfficacyBucket } from './reportEvidence';
 import {
   acceptCaseBody,
@@ -89,7 +97,7 @@ import {
   strategyOrderForClass,
   unwrapCaseBody,
 } from './substrate';
-import type { CapabilityHit, ClassifiedFailure, Tier1Lesson } from './substrate';
+import type { CapabilityHit, ClassifiedFailure, MechanicalFixAttempt, Tier1Lesson } from './substrate';
 import { applyDelimiterOracle } from './delimiterOracle';
 import { formatRepairOracleHint } from './repairOracle.generated';
 import {
@@ -359,6 +367,36 @@ export async function runTier1Job(opts: {
   const deferred: CapabilityHit[] = [];
   // SET 34 — claim-bound evidence lines (also mirrored onto log events).
   const evidence: string[] = [];
+  // SET 43e — healed edit shapes for handler-candidate promotion (≥3).
+  const healedInstances: HealedInstance[] = [];
+  // SET 43f — classKey sightings → coverage rule at done.
+  const classKeySightings = new Map<string, {
+    count: number;
+    fixed: boolean;
+    mechanicalCandidate: boolean;
+  }>();
+  const noteClassKey = (
+    classKey: string,
+    outcome: 'seen' | 'fixed' | 'mechanical-candidate' = 'seen',
+  ) => {
+    if (!classKey) return;
+    const row = classKeySightings.get(classKey)
+      ?? { count: 0, fixed: false, mechanicalCandidate: false };
+    if (outcome === 'seen') row.count += 1;
+    if (outcome === 'fixed') row.fixed = true;
+    if (outcome === 'mechanical-candidate') row.mechanicalCandidate = true;
+    classKeySightings.set(classKey, row);
+  };
+  const recordSubstrateAttempt = (classKey: string, attempt: MechanicalFixAttempt) => {
+    noteClassKey(classKey, 'seen');
+    if (attempt.status === 'fixed') noteClassKey(classKey, 'fixed');
+    else if (
+      attempt.status === 'refused'
+      && /ambiguous|fitness tie|>4 candidates/i.test(attempt.reason ?? '')
+    ) {
+      noteClassKey(classKey, 'mechanical-candidate');
+    }
+  };
   // SET 37h — shared failure stack (parse/fill/stalled); model draws from the end.
   let failureStack: FailureStackState = emptyFailureStack();
   // SET 37f — per-feature concept page (context only; never extracted as code).
@@ -1354,6 +1392,19 @@ export async function runTier1Job(opts: {
       built.set(f.path, f);
       baseArt.push(f);
     }
+    // SET 43c — export-conformance at build-accept (names + arity) before measure.
+    const ownedBuilt = feature.files
+      .map(p => built.get(p))
+      .filter((f): f is GeneratedFile => f != null);
+    if (ownedBuilt.length) {
+      const conformed = conformExportsToStubs(ownedBuilt, feature.stubs);
+      for (const fx of conformed.fixes) {
+        emit('build', feature.id, `export-conformance: ${fx.note} (0 tok)`);
+        metrics.mechanicalFixes++;
+        metrics.substrateFixes++;
+      }
+      for (const f of conformed.files) built.set(f.path, f);
+    }
     emit('build', feature.id, `built ${feature.files.filter(p => built.has(p)).length}/${feature.files.length} owned files`);
   }
 
@@ -1500,6 +1551,15 @@ export async function runTier1Job(opts: {
         }
         metrics.mechanicalFixes++;
         metrics.substrateFixes++;
+        noteClassKey(fix.classKey, 'fixed');
+        // SET 43e — fingerprint heal for handler-candidate promotion.
+        const editShape = fix.note.replace(/\s+/g, ' ').trim().slice(0, 120);
+        healedInstances.push({
+          classKey: fix.classKey,
+          editShape,
+          afterSnippet: fix.content.slice(0, 240),
+          path: fix.path,
+        });
       }
     };
 
@@ -1645,6 +1705,7 @@ export async function runTier1Job(opts: {
       const suiteFile: GeneratedFile = { path: sample.testFile, content: frozenContent };
       metrics.substrateAttempts++;
       const attempt = attemptMechanicalFix(liveCls, artifactFiles(), suiteFile, spec);
+      recordSubstrateAttempt(liveCls.classKey, attempt);
       type MechFixRow = { path: string; content: string; note: string; classKey: string };
       let toApply: MechFixRow[];
       if (attempt.status === 'fixed' && attempt.fix) {
@@ -1813,6 +1874,7 @@ export async function runTier1Job(opts: {
             if (!crashRepairPrecondition(c0, artifactFiles(), suiteFile)) {
               metrics.substrateAttempts++;
               const attempt = attemptMechanicalFix(c0, artifactFiles(), suiteFile, spec);
+              recordSubstrateAttempt(c0.classKey, attempt);
               let fixed = false;
               if (attempt.status === 'fixed' && attempt.fix) {
                 const toApply = attempt.fixes?.length ? attempt.fixes : [attempt.fix];
@@ -1955,7 +2017,15 @@ export async function runTier1Job(opts: {
         };
         if (applyOpts?.vet) {
           const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
-          const { ok, rejected } = vetArtifactWrites(owned, base);
+          // SET 43c — conform exports to stubs before vet/measure.
+          const conformed = conformExportsToStubs(owned, feature.stubs);
+          for (const fx of conformed.fixes) {
+            emit('rha', feature.id, `export-conformance: ${fx.note} (0 tok)`);
+            metrics.mechanicalFixes++;
+            metrics.substrateFixes++;
+          }
+          const ownedConformed = conformed.files;
+          const { ok, rejected } = vetArtifactWrites(ownedConformed, base);
           for (const r of rejected) {
             emit('rha', feature.id, `${applyOpts.label ?? 'draw'} rejected: ${r.reason} in ${r.path}`);
           }
@@ -2074,6 +2144,7 @@ export async function runTier1Job(opts: {
           for (const c of classified) {
             metrics.substrateAttempts++;
             const attempt = attemptMechanicalFix(c, artifactFiles(), suiteFile, spec);
+            recordSubstrateAttempt(c.classKey, attempt);
             if (
               attempt.status === 'cataloged'
               || attempt.status === 'catalog-drift'
@@ -2763,6 +2834,7 @@ export async function runTier1Job(opts: {
             if (!e.cls) continue;
             const attempt = attemptMechanicalFix(e.cls, artifactFiles(), suiteFile, spec);
             metrics.substrateAttempts++;
+            recordSubstrateAttempt(e.cls.classKey, attempt);
             if (attempt.status === 'fixed' && attempt.fix) {
               applyMechFixes(
                 (attempt.fixes?.length ? attempt.fixes : [attempt.fix]).map(fx => ({
@@ -2869,9 +2941,28 @@ export async function runTier1Job(opts: {
     + `${Math.round(metrics.elapsedMs / 1000)}s`);
   // SET 38c / 37b — evidence AFTER the summary done line so hosts that
   // `find(phase==='done')` still see the cycle/fault summary first.
+  // SET 43e — promote repeated heal shapes to handler-candidate (mutation-oracle later).
+  for (const cand of promoteLessonsToHandlerCandidates(healedInstances)) {
+    emit('done', null,
+      `handler-candidate: ${cand.classKey} support=${cand.support} shape="${cand.editShape}"`);
+  }
+  // SET 43f — driving metric + standing classKey coverage rule.
+  const coverageRows = [...classKeySightings.entries()].map(([classKey, row]) => {
+    let stratum: ClassKeyCoverageStratum = 'uncovered';
+    if (row.fixed) stratum = 'mechanical';
+    else if (row.mechanicalCandidate) stratum = 'mechanical-candidate';
+    return { classKey, count: row.count, stratum };
+  });
   noteEvidence('done', null, [
     formatParsePoisonIncidents(metrics.parsePoisonIncidents, opts.priorParsePoisonIncidents ?? 0),
     ...formatSolutionStrataTable(await loadSolutionStrataTable().catch(() => undefined)),
+    formatSubstrateHitRate({
+      attempts: metrics.substrateAttempts,
+      fixes: metrics.substrateFixes,
+      refusals: metrics.substrateRefusals,
+      noHandler: metrics.substrateNoHandler,
+    }),
+    ...formatClassKeyCoverageRule(coverageRows),
   ]);
   if (deferred.length) {
     // SET 37g — permanent until capability tier exists (no false later-pickup).

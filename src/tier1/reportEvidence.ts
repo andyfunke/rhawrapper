@@ -364,6 +364,68 @@ export function formatParsePoisonIncidents(n: number, prior: number): string {
   return `parse-poison incidents: ${n} (prior run: ${prior})`;
 }
 
+/**
+ * SET 43f — driving metric: substrate hit-rate (fixes/attempts) plus refusal /
+ * no-handler tails. Optional per-stage lines when `byStage` is supplied.
+ * e.g. `substrate hit-rate: 12/40 fixes (30%) · refusals 10 · no-handler 18`
+ */
+export function formatSubstrateHitRate(stats: {
+  attempts: number;
+  fixes: number;
+  refusals: number;
+  noHandler: number;
+  byStage?: Record<string, { attempts: number; fixes: number }>;
+}): string {
+  const pct = (fixes: number, attempts: number) =>
+    (attempts === 0 ? 0 : Math.round((100 * fixes) / attempts));
+  const lines = [
+    `substrate hit-rate: ${stats.fixes}/${stats.attempts} fixes (${pct(stats.fixes, stats.attempts)}%)`
+      + ` · refusals ${stats.refusals} · no-handler ${stats.noHandler}`,
+  ];
+  if (stats.byStage) {
+    for (const stage of Object.keys(stats.byStage).sort()) {
+      const s = stats.byStage[stage]!;
+      lines.push(
+        `  ${stage}: ${s.fixes}/${s.attempts} fixes (${pct(s.fixes, s.attempts)}%)`,
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
+export type ClassKeyCoverageStratum =
+  | 'mechanical'
+  | 'mechanical-candidate'
+  | 'semantic-impossibility'
+  | 'uncovered';
+
+/**
+ * SET 43f — standing rule report: every classKey with count≥3 must show
+ * mechanical / mechanical-candidate / semantic-impossibility, else UNCOVERED.
+ * No third state.
+ */
+export function formatClassKeyCoverageRule(rows: {
+  classKey: string;
+  count: number;
+  stratum?: ClassKeyCoverageStratum;
+  note?: string;
+}[]): string[] {
+  const eligible = rows
+    .filter(r => r.count >= 3)
+    .slice()
+    .sort((a, b) => b.count - a.count || a.classKey.localeCompare(b.classKey));
+  const lines = [
+    'classKey coverage: (≥3 sightings → mechanical | mechanical-candidate | semantic-impossibility; else UNCOVERED)',
+  ];
+  for (const r of eligible) {
+    const stratum = r.stratum ?? 'uncovered';
+    const label = stratum === 'uncovered' ? 'UNCOVERED' : stratum;
+    const note = r.note?.trim() ? ` — ${r.note.trim()}` : '';
+    lines.push(`  ${r.classKey}: ${r.count} · ${label}${note}`);
+  }
+  return lines;
+}
+
 /** SET 37b — render strata table lines for Evidence (34 admission: router order). */
 export function formatSolutionStrataTable(
   rows: SolutionStrataTable = SEED_SOLUTION_STRATA,
@@ -438,6 +500,8 @@ const EVIDENCE_PREFIXES = [
   'deferred (permanent until',
   'continue-project:',
   'hang:',
+  'substrate hit-rate:',
+  'classKey coverage:',
 ] as const;
 
 /** Re-export SET 40h hang line formatter (Integration / LocalLlm emit the same shape). */
@@ -446,6 +510,11 @@ export type { HangResolved } from '../core/providerWatch';
 
 export function isReportEvidenceLine(message: string): boolean {
   const m = message.trim();
+  // SET 43f — indented continuations of hit-rate / classKey-coverage blocks.
+  if (/^\S.+:\s+\d+\/\d+\s+fixes\s+\(\d+%\)/.test(m)) return true;
+  if (/^\S.+:\s+\d+\s+·\s+(mechanical|mechanical-candidate|semantic-impossibility|UNCOVERED)\b/.test(m)) {
+    return true;
+  }
   return EVIDENCE_PREFIXES.some(p => m.startsWith(p))
     || /dropped — unparseable:/.test(m);
 }
@@ -465,6 +534,10 @@ export type CollectedReportEvidence = {
   continueProjectNote: string | null;
   /** SET 40h — calls that stalled > 3× stage median. */
   hangLines: string[];
+  /** SET 43f — substrate hit-rate driving metric. */
+  substrateHitRate: string | null;
+  /** SET 43f — classKey coverage standing-rule lines. */
+  classKeyCoverage: string[];
   /** Flat list in stable report order for rendering / export. */
   lines: string[];
 };
@@ -482,11 +555,13 @@ export function collectReportEvidence(
   const parseDrops: string[] = [];
   const permanentDeferrals: string[] = [];
   const hangLines: string[] = [];
+  const classKeyCoverage: string[] = [];
   let specHash: string | null = null;
   let efficacy: string | null = null;
   let conceptEfficacy: string | null = null;
   let parsePoison: string | null = null;
   let continueProjectNote: string | null = null;
+  let substrateHitRate: string | null = null;
   const solutionStrataFromEvents: string[] = [];
 
   const consider = (raw: string) => {
@@ -503,6 +578,21 @@ export function collectReportEvidence(
     else if (m.startsWith('deferred (permanent until')) permanentDeferrals.push(m);
     else if (m.startsWith('continue-project:')) continueProjectNote = m;
     else if (m.startsWith('hang:')) hangLines.push(m);
+    else if (m.startsWith('substrate hit-rate:')) substrateHitRate = m;
+    else if (
+      !m.startsWith('substrate hit-rate:')
+      && /^\S.+:\s+\d+\/\d+\s+fixes\s+\(\d+%\)/.test(m)
+    ) {
+      // SET 43f — per-stage continuation when Integration emits lines separately.
+      // (consider() trims, so match without leading whitespace.)
+      const staged = `  ${m}`;
+      substrateHitRate = substrateHitRate ? `${substrateHitRate}\n${staged}` : m;
+    }
+    else if (m.startsWith('classKey coverage:')) classKeyCoverage.push(m);
+    else if (/^\S.+:\s+\d+\s+·\s+(mechanical|mechanical-candidate|semantic-impossibility|UNCOVERED)\b/.test(m)) {
+      // Preserve indent in the collected block for report readability.
+      classKeyCoverage.push(m.startsWith('  ') ? m : `  ${m}`);
+    }
     else if (/dropped — unparseable:/.test(m)) parseDrops.push(m);
   };
 
@@ -529,6 +619,8 @@ export function collectReportEvidence(
     ...permanentDeferrals,
     ...(continueProjectNote ? [continueProjectNote] : []),
     ...hangLines,
+    ...(substrateHitRate ? [substrateHitRate] : []),
+    ...classKeyCoverage,
     ...parseDrops,
   ];
 
@@ -546,6 +638,8 @@ export function collectReportEvidence(
     permanentDeferrals,
     continueProjectNote,
     hangLines,
+    substrateHitRate,
+    classKeyCoverage,
     lines,
   };
 }

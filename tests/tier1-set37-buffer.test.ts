@@ -85,9 +85,11 @@ describe('SET 37e superbuffer pages', () => {
 
   it('exposes stage policy pages: fill / build / repair', () => {
     expect(STAGE_PAGE_POLICY.fill).toEqual(['spec', 'contract', 'corpus', 'siblings']);
-    expect(STAGE_PAGE_POLICY.build).toEqual(['spec', 'contract', 'frozen', 'concept', 'corpus']);
+    expect(STAGE_PAGE_POLICY.build).toEqual([
+      'spec', 'contract', 'constants', 'frozen', 'concept', 'corpus',
+    ]);
     expect(STAGE_PAGE_POLICY.repair).toEqual([
-      'finding-evidence', 'contract', 'frozen', 'lessons', 'concept',
+      'finding-evidence', 'constants', 'contract', 'frozen', 'lessons', 'concept',
     ]);
 
     const f = feature({ id: 'F2' });

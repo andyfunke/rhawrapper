@@ -135,7 +135,8 @@ describe('SET 35c selection monotonicity', () => {
 
   it('all-worse batch keeps incumbent bytes identical', async () => {
     // Incumbent passes only add(2,3) → 1/2; all repair candidates score 0/2.
-    const incumbent = 'export function add(a: number, b: number): number { return a === 2 ? 5 : 99; }\n';
+    // Dual `99` literals block SET 43b spec-constant unique-replace (must hit LLM repair).
+    const incumbent = 'export function add(a: number, b: number): number { const _pad = 99; return a === 2 ? 5 : 99; }\n';
     const worseImpl = 'export function add(_a: number, _b: number): number { return -1; }\n';
     const spec: FeatureSpec = {
       title: 'Add', prompt: 'add numbers correctly',

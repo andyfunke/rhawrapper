@@ -42,6 +42,27 @@ describe('SET 37i eventTone map', () => {
     expect(toneToCss('yellow')).toBe('warn');
   });
 
+  it('PINNED EXPECTATIONS — canonical success fixtures stay GREEN', () => {
+    const pinned: Array<{ message: string; phase?: string }> = [
+      { message: 'case "fn" filled by model', phase: 'ir' },
+      { message: 'frozen suite tests/f1.test.ts (clades 2:0)', phase: 'ir' },
+      { message: 'converged in 0 passes', phase: 'auth' },
+      { message: 'case "x" healed via delimiter (0 tok)', phase: 'rha' },
+      { message: 'case "x" rebound via clade (0 tok)', phase: 'rha' },
+      { message: 'suite re-frozen after surgery', phase: 'rha' },
+      { message: 'un-parked — ready', phase: 'rha' },
+      { message: 'unparked — ready', phase: 'rha' },
+    ];
+    for (const fixture of pinned) {
+      expect(eventTone(fixture)).toBe('green');
+    }
+    expect(classifyEventKind({ message: 'case "fn" filled by model' })).toBe('filled');
+    expect(classifyEventKind({ message: 'case "x" rebound via clade (0 tok)' })).toBe('rebound');
+    expect(classifyEventKind({ message: 'un-parked — ready' })).toBe('unparked');
+    expect(classifyEventKind({ message: 'unparked — ready' })).toBe('unparked');
+    expect(classifyEventKind({ message: 'case "x" healed via delimiter (0 tok)' })).toBe('healed');
+  });
+
   it('classifies pipeline messages into the right tone buckets', () => {
     expect(eventTone({ message: 'case "fn" filled by model', phase: 'ir' })).toBe('green');
     expect(eventTone({ message: 'frozen suite tests/f1.test.ts (clades 2:0)', phase: 'ir' })).toBe('green');

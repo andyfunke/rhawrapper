@@ -365,6 +365,183 @@ export interface MechanicalFix {
   classKey: string;
 }
 
+/** SET 43a — max mechanical permutation candidates before refuse. */
+export const MECHANICAL_PERM_CAP = 4;
+
+/** SET 43a — fitness for substrate K-select (no LLM). */
+export interface MechanicalCandidateFitness {
+  /** Prefer parse-clean over syntax-error. */
+  parseClean: boolean;
+  /** Prefer fewer files touched. */
+  filesTouched: number;
+  /** Tertiary: stable path order (lexicographic). */
+  pathOrderKey: string;
+}
+
+export type MechanicalSelectResult<T> =
+  | { status: 'picked'; winner: T }
+  | { status: 'refused'; reason: string };
+
+/**
+ * SET 43a — K-candidate doctrine for mechanical fixes: algorithm selects by
+ * fitness; refuse on empty, >cap, or fitness tie. 0 tokens.
+ */
+export function selectMechanicalCandidate<T>(
+  candidates: readonly T[],
+  measure: (candidate: T) => MechanicalCandidateFitness,
+): MechanicalSelectResult<T> {
+  if (candidates.length === 0) {
+    return { status: 'refused', reason: 'zero candidates' };
+  }
+  if (candidates.length > MECHANICAL_PERM_CAP) {
+    return { status: 'refused', reason: `>4 candidates (${candidates.length})` };
+  }
+  const scored = candidates.map(c => ({ c, fit: measure(c) }));
+  const cmp = (a: MechanicalCandidateFitness, b: MechanicalCandidateFitness): number => {
+    if (a.parseClean !== b.parseClean) return a.parseClean ? -1 : 1;
+    if (a.filesTouched !== b.filesTouched) return a.filesTouched - b.filesTouched;
+    if (a.pathOrderKey < b.pathOrderKey) return -1;
+    if (a.pathOrderKey > b.pathOrderKey) return 1;
+    return 0;
+  };
+  scored.sort((a, b) => cmp(a.fit, b.fit));
+  const best = scored[0]!;
+  const tied = scored.filter(s => cmp(s.fit, best.fit) === 0);
+  if (tied.length > 1) {
+    return { status: 'refused', reason: `fitness tie among ${tied.length} candidates` };
+  }
+  return { status: 'picked', winner: best.c };
+}
+
+/** SET 43b(i) — true when a classify detail token is a JSON/JS literal. */
+export function isSpecLiteral(token: string | undefined | null): boolean {
+  if (token == null) return false;
+  const t = token.trim();
+  if (t === 'true' || t === 'false' || t === 'null') return true;
+  if (/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(t)) return true;
+  if (t.length >= 2) {
+    const q = t[0]!;
+    if ((q === '"' || q === "'") && t[t.length - 1] === q) {
+      if (q === '"') {
+        try { JSON.parse(t); return true; } catch { return false; }
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Search forms for a received literal (string quote alternates). */
+function literalSearchForms(token: string): string[] {
+  const t = token.trim();
+  if (t.length >= 2 && (t[0] === '"' || t[0] === "'") && t[t.length - 1] === t[0]) {
+    const inner = t.slice(1, -1);
+    return [`"${inner}"`, `'${inner}'`];
+  }
+  return [t];
+}
+
+function adaptLiteralForm(expected: string, foundForm: string): string {
+  const exp = expected.trim();
+  if (
+    (foundForm.startsWith("'") || foundForm.startsWith('"'))
+    && (exp.startsWith('"') || exp.startsWith("'"))
+    && exp.length >= 2
+  ) {
+    const q = foundForm[0]!;
+    return `${q}${exp.slice(1, -1)}${q}`;
+  }
+  return exp;
+}
+
+interface LiteralHit {
+  path: string;
+  index: number;
+  form: string;
+  content: string;
+}
+
+function findLiteralHits(files: GeneratedFile[], token: string): LiteralHit[] {
+  const t = token.trim();
+  const hits: LiteralHit[] = [];
+  const numericOrBool = /^(true|false|null|-?\d+(\.\d+)?([eE][+-]?\d+)?)$/.test(t);
+  for (const f of files) {
+    if (numericOrBool) {
+      const re = new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(t)}(?![A-Za-z0-9_$])`, 'g');
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(f.content)) !== null) {
+        hits.push({ path: f.path, index: m.index, form: m[0]!, content: f.content });
+      }
+    } else {
+      const seenAt = new Set<number>();
+      for (const form of literalSearchForms(t)) {
+        let from = 0;
+        while (from <= f.content.length) {
+          const i = f.content.indexOf(form, from);
+          if (i < 0) break;
+          if (!seenAt.has(i)) {
+            seenAt.add(i);
+            hits.push({ path: f.path, index: i, form, content: f.content });
+          }
+          from = i + form.length;
+        }
+      }
+    }
+  }
+  return hits;
+}
+
+/**
+ * SET 43b(i) — spec-constant conformance: replace unique received literal with
+ * expected in owned impl files. Returns null to fall through to catalog.
+ * Integration may re-measure; unit accept = unique replace + parse-clean.
+ */
+export function attemptSpecConstantConformance(
+  failure: ClassifiedFailure,
+  artifact: GeneratedFile[],
+): MechanicalFixAttempt | null {
+  const matcher = failure.detail.matcher ?? '';
+  if (failure.kind !== 'assertion') return null;
+  if (!(matcher === 'toBe' || failure.classKey === 'assertion|toBe')) return null;
+  const received = failure.detail.received;
+  const expected = failure.detail.expected;
+  if (!isSpecLiteral(received) || !isSpecLiteral(expected)) return null;
+
+  const hits = findLiteralHits(artifact, received!);
+  if (hits.length === 0) return null;
+  if (hits.length > 1) {
+    return {
+      fix: null,
+      status: 'refused',
+      reason: 'ambiguous literal occurrence',
+    };
+  }
+  const hit = hits[0]!;
+  const replacement = adaptLiteralForm(expected!, hit.form);
+  const next = hit.content.slice(0, hit.index) + replacement + hit.content.slice(hit.index + hit.form.length);
+  if (next === hit.content) return null;
+  if (suiteSyntaxError(next) != null) {
+    return {
+      fix: null,
+      status: 'refused',
+      reason: 'spec-constant replace not parse-clean',
+    };
+  }
+  return {
+    status: 'fixed',
+    fix: {
+      path: hit.path,
+      content: next,
+      note: `spec-constant: replaced received ${hit.form} → ${replacement} in ${hit.path} (0 tok)`,
+      classKey: failure.classKey,
+    },
+  };
+}
+
 const norm = (s: string) => s.toLowerCase().replace(/[-_]/g, '');
 
 /** Module key for a file path: 'src/foo.ts' -> 'src/foo'. */
@@ -646,6 +823,25 @@ export function attemptMechanicalFix(
   // SET 37c — mock-API: fall into mechanical handlers below; never catalog→model.
   if (refusesModelDraw(failure.classKey)) {
     // continue into jest/fn/spyOn handlers
+  } else if (failure.kind === 'assertion') {
+    // SET 43b(i) — literal toBe conformance before catalog→model.
+    const lit = attemptSpecConstantConformance(failure, artifact);
+    if (lit) return lit;
+    const cat = classifyCataloged(failure.message);
+    if (cat.templateId === 'catalog-drift' || failure.templateId === 'catalog-drift') {
+      return {
+        fix: null,
+        status: 'catalog-drift',
+        stratum: 'catalog-drift',
+        reason: formatCatalogDriftTripwire(failure.message),
+      };
+    }
+    return {
+      fix: null,
+      status: 'cataloged',
+      stratum: cat.stratum === 'catalog-drift' ? 'semantic-procedure' : cat.stratum,
+      reason: `cataloged (stratum: ${cat.stratum})`,
+    };
   } else if (!MECHANICAL_KINDS.has(failure.kind) && failure.kind !== 'is-not-a-function') {
     const cat = classifyCataloged(failure.message);
     if (cat.templateId === 'catalog-drift' || failure.kind === 'catalog-drift'
@@ -720,12 +916,11 @@ export function attemptMechanicalFix(
   if (failure.kind === 'unresolved-import' && failure.detail.spec && failure.detail.importer) {
     const wanted = failure.detail.spec.replace(/^(\.\.?\/)+/, '').replace(/\.(ts|js)$/, '');
     const wantedBase = norm(wanted.split('/').pop() ?? '');
-    const candidates = artifact.map(f => keyOf(f.path)).filter(k => norm(k.split('/').pop() ?? '') === wantedBase);
-    if (candidates.length !== 1) {
-      return {
-        fix: null, status: 'refused',
-        reason: candidates.length === 0 ? 'no matching export module' : 'ambiguous export module',
-      };
+    const moduleKeys = [...new Set(
+      artifact.map(f => keyOf(f.path)).filter(k => norm(k.split('/').pop() ?? '') === wantedBase),
+    )].sort((a, b) => a.localeCompare(b));
+    if (moduleKeys.length === 0) {
+      return { fix: null, status: 'refused', reason: 'no matching export module' };
     }
     // SET 18d — suite importers often carry a trailing .ts; also match by basename.
     const importerFile = findImporterFile(everything, failure.detail.importer)
@@ -736,20 +931,48 @@ export function attemptMechanicalFix(
       return { fix: null, status: 'refused', reason: 'importer file not in artifact' };
     }
     const importerKey = keyOf(importerFile.path);
-    const fixedSpec = relativeSpec(importerKey, candidates[0]!);
-    const next = replaceImportSpec(importerFile.content, failure.detail.spec, fixedSpec);
-    if (next == null || next === importerFile.content) {
+    // SET 43a — K-select among ambiguous export modules (cap 4); scratch apply.
+    type ModCand = { fix: MechanicalFix };
+    const modCands: ModCand[] = [];
+    for (const mod of moduleKeys) {
+      const fixedSpec = relativeSpec(importerKey, mod);
+      const next = replaceImportSpec(importerFile.content, failure.detail.spec, fixedSpec);
+      if (next == null || next === importerFile.content) continue;
+      modCands.push({
+        fix: {
+          path: importerFile.path,
+          content: next,
+          note: `rewired import '${failure.detail.spec}' → '${fixedSpec}' in ${importerFile.path}`,
+          classKey: failure.classKey,
+        },
+      });
+    }
+    if (modCands.length === 0) {
       return { fix: null, status: 'refused', reason: 'import spec rewrite failed' };
     }
-    return {
-      status: 'fixed',
-      fix: {
-        path: importerFile.path,
-        content: next,
-        note: `rewired import '${failure.detail.spec}' → '${fixedSpec}' in ${importerFile.path}`,
-        classKey: failure.classKey,
-      },
-    };
+    if (modCands.length > MECHANICAL_PERM_CAP) {
+      return {
+        fix: null,
+        status: 'refused',
+        reason: `ambiguous export module (>4 candidates: ${modCands.length})`,
+      };
+    }
+    const picked = selectMechanicalCandidate(modCands, c => ({
+      parseClean: suiteSyntaxError(c.fix.content) == null,
+      filesTouched: 1,
+      // Same importer path for all module rewires → parse-clean peers fitness-tie.
+      pathOrderKey: keyOf(c.fix.path),
+    }));
+    if (picked.status === 'refused') {
+      return {
+        fix: null,
+        status: 'refused',
+        reason: picked.reason.includes('tie')
+          ? `ambiguous export module (${picked.reason})`
+          : picked.reason,
+      };
+    }
+    return { status: 'fixed', fix: picked.winner.fix };
   }
 
   if (failure.kind === 'undefined-symbol' && failure.detail.symbol) {
@@ -783,36 +1006,73 @@ export function attemptMechanicalFix(
         reason: 'mock-API mechanical only — harness binds fn→vi.fn (Stream B); never model',
       };
     }
-    const exporters = artifact.filter(f =>
-      new RegExp(`export (?:async )?(?:function|class|const|interface|type|enum)\\s+${sym}\\b`).test(f.content));
-    if (exporters.length !== 1) {
+    const exporters = artifact
+      .filter(f =>
+        new RegExp(`export (?:async )?(?:function|class|const|interface|type|enum)\\s+${sym}\\b`).test(f.content))
+      .sort((a, b) => keyOf(a.path).localeCompare(keyOf(b.path)));
+    if (exporters.length === 0) {
+      return { fix: null, status: 'refused', reason: 'symbol not exported uniquely' };
+    }
+    const exporterPaths = new Set(exporters.map(e => e.path));
+    const users = artifact
+      .filter(f =>
+        !exporterPaths.has(f.path)
+        && new RegExp(`\\b${sym}\\b`).test(f.content)
+        && !new RegExp(`import\\s*(?:type\\s*)?{[^}]*\\b${sym}\\b[^}]*}`).test(f.content))
+      .sort((a, b) => keyOf(a.path).localeCompare(keyOf(b.path)));
+    if (users.length === 0) {
+      return { fix: null, status: 'refused', reason: 'no unique import site' };
+    }
+    // SET 43a — all exporter × import-site pairs; K-select by parse fitness (cap 4).
+    type ImpCand = { fix: MechanicalFix };
+    const impCands: ImpCand[] = [];
+    for (const ex of exporters) {
+      const exporterKey = keyOf(ex.path);
+      for (const user of users) {
+        const rel = relativeSpec(keyOf(user.path), exporterKey);
+        const content = `import { ${sym} } from '${rel}';\n${user.content}`;
+        impCands.push({
+          fix: {
+            path: user.path,
+            content,
+            note: `added missing import { ${sym} } from '${rel}' to ${user.path}`,
+            classKey: failure.classKey,
+          },
+        });
+      }
+    }
+    if (impCands.length > MECHANICAL_PERM_CAP) {
+      const why = exporters.length > 1 && users.length > 1
+        ? 'ambiguous exporter×import site'
+        : exporters.length > 1
+          ? 'ambiguous exporter'
+          : 'ambiguous import site';
       return {
-        fix: null, status: 'refused',
-        reason: exporters.length === 0 ? 'symbol not exported uniquely' : 'ambiguous exporter',
+        fix: null,
+        status: 'refused',
+        reason: `${why} (>4 candidates: ${impCands.length})`,
       };
     }
-    const exporterKey = keyOf(exporters[0]!.path);
-    const users = artifact.filter(f =>
-      f.path !== exporters[0]!.path
-      && new RegExp(`\\b${sym}\\b`).test(f.content)
-      && !new RegExp(`import\\s*(?:type\\s*)?{[^}]*\\b${sym}\\b[^}]*}`).test(f.content));
-    if (users.length !== 1) {
+    const picked = selectMechanicalCandidate(impCands, c => ({
+      parseClean: suiteSyntaxError(c.fix.content) == null,
+      filesTouched: 1,
+      pathOrderKey: keyOf(c.fix.path),
+    }));
+    if (picked.status === 'refused') {
+      const prefix = exporters.length > 1
+        ? 'ambiguous exporter'
+        : users.length > 1
+          ? 'ambiguous import site'
+          : 'mechanical permutation';
       return {
-        fix: null, status: 'refused',
-        reason: users.length === 0 ? 'no unique import site' : 'ambiguous import site',
+        fix: null,
+        status: 'refused',
+        reason: picked.reason.includes('tie')
+          ? `${prefix} (${picked.reason})`
+          : picked.reason,
       };
     }
-    const user = users[0]!;
-    const spec = relativeSpec(keyOf(user.path), exporterKey);
-    return {
-      status: 'fixed',
-      fix: {
-        path: user.path,
-        content: `import { ${sym} } from '${spec}';\n${user.content}`,
-        note: `added missing import { ${sym} } from '${spec}' to ${user.path}`,
-        classKey: failure.classKey,
-      },
-    };
+    return { status: 'fixed', fix: picked.winner.fix };
   }
 
   // SET 37c — spyOn mock binding: harness provides vi.spyOn; never model.

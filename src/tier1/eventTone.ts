@@ -34,6 +34,7 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'frozen': 'green',
   'converged': 'green',
   'healed': 'green',
+  'rebound': 'green',
   'surgery-refrozen': 'green',
   'unparked': 'green',
   'vet-accepted': 'green',
@@ -121,6 +122,7 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'skip-no-track': 'dim',
   'partially-deferred': 'dim',
   'clade-candidate': 'dim',
+  'handler-candidate': 'dim',
   'planner-bypass': 'dim',
   'seam-dump': 'dim',
   'attribution-miss': 'dim',
@@ -234,19 +236,15 @@ export function classifyEventKind(input: {
   if (/dependency uncovered|uses .+ — dependency uncovered/i.test(m)) return 'dependency-uncovered';
   if (/blocked-crash: parked|parked \(crash/i.test(m)) return 'parked';
   if (/\bstalled\b/i.test(m)) return 'stalled';
-  if (/dropped —|case ".+" dropped|unfilled after retries/i.test(m)) return 'dropped';
-  if (/^crash:|crash while |crashed/i.test(m)) return 'crash';
-  if (/SEV1|algorithm breakdown/i.test(m)) return 'sev1';
-  if (/run paused/i.test(m)) return 'provider-error';
-  if (/^persist failed:/i.test(m)) return 'persist-failed';
-
-  // GREEN success predicates (message)
+  // GREEN success predicates first — filled must not be stolen by dropped's case ".+" …
   if (/case ".+" filled by model|filled by model/.test(m)) return 'filled';
   if (/frozen suite |suite re-frozen|IR frozen|frozen \(/.test(m)) return 'frozen';
   if (/converged in \d+ passes|converged/.test(m)) return 'converged';
   if (/healed via |→ fixed \(0 tok\)|outcome.?healed|: healed/.test(m)) return 'healed';
+  if (/rebound via clade/.test(m)) return 'rebound';
   if (/suite re-frozen after (quarantine|surgery)/i.test(m)) return 'surgery-refrozen';
-  if (/^unparked —/.test(m)) return 'unparked';
+  // hyphenated "un-parked" and compact "unparked"
+  if (/^un-?parked —/.test(m)) return 'unparked';
   if (/vet[- ]accepted|artifact vet (accepted|clean)/i.test(m)) return 'vet-accepted';
   if (/gate.*clean|cross-suite consistency gate ✓/i.test(m)) return 'gate-clean';
   if (/built \d+\/\d+ owned files/.test(m)) return 'built-files';
@@ -256,6 +254,11 @@ export function classifyEventKind(input: {
     if (frac && frac[1] === '0') return 'auth-failing';
     return 'build'; // partial — operational yellow
   }
+  if (/dropped —|case ".+" dropped|unfilled after retries/i.test(m)) return 'dropped';
+  if (/^crash:|crash while |crashed/i.test(m)) return 'crash';
+  if (/SEV1|algorithm breakdown/i.test(m)) return 'sev1';
+  if (/run paused/i.test(m)) return 'provider-error';
+  if (/^persist failed:/i.test(m)) return 'persist-failed';
 
   // DIM
   if (/feature deferred|partially deferred|deferred to end-of-phase/i.test(m)) return 'deferral';
@@ -266,6 +269,7 @@ export function classifyEventKind(input: {
   if (/cataloged|honest \(no-handler\)/i.test(m)) return 'cataloged-honest';
   if (/retry skipped: no new track/.test(m)) return 'skip-no-track';
   if (/^clade-candidate:/.test(m)) return 'clade-candidate';
+  if (/^handler-candidate:/.test(m)) return 'handler-candidate';
   if (/^planner bypass:/.test(m)) return 'planner-bypass';
   if (/^spec: .+ of encode output/.test(m)) return 'spec-hash';
   if (/^seam-dump:|^seam-dump-program:/.test(m)) return 'seam-dump';

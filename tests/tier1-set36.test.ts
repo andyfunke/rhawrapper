@@ -123,7 +123,9 @@ describe('SET 36b placeholder-aware attribution', () => {
 
 describe('SET 36c vet every artifact write', () => {
   it('reset candidate with syntax error is rejected; incumbent bytes identical', async () => {
-    const incumbent = 'export function e(): number { return 0; }\n';
+    // Dual `0` literals block SET 43b unique constant-replace so this case
+    // still exercises reset-draw rejection (not spec-constant heal).
+    const incumbent = 'export function e(): number { const _pad = 0; return 0; }\n';
     const spec: FeatureSpec = {
       title: 'E', prompt: 'e',
       features: [{
