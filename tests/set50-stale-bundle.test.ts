@@ -82,4 +82,16 @@ describe('SET 50 wiring contracts', () => {
     );
     expect(headers).toMatch(/\/version\.json[\s\S]*?must-revalidate/);
   });
+
+  it('App.tsx polls ~2min and shows the banner copy', () => {
+    const src = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../web/src/App.tsx'),
+      'utf8',
+    );
+    expect(src).toContain('STALE_BUNDLE_POLL_MS');
+    expect(src).toContain('STALE_BUNDLE_BANNER');
+    expect(src).toContain('shouldShowStaleBundleBanner');
+    expect(src).toContain('/version.json');
+    expect(src).toContain('stalebanner');
+  });
 });

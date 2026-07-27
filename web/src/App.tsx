@@ -1,15 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getDeployFolderStatus, syncJobToDeployFolder } from './deployFolderSync';
-import { downloadRunLogZip } from './exportRunLog';
+import { downloadRunLogZip, formatRelOffset } from './exportRunLog';
 import { downloadPromptMd } from './downloadPrompt';
 import {
   collectReportEvidence,
   SEED_SOLUTION_STRATA,
 } from '../../src/tier1/reportEvidence';
-import { jobEventToneCss, t1EventToneCss } from '../../src/tier1/eventTone';
+import { isSubstrateEvent, jobEventToneCss, t1EventToneCss } from '../../src/tier1/eventTone';
+import {
+  emptyPipelineLogLabel,
+  formatCheckpointHeader,
+  isCheckpointedUnfinalized,
+  RUN_RECORD_MISSING,
+} from '../../src/tier1/persistSafe';
 import { AdminView } from './AdminView';
 import { InstallStatsPanel } from './InstallStatsPanel';
 import { MetricsGridTable } from './MetricsGridTable';
+import {
+  shouldShowStaleBundleBanner,
+  parseWebVersion,
+  STALE_BUNDLE_BANNER,
+  STALE_BUNDLE_POLL_MS,
+} from './staleBundle';
+import { WEB_BUILD_ID } from './generated/webVersion';
 import {
   CyclesPerFeatureChart,
   StageTokensChart,
@@ -31,7 +44,6 @@ import {
   buildRunMetricsGrid,
   classifyRunOutcome,
   runSnapshot,
-  type InstallStatsSummary,
   type RunOutcome,
   type RunRecordLike,
 } from '../../src/tier1/statsAggregate';
@@ -570,6 +582,8 @@ interface ExtRuntime {
   active: { name: string; type: string; model: string; baseURL?: string; mode: string } | null;
   running: boolean;
   hasResult: boolean;
+  /** SET 47d / R11 — live SW manifest version. */
+  vaultVersion?: string;
 }
 
 interface Tier1Metrics {
@@ -610,6 +624,11 @@ interface Tier1Metrics {
   model?: string | null;
   mode?: 'vanilla' | 'rha' | 'referee';
   live?: boolean;
+  /** SET 45 / R9 — substrate strip. */
+  substrateAttempts?: number;
+  substrateFixes?: number;
+  substrateRefusals?: number;
+  substrateNoHandler?: number;
 }
 
 interface RunCostSnapshot {
@@ -731,6 +750,26 @@ type Tier1PipelineEpoch = {
 
 type Tier1LogEvent = { ts: string; phase: string; featureId: string | null; message: string };
 
+/** SET 56b S6 — collapse defaults: pipeline log open, prompt collapsed. */
+const COLLAPSE_PIPELINE_KEY = 'rha.collapse.pipelineLog';
+const COLLAPSE_PROMPT_KEY = 'rha.collapse.prompt';
+
+function readCollapseOpen(key: string, defaultOpen: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key);
+    if (v === null) return defaultOpen;
+    return v !== '0';
+  } catch {
+    return defaultOpen;
+  }
+}
+
+function writeCollapseOpen(key: string, open: boolean): void {
+  try {
+    localStorage.setItem(key, open ? '1' : '0');
+  } catch { /* private mode */ }
+}
+
 type BugReportPayload = {
   prompt: string;
   events: Tier1LogEvent[];
@@ -757,15 +796,17 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   const [nextPrompt, setNextPrompt] = useState('');
   const [tick, forceTick] = useState(0);
   const logRef = useRef<HTMLDivElement | null>(null);
+  const pinToBottomRef = useRef(true);
   const faviconFrameRef = useRef(0);
   const [priorEvents, setPriorEvents] = useState<Record<string, Tier1LogEvent[]>>({});
+  /** SET 41c — prior epochs whose tier1:record fetch failed (not merely empty). */
+  const [missingPriorRecords, setMissingPriorRecords] = useState<Record<string, true>>({});
   // SET 33b.2 — "this project" metrics scope needs the full stats-shape of
   // every prior epoch (metrics/cost/mode/problems), not just its events.
   const [priorRunRecords, setPriorRunRecords] = useState<Record<string, RunRecordLike>>({});
-  // SET 33b.2 — "global" metrics scope: the install-wide aggregate (same
-  // source AdminView's old "Your install" grid used), shown alongside.
-  const [globalStats, setGlobalStats] = useState<InstallStatsSummary | null>(null);
-  const [logOpen, setLogOpen] = useState(!!t1?.running || !t1?.summary);
+  // SET 56b S6 — collapsibles persist in localStorage.
+  const [logOpen, setLogOpen] = useState(() => readCollapseOpen(COLLAPSE_PIPELINE_KEY, true));
+  const [promptLogOpen, setPromptLogOpen] = useState(() => readCollapseOpen(COLLAPSE_PROMPT_KEY, false));
   const [reportOpen, setReportOpen] = useState(false);
   const [reportConsent, setReportConsent] = useState(false);
   const [reportContact, setReportContact] = useState('');
@@ -846,7 +887,10 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
     }
   };
   useEffect(() => {
-    if (t1?.running || !t1?.summary) setLogOpen(true);
+    if (t1?.running || !t1?.summary) {
+      setLogOpen(true);
+      writeCollapseOpen(COLLAPSE_PIPELINE_KEY, true);
+    }
   }, [t1?.running, t1?.summary]);
   // 1s pulse while running so elapsed/quiet counters visibly tick.
   useEffect(() => {
@@ -854,9 +898,10 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
     const t = setInterval(() => forceTick(n => n + 1), 1000);
     return () => clearInterval(t);
   }, [t1?.running]);
+  // SET 56c R6 — autoscroll while pinned; suspend when the user scrolls up.
   useEffect(() => {
     const el = logRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && pinToBottomRef.current) el.scrollTop = el.scrollHeight;
   }, [events.length, priorEvents, logOpen]);
   // Lazy-load prior epoch event blocks (+ the record fields "this project"
   // metrics need — SET 33b.2) from SW storage; never hydrate offscreen.
@@ -871,14 +916,20 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
       for (const ep of pipelineEpochs) {
         if (ep.isCurrent) continue;
         try {
-          const r = await extSendMessage<{ events?: Tier1LogEvent[] }>({
+          const r = await extSendMessage<{ events?: Tier1LogEvent[]; error?: string }>({
             action: 'tier1:record',
             runId: ep.id,
           });
           if (cancelled) return;
+          if (r?.error) {
+            setMissingPriorRecords(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: true }));
+            setPriorEvents(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: [] }));
+            continue;
+          }
           setPriorEvents(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: r.events ?? [] }));
         } catch {
           if (cancelled) return;
+          setMissingPriorRecords(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: true }));
           setPriorEvents(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: [] }));
         }
       }
@@ -898,6 +949,9 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
             ts?: string; mode?: string | null; problems?: number | null; error?: string | null;
             metrics?: Record<string, unknown> | null; cost?: { usdTotal?: number | null } | null;
             projectId?: string | null;
+            status?: string | null;
+            checkpointAt?: string | null;
+            finalized?: boolean;
           }>({ action: 'tier1:record', runId: ep.id });
           if (cancelled) return;
           setPriorRunRecords(prev => (prev[ep.id] ? prev : {
@@ -911,6 +965,9 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
               metrics: r.metrics ?? null,
               cost: r.cost ?? null,
               projectId: r.projectId ?? null,
+              status: r.status ?? null,
+              checkpointAt: r.checkpointAt ?? null,
+              finalized: r.finalized === true,
             },
           }));
         } catch {
@@ -924,23 +981,8 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by pipelineEpochKey
   }, [pipelineEpochKey]);
 
-  // SET 33b.2 — global (install-wide) aggregate, refreshed periodically like
-  // the panel it was moved from (AdminView's old "Your install" grid).
-  useEffect(() => {
-    let stop = false;
-    const tick = () => {
-      void extSendMessage<{
-        installHash?: string;
-        runs?: unknown;
-        facets?: unknown;
-      } & Record<string, unknown>>({ action: 'stats:local' })
-        .then(r => { if (!stop && r?.facets) setGlobalStats(r as unknown as InstallStatsSummary); })
-        .catch(() => { /* extension absent or older build — global scope just omits */ });
-    };
-    tick();
-    const t = setInterval(tick, 5000);
-    return () => { stop = true; clearInterval(t); };
-  }, []);
+  // SET 56b S7 — install-lifetime / GLOBAL aggregates live only in Admin /
+  // install overlays. Run view keeps this-epoch + this-project only.
   const startTs = t1?.startedAt || t1?.metrics?.startedAt || events[0]?.ts || new Date().toISOString();
   // SET 29b — tab-stub indicator: prefix document.title while the run is
   // live (load-bearing — visible from any other tab). Restored the moment
@@ -1185,43 +1227,114 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
         className="eventlog card"
         style={{ marginBottom: 14 }}
         open={logOpen}
-        onToggle={e => setLogOpen((e.target as HTMLDetailsElement).open)}
+        onToggle={e => {
+          const open = (e.target as HTMLDetailsElement).open;
+          setLogOpen(open);
+          writeCollapseOpen(COLLAPSE_PIPELINE_KEY, open);
+        }}
       >
         <summary>
           <b>Pipeline log</b> — {pipelineEventCount} event{pipelineEventCount === 1 ? '' : 's'}
         </summary>
-        <div className="logbody" ref={logRef} style={{ maxHeight: '46vh', overflow: 'auto', marginTop: 8 }}>
+        <div
+          className="logbody"
+          ref={logRef}
+          style={{ maxHeight: '46vh', overflow: 'auto', marginTop: 8 }}
+          onScroll={e => {
+            const el = e.currentTarget;
+            pinToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          }}
+        >
           {pipelineEpochs.length ? pipelineEpochs.map((ep, epIdx) => {
             const epEvents = ep.isCurrent ? events : (priorEvents[ep.id] ?? null);
             const epStart = epEvents?.[0]?.ts ?? ep.ts;
+            // SET 56c R5 — `#N · <toLocaleString(ts)> · <model>`
+            const epochHeader = `#${epIdx + 1} · ${new Date(ep.ts).toLocaleString()}${ep.model ? ` · ${ep.model}` : ''}`;
             return (
               <div key={ep.id} style={{ marginBottom: epIdx < pipelineEpochs.length - 1 ? 12 : 0 }}>
                 <div
                   className="logrow tone-accent"
                   style={{ borderTop: epIdx ? '1px solid var(--line)' : undefined, paddingTop: epIdx ? 8 : 0 }}
                 >
-                  <span className="logts">#{epIdx + 1}</span>
-                  <span className="loglabel">
-                    {new Date(ep.ts).toLocaleString()}{ep.model ? ` · ${ep.model}` : ''}
-                  </span>
+                  <span className="loglabel">{epochHeader}</span>
                 </div>
-                {epEvents === null ? (
-                  <div className="dim small" style={{ paddingLeft: 8 }}>loading…</div>
-                ) : epEvents.length ? epEvents.map((e, i) => (
-                  <div key={`${ep.id}-${i}`} className={`logrow tone-${t1Tone(e)}`}>
-                    <span className="logts">{relTime(epStart, e.ts)}</span>
-                    <span className="loglabel">
-                      {e.featureId ? `${e.featureId} · ` : ''}{displayPipelineMessage(e.message)}
-                    </span>
-                  </div>
-                )) : (
-                  <div className="dim small" style={{ paddingLeft: 8 }}>
-                    {ep.isCurrent ? 'starting…' : 'no events saved for this epoch'}
-                  </div>
-                )}
+                {(() => {
+                  // SET 51a / R8 — truncated checkpoint honesty (prior epochs).
+                  const priorRec = !ep.isCurrent ? priorRunRecords[ep.id] : null;
+                  const viewingRec = ep.isCurrent && t1 && isCheckpointedUnfinalized({
+                    status: t1.status,
+                    checkpointAt: t1.checkpointAt,
+                    finalized: t1.finalized,
+                    running: t1.running,
+                  }) ? t1 : null;
+                  const ckptSrc = priorRec && isCheckpointedUnfinalized(priorRec)
+                    ? priorRec
+                    : viewingRec;
+                  const ckptHeader = ckptSrc
+                    ? formatCheckpointHeader(
+                      ('checkpointAt' in ckptSrc && ckptSrc.checkpointAt)
+                        || ('ts' in ckptSrc && (ckptSrc as { ts?: string }).ts)
+                        || ep.ts,
+                    )
+                    : null;
+                  const recordMissing = !ep.isCurrent && !!missingPriorRecords[ep.id];
+                  return (
+                    <>
+                      {ckptHeader ? (
+                        <div className="small" style={{ paddingLeft: 8, marginBottom: 4, color: 'var(--tone-friction)' }}>
+                          {ckptHeader}
+                        </div>
+                      ) : null}
+                      {epEvents === null ? (
+                        <div className="dim small" style={{ paddingLeft: 8 }}>loading…</div>
+                      ) : epEvents.length ? epEvents.map((e, i) => {
+                        const substrate = isSubstrateEvent({ phase: e.phase, message: e.message });
+                        return (
+                          <div
+                            key={`${ep.id}-${i}`}
+                            title={e.phase}
+                            className={`logrow tone-${t1Tone(e)}${substrate ? ' substrate-mark' : ''}`}
+                          >
+                            <span className="logts">{formatRelOffset(epStart, e.ts)}</span>
+                            <span className="loglabel">
+                              {e.featureId ? `${e.featureId} · ` : ''}{displayPipelineMessage(e.message)}
+                            </span>
+                          </div>
+                        );
+                      }) : !ckptHeader ? (
+                        <div
+                          className={`small${
+                            recordMissing || (ep.isCurrent && !t1?.running && !!t1?.id)
+                              ? ' bad'
+                              : ' dim'
+                          }`}
+                          style={{ paddingLeft: 8 }}
+                        >
+                          {recordMissing
+                            ? RUN_RECORD_MISSING
+                            : emptyPipelineLogLabel({
+                              isCurrent: !!ep.isCurrent,
+                              running: !!t1?.running,
+                              recordMissing: false,
+                            })}
+                        </div>
+                      ) : null}
+                    </>
+                  );
+                })()}
               </div>
             );
-          }) : <div className="dim small">starting…</div>}
+          }) : (
+            <div
+              className={`small${t1?.id && !t1?.running ? ' bad' : ' dim'}`}
+              style={{ paddingLeft: 8 }}
+            >
+              {emptyPipelineLogLabel({
+                isCurrent: true,
+                running: !!t1?.running || !t1?.id,
+              })}
+            </div>
+          )}
         </div>
       </details>
 
@@ -1287,10 +1400,18 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
               </span>
             )}
             {(m.mechanicalFixes ?? 0) > 0 && (
-              <span><b className="ok">{m.mechanicalFixes}</b> substrate fixes <span className="dim">(0 tok)</span></span>
+              <span><b className="ok">{m.mechanicalFixes}</b> substrate fixes (0 tok)</span>
+            )}
+            {((m.substrateAttempts ?? 0) + (m.substrateFixes ?? 0) + (m.substrateRefusals ?? 0) + (m.substrateNoHandler ?? 0)) > 0 && (
+              <span className="dim">
+                substrate {m.substrateAttempts ?? 0} attempts / {m.substrateFixes ?? 0} fixes / {m.substrateRefusals ?? 0} refusals / {m.substrateNoHandler ?? 0} no-handler
+              </span>
             )}
             {(m.templatedCases ?? 0) > 0 && (
               <span><b className="ok">{m.templatedCases}</b> templated cases</span>
+            )}
+            {t1.cost?.usdTotal != null && (
+              <span>est. {fmtUsd(t1.cost.usdTotal)}</span>
             )}
             {showPerm && (
               <span title="Permutation candidates also count in their stage's call/token totals">
@@ -1422,41 +1543,28 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
         );
       })()}
 
-      {/* SET 33b.2 — project view = global + this-project scopes, alongside
-          the per-run grid above. Same GRID_SPEC/buildMetricsGrid catalogue,
-          two labeled scopes so they're never confused with each other. */}
-      {(globalStats || projectStats) && (
+      {/* SET 56b S7 / R10 — this project only (install GLOBAL → AdminView). */}
+      {projectStats && (
         <div className="card" style={{ marginBottom: 14 }}>
           <div className="cardhead"><b>Project &amp; install metrics</b></div>
-          {projectStats && (
-            <div style={{ marginBottom: globalStats ? 16 : 0 }}>
-              <div className="cardhead">
-                <b style={{ fontSize: 12.5 }}>this project</b>
-                <span className="dim small">
-                  {projectStats.totalsRuns} epoch{projectStats.totalsRuns === 1 ? '' : 's'} in this project
-                </span>
-              </div>
-              <MetricsGridTable
-                rows={buildMetricsGrid(projectStats)}
-                columns={['avg', 'min', 'max', 'lifetime']}
-                labels={{ lifetime: 'Project total' }}
-              />
+          <div>
+            <div className="cardhead">
+              <b style={{ fontSize: 12.5 }}>this project</b>
+              <span className="dim small">
+                {projectStats.liveEpochInProgress && projectStats.totalsRuns <= 1
+                  ? 'epoch in progress'
+                  : `${projectStats.totalsRuns} epoch${projectStats.totalsRuns === 1 ? '' : 's'} in this project`}
+                {projectStats.liveEpochInProgress && projectStats.totalsRuns > 1
+                  ? ' · epoch in progress'
+                  : ''}
+              </span>
             </div>
-          )}
-          {globalStats && (
-            <div>
-              <div className="cardhead">
-                <b style={{ fontSize: 12.5 }}>global</b>
-                <span className="dim small">
-                  this install — {globalStats.totalsRuns} run{globalStats.totalsRuns === 1 ? '' : 's'} lifetime
-                </span>
-              </div>
-              <MetricsGridTable
-                rows={buildMetricsGrid(globalStats)}
-                columns={['avg', 'min', 'max', 'lifetime']}
-              />
-            </div>
-          )}
+            <MetricsGridTable
+              rows={buildMetricsGrid(projectStats)}
+              columns={['avg', 'min', 'max', 'lifetime']}
+              labels={{ lifetime: 'Project total' }}
+            />
+          </div>
         </div>
       )}
 
@@ -1469,7 +1577,16 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
 
       {/* Prompt Log — every submission to this project's queue, demarcated epochs. */}
       {epochs.length > 0 && (
-        <details className="eventlog card" style={{ marginBottom: 14 }}>
+        <details
+          className="eventlog card"
+          style={{ marginBottom: 14 }}
+          open={promptLogOpen}
+          onToggle={e => {
+            const open = (e.target as HTMLDetailsElement).open;
+            setPromptLogOpen(open);
+            writeCollapseOpen(COLLAPSE_PROMPT_KEY, open);
+          }}
+        >
           <summary><b>Prompt log</b> — {epochs.length} epoch{epochs.length === 1 ? '' : 's'}</summary>
           <div className="logbody" style={{ maxHeight: '38vh', overflow: 'auto', marginTop: 8 }}>
             {epochs.map((ep, epIdx) => (
@@ -1639,17 +1756,9 @@ function cmpSemver(a: string, b: string): number {
   return 0;
 }
 
-/** SET 24e / 32e.ii — sidebar disposition labels, tone-mapped to the design
+/** SET 24e / 32e.ii — sidebar disposition colors, tone-mapped to the design
  *  system. `running` covers live in-progress snapshots (never a terminal
  *  disposition mid-run — the Runs → Failed regression). */
-const WEBRUN_DISPOSITION_LABEL: Record<RunOutcome, string> = {
-  successful: 'clean',
-  partial: 'partial',
-  failed: 'failed',
-  cancelled: 'cancelled',
-  running: 'running',
-};
-/** SET 37i — disposition colors from eventTone (green/yellow/red/dim). */
 const WEBRUN_DISPOSITION_VAR: Record<RunOutcome, string> = {
   successful: 'var(--ok)',
   partial: 'var(--warn)',
@@ -1657,15 +1766,6 @@ const WEBRUN_DISPOSITION_VAR: Record<RunOutcome, string> = {
   cancelled: 'var(--dim)',
   running: 'var(--warn)',
 };
-
-/** SET 24e — day + date + time, e.g. "Sat 7/26/2026 · 8:02 AM". */
-function fmtWebRunTs(iso: string): string {
-  const d = new Date(iso);
-  const day = d.toLocaleDateString(undefined, { weekday: 'short' });
-  const date = d.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric', year: 'numeric' });
-  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  return `${day} ${date} · ${time}`;
-}
 
 export function App() {
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -1709,6 +1809,9 @@ export function App() {
   const viewingRunIdRef = useRef<string | null>(null);
   liveIdRef.current = liveId;
   viewingRunIdRef.current = viewingRunId;
+  // SET 50 / R12 — stale SPA bundle after Pages deploy.
+  const [remoteBuildId, setRemoteBuildId] = useState<string | null>(null);
+  const [dismissedRemoteBuildId, setDismissedRemoteBuildId] = useState<string | null>(null);
   const notifiedRef = useRef(new Set<string>()); // `${jobId}:${phase}`
 
   const refreshMeta = useCallback(async () => {
@@ -1725,6 +1828,24 @@ export function App() {
       if (m?.autopilotDefault) setAutopilot(true);
     });
   }, [refreshMeta]);
+
+  // SET 50 / R12 — poll /version.json; silent on network failure.
+  useEffect(() => {
+    let stop = false;
+    const tick = async () => {
+      try {
+        const r = await fetch('/version.json', { cache: 'no-store' });
+        if (!r.ok || stop) return;
+        const parsed = parseWebVersion(await r.json());
+        if (!stop && parsed) setRemoteBuildId(parsed.buildId);
+      } catch {
+        /* silent — no network noise */
+      }
+    };
+    void tick();
+    const t = setInterval(() => { void tick(); }, STALE_BUNDLE_POLL_MS);
+    return () => { stop = true; clearInterval(t); };
+  }, []);
 
   // Meta polls so badge reflects provider Set Active without a full reload.
   useEffect(() => {
@@ -1797,7 +1918,16 @@ export function App() {
     let stop = false;
     const tick = () => {
       void extSendMessage<ExtRuntime>({ action: 'tier1:meta' })
-        .then(r => { if (!stop) setExtRt(r); })
+        .then(r => {
+          if (stop) return;
+          setExtRt(r);
+          if (r?.vaultVersion) {
+            window.__RHA_EXT__ = {
+              ...(window.__RHA_EXT__ || { version: r.vaultVersion }),
+              version: r.vaultVersion,
+            };
+          }
+        })
         .catch(() => { if (!stop) setExtRt(null); });
       // SET 56a — piggyback live truth on this existing timer (no new timer).
       void extSendMessage<{ liveId: string | null; running: boolean }>({ action: 'tier1:live' })
@@ -1999,6 +2129,14 @@ export function App() {
   const showExtBanner = !extBannerDismissed && (extStatus === 'absent' || extStatus === 'outdated');
   // SET 23b — app build version vs engine /api/meta version (stale client missing fields).
   const appBundleStale = !!(meta?.version && meta.version !== APP_VERSION);
+  // SET 50 / R12 — long-lived SPA tab holding a dead bundle after Pages deploy.
+  const showStaleBundle = shouldShowStaleBundleBanner({
+    selfBuildId: WEB_BUILD_ID,
+    remoteBuildId,
+    dismissedRemoteBuildId,
+  });
+  // SET 47d / R11 — vault label from the LIVE extension (meta/status).
+  const liveVaultVersion = extRt?.vaultVersion || t1?.vaultVersion || window.__RHA_EXT__?.version || null;
   const brandInner = (
     <>
       <img className="brandmark" src="/logo.svg" alt="RHA Wrapper" width="42" height="42" />
@@ -2051,6 +2189,29 @@ export function App() {
               App bundle is stale (UI {APP_VERSION}, engine {meta?.version}) — hard-reload this page
               {meta?.canonical ? ' after npm run build:web' : ''}.
             </span>
+          </div>
+        )}
+        {showStaleBundle && (
+          <div className="stalebanner" role="status">
+            <span>
+              {STALE_BUNDLE_BANNER}
+              {' — '}
+              <button
+                type="button"
+                className="stalebanner-reload"
+                onClick={() => { window.location.reload(); }}
+              >
+                Reload
+              </button>
+            </span>
+            <button
+              type="button"
+              className="stalebanner-x"
+              aria-label="Dismiss"
+              onClick={() => setDismissedRemoteBuildId(remoteBuildId)}
+            >
+              ×
+            </button>
           </div>
         )}
         {meta?.mock && (
@@ -2229,32 +2390,34 @@ export function App() {
                 groups.set(k, [...(groups.get(k) ?? []), r]);
               }
               // SET 56a — "(running)" chip IFF entry.id === liveId.
+              // SET 56b S4 — title / toLocaleString ts / status chip.
               const sidebarLabel = (r: (typeof webRuns)[number]): string => {
-                if (r.id === liveId) return '(running)';
+                if (r.id === liveId) return 'running';
+                if (r.status === 'interrupted') return 'interrupted';
+                if (r.status === 'cancelled') return 'cancelled';
+                if (r.status === 'complete') return 'complete';
+                if (r.status === 'failed') return 'failed';
                 const o = classifyRunOutcome({
                   ...r,
                   running: false,
                   live: false,
                   status: r.status === 'running' ? null : r.status,
                 });
-                if (o === 'running') {
-                  if (r.status === 'interrupted') return 'interrupted';
-                  if (r.status === 'cancelled') return 'cancelled';
-                  return WEBRUN_DISPOSITION_LABEL.partial;
-                }
-                if (r.status === 'interrupted') return 'interrupted';
-                return WEBRUN_DISPOSITION_LABEL[o];
+                if (o === 'successful') return 'complete';
+                if (o === 'running') return 'interrupted';
+                return o;
               };
               const sidebarColor = (r: (typeof webRuns)[number]): string => {
-                if (r.id === liveId) return WEBRUN_DISPOSITION_VAR.running;
-                if (r.status === 'interrupted') return WEBRUN_DISPOSITION_VAR.failed;
-                const o = classifyRunOutcome({
-                  ...r,
-                  running: false,
-                  live: false,
-                  status: r.status === 'running' ? null : r.status,
-                });
-                return WEBRUN_DISPOSITION_VAR[o === 'running' ? 'partial' : o];
+                const label = sidebarLabel(r);
+                if (label === 'running') return WEBRUN_DISPOSITION_VAR.running;
+                if (label === 'complete') return WEBRUN_DISPOSITION_VAR.successful;
+                if (label === 'interrupted' || label === 'failed') return WEBRUN_DISPOSITION_VAR.failed;
+                if (label === 'cancelled') return WEBRUN_DISPOSITION_VAR.cancelled;
+                return WEBRUN_DISPOSITION_VAR.partial;
+              };
+              const runTitle = (r: (typeof webRuns)[number]): string => {
+                const line = (r.prompt || r.title || '').split('\n')[0].trim();
+                return line.length > 40 ? `${line.slice(0, 40)}…` : line;
               };
               return [...groups.entries()].map(([pid, runs]) => {
                 const queue = [...runs].reverse(); // index is newest-first
@@ -2263,7 +2426,7 @@ export function App() {
                     <div style={{ fontSize: 11, color: 'var(--dim)', margin: '2px 0' }}>
                       {queue[0].title}{queue.length > 1 ? ` — ${queue.length} runs` : ''}
                     </div>
-                    {queue.map((r, i) => (
+                    {queue.map((r) => (
                       <button
                         key={r.id}
                         type="button"
@@ -2308,9 +2471,9 @@ export function App() {
                             .catch(e => alert(e instanceof Error ? e.message : String(e)));
                         }}
                       >
-                        #{i + 1} {(r.prompt || r.title).slice(0, 34)}{(r.prompt || r.title).length > 34 ? '…' : ''}
+                        {runTitle(r)}
                         <span style={{ color: 'var(--dim)', marginLeft: 6 }}>
-                          {fmtWebRunTs(r.ts)}
+                          {new Date(r.ts).toLocaleString()}
                           {' · '}
                           <span style={{ color: sidebarColor(r) }}>
                             {sidebarLabel(r)}
@@ -2343,8 +2506,8 @@ export function App() {
           <a href="https://polyformproject.org/licenses/shield/1.0.0" target="_blank" rel="noreferrer">PolyForm Shield 1.0.0</a>
           {meta?.version ? (
             <><span>·</span><span className="footver">{meta.version}</span></>
-          ) : window.__RHA_EXT__?.version ? (
-            <><span>·</span><span className="footver" title="Provider Vault extension version">vault {window.__RHA_EXT__.version}</span></>
+          ) : liveVaultVersion ? (
+            <><span>·</span><span className="footver" title="Provider Vault extension version">vault {liveVaultVersion}</span></>
           ) : null}
         </div>
       </aside>
