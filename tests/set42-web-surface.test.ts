@@ -45,15 +45,18 @@ describe('SET 42e identity scrub', () => {
     }
   });
 
-  it('landing ethos is one license sentence; epigraph closes the page', () => {
+  it('landing ethos is one license sentence; epigraph sits before footer', () => {
     const html = fs.readFileSync(path.join(ROOT, 'web/public/landing.html'), 'utf8');
     expect(html).not.toMatch(/id="ethos"/);
     expect(html).not.toMatch(/strip-mined|one line you can't cross|Clone it, host it, fork it/i);
     expect(html).toMatch(/RHA Wrapper is source-available under the/);
     expect(html).toMatch(/Peacekeeping Forces/);
-    const footerIdx = html.lastIndexOf('</footer>');
-    const epiIdx = html.lastIndexOf('epigraph');
-    expect(epiIdx).toBeGreaterThan(footerIdx);
+    expect(html).toMatch(/Beware of he who would deny you access/);
+    const finalblocClose = html.lastIndexOf('</div>', html.lastIndexOf('<footer>'));
+    const footerOpen = html.lastIndexOf('<footer>');
+    const epiIdx = html.lastIndexOf('class="epigraph"');
+    expect(epiIdx).toBeGreaterThan(finalblocClose);
+    expect(epiIdx).toBeLessThan(footerOpen);
   });
 
   it('checkWebIdentity reports clean when dist has no forbidden strings', () => {
