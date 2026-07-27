@@ -25,6 +25,12 @@ export interface RunRecordLike {
    *  never carry this — they always have a terminal outcome. */
   live?: boolean;
   running?: boolean;
+  /** SET 51 — checkpoint status (`running` must not count as terminal). */
+  status?: string | null;
+  /** SET 51a — last successful checkpoint timestamp (viewer honesty). */
+  checkpointAt?: string | null;
+  /** SET 51a — true only after a finalized end-of-run persist. */
+  finalized?: boolean;
   /** SET 33b.2 — project-scope aggregation key. Root run's own id founds the project. */
   projectId?: string | null;
 }
@@ -223,12 +229,12 @@ export function classifyRunOutcome(rec: RunRecordLike): RunOutcome {
   // Callers building a live metrics grid mark the snapshot with `live: true`
   // (or `running: true`); those get `running`, not `failed`, mid-run. Without
   // this the Runs → Failed cell showed 1 for any healthy in-progress run.
-  if (rec.live || rec.running) return 'running';
+  if (rec.live || rec.running || rec.status === 'running') return 'running';
   const err = String(rec.error || '').toLowerCase();
-  if (err.includes('cancelled')) return 'cancelled';
-  if (rec.error) return 'failed';
+  if (err.includes('cancelled') || rec.status === 'cancelled') return 'cancelled';
+  if (rec.error || rec.status === 'failed' || rec.status === 'interrupted') return 'failed';
   const n = rec.problems;
-  if (n == null) return rec.result ? 'successful' : 'running';
+  if (n == null) return rec.result || rec.status === 'complete' ? 'successful' : 'running';
   if (n === 0) return 'successful';
   return 'partial';
 }

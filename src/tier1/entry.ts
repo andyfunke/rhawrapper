@@ -124,6 +124,12 @@ export {
 export {
   cloneSafeForPersist,
   formatPersistFailed,
+  formatCheckpointHeader,
+  formatPersistStep,
   emptyPipelineLogLabel,
+  isCheckpointedUnfinalized,
+  parsePersistAck,
+  mergePersistRecord,
+  buildMinimalFallbackRecord,
   RUN_RECORD_MISSING,
 } from './persistSafe';

@@ -47,7 +47,24 @@ const tier1 = {
  * clone; one Map/cycle/undefined-hostile field used to throw inside an empty
  * catch and the log vanished. Always JSON-round-trip first; on failure emit
  * a red `persist failed:` line + SW notify, then retry once.
+ *
+ * SET 51 — register at start, checkpoint every 25 events / 30s with SW ACK,
+ * finalize at end. Last-resort header-only fallback never wipes prior events.
  */
+
+const CHECKPOINT_EVERY_N = 25;
+const CHECKPOINT_EVERY_MS = 30_000;
+
+const persistCtl = {
+  lastAckAt: 0,
+  lastAckEventCount: -1,
+  lastAckPayload: null,
+  lastError: null,
+  inFlight: false,
+  timer: null,
+  /** SET 51b — step trace on the record (not pipeline events — avoids recursion). */
+  trace: [],
+};
 
 /** SET 41b — structured-clone-safe plain JSON (Maps/Sets/cycles/bigints). */
 function cloneSafeForPersist(value) {
@@ -64,14 +81,29 @@ function cloneSafeForPersist(value) {
   }));
 }
 
-function buildRunRecord() {
+function persistDebug(step, detail) {
+  const msg = detail ? `persist:${step} — ${detail}` : `persist:${step}`;
+  persistCtl.trace.push({ ts: new Date().toISOString(), step, detail: detail || null, msg });
+  // Cap so a long run's checkpoints stay small.
+  if (persistCtl.trace.length > 40) persistCtl.trace.splice(0, persistCtl.trace.length - 40);
+}
+
+function buildRunRecord(opts = {}) {
   // SET 47g — projectId must survive cloneSafe + persist (root = run id).
   const projectId = tier1.projectId || tier1.id || null;
-  return {
+  const kind = opts.kind || 'final';
+  const now = new Date().toISOString();
+  const status = opts.status
+    || (kind === 'final'
+      ? (tier1.cancelRequested ? 'cancelled' : tier1.error ? 'failed' : 'complete')
+      : 'running');
+  const finalized = kind === 'final' && status !== 'interrupted';
+  const base = {
     id: tier1.id,
-    ts: new Date().toISOString(),
+    ts: now,
     startedAt: tier1.startedAt,
-    title: tier1.result?.spec?.title || '(failed run)',
+    title: tier1.result?.spec?.title
+      || (status === 'running' ? '(running)' : '(failed run)'),
     problems: tier1.result?.problems?.length ?? null,
     error: tier1.error,
     // Production-queue lineage: the user's raw prompt, and which project /
@@ -87,34 +119,160 @@ function buildRunRecord() {
     metrics: tier1.metrics,
     cost: tier1.cost,
     counterfactual: tier1.counterfactual,
-    result: tier1.result, // full artifact: spec, files, frozen suites
+    status,
+    running: status === 'running',
+    finalized,
+    checkpointAt: kind === 'final' ? null : now,
+    checkpointEventCount: tier1.events.length,
+    persistDebug: persistCtl.trace.slice(-12),
+  };
+  // Keep checkpoint payloads smaller: omit full result until finalize.
+  if (kind === 'final') base.result = tier1.result;
+  else base.result = null;
+  return base;
+}
+
+async function sendPersist(record) {
+  persistDebug('serialize', `events=${Array.isArray(record.events) ? record.events.length : 0} status=${record.status || '?'}`);
+  const safe = cloneSafeForPersist(record);
+  persistDebug('sanitize', `bytes≈${JSON.stringify(safe).length}`);
+  const t0 = Date.now();
+  let resp;
+  try {
+    resp = await chrome.runtime.sendMessage({ action: 'tier1:persist', record: safe });
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    persistDebug('sendMessage', `FAILED ${reason}`);
+    throw e;
+  }
+  persistDebug('sendMessage', `${Date.now() - t0}ms`);
+  if (resp?.error) {
+    persistDebug('ack', `FAILED ${resp.error}`);
+    throw new Error(resp.error);
+  }
+  if (resp?.ok !== true || resp?.ack !== true || resp?.id !== record.id) {
+    persistDebug('ack', 'FAILED missing ok/ack/id');
+    throw new Error('ACK missing ok/ack/id');
+  }
+  persistDebug('ack', `id=${resp.id} events=${resp.eventCount ?? '?'} readback=${resp.readbackEventCount ?? '?'}`);
+  persistCtl.lastAckAt = Date.now();
+  persistCtl.lastAckEventCount = typeof resp.eventCount === 'number'
+    ? resp.eventCount
+    : (Array.isArray(record.events) ? record.events.length : 0);
+  persistCtl.lastAckPayload = safe;
+  persistCtl.lastError = null;
+  return resp;
+}
+
+async function persistCheckpoint(kind = 'checkpoint') {
+  if (!tier1.id || persistCtl.inFlight) return;
+  persistCtl.inFlight = true;
+  try {
+    const record = buildRunRecord({ kind, status: 'running' });
+    await sendPersist(record);
+  } catch (e) {
+    persistCtl.lastError = e instanceof Error ? e.message : String(e);
+    // Checkpoints are best-effort; finalize/fallback will surface loudly.
+  } finally {
+    persistCtl.inFlight = false;
+  }
+}
+
+function maybeCheckpoint() {
+  if (!tier1.id || !tier1.running) return;
+  const n = tier1.events.length;
+  const dueByCount = n - persistCtl.lastAckEventCount >= CHECKPOINT_EVERY_N;
+  const dueByTime = persistCtl.lastAckAt > 0
+    && (Date.now() - persistCtl.lastAckAt) >= CHECKPOINT_EVERY_MS
+    && n > persistCtl.lastAckEventCount;
+  if (dueByCount || dueByTime) void persistCheckpoint('checkpoint');
+}
+
+function startCheckpointTimer() {
+  stopCheckpointTimer();
+  persistCtl.timer = setInterval(() => { maybeCheckpoint(); }, CHECKPOINT_EVERY_MS);
+}
+
+function stopCheckpointTimer() {
+  if (persistCtl.timer) { clearInterval(persistCtl.timer); persistCtl.timer = null; }
+}
+
+async function buildHeaderFallback(status, error) {
+  let promptHash = null;
+  try {
+    if (tier1.prompt) promptHash = (await sha256Hex(new TextEncoder().encode(tier1.prompt))).slice(0, 8);
+  } catch { /* ignore */ }
+  return {
+    id: tier1.id,
+    ts: new Date().toISOString(),
+    startedAt: tier1.startedAt,
+    model: tier1.model,
+    mode: tier1.mode || 'rha',
+    projectId: tier1.projectId || tier1.id || null,
+    parentId: tier1.parentId,
+    promptHash,
+    status: status || 'interrupted',
+    error: error || tier1.error || persistCtl.lastError || 'persist failed',
+    title: '(persist fallback)',
+    events: [],
+    result: null,
+    finalized: false,
+    running: false,
+    fallback: true,
+    checkpointAt: new Date().toISOString(),
   };
 }
 
-async function saveRun() {
-  if (!tier1.id) return;
-  const record = cloneSafeForPersist(buildRunRecord());
-  const resp = await chrome.runtime.sendMessage({ action: 'tier1:persist', record });
-  if (resp?.error) throw new Error(resp.error);
-}
-
-/** SET 41a — loud persist: red log line + SW notify; retry once after sanitize. */
+/** SET 41a / 51 — loud finalize with ACK retry from last checkpoint, then header fallback. */
 async function persistRunLoud() {
   if (!tier1.id) return;
+  stopCheckpointTimer();
+  const tryFinal = async () => {
+    const record = buildRunRecord({ kind: 'final' });
+    await sendPersist(record);
+  };
   try {
-    await saveRun();
+    await tryFinal();
+    return;
   } catch (e1) {
     const reason1 = e1 instanceof Error ? e1.message : String(e1);
-    const line1 = `persist failed: ${reason1}`;
-    pushProviderEvent(line1);
-    notifyViaServiceWorker('Persist failed — run log may be lost', reason1.slice(0, 120));
+    persistCtl.lastError = reason1;
+    pushProviderEvent(`persist failed: ${reason1}`);
+    notifyViaServiceWorker('Persist failed — retrying from checkpoint', reason1.slice(0, 120));
     try {
-      // Retry includes the failure event itself (still clone-sanitized).
-      await saveRun();
+      // Retry from last ACK'd checkpoint snapshot when available (51b),
+      // else rebuild final once more (still clone-sanitized).
+      if (persistCtl.lastAckPayload) {
+        const retry = cloneSafeForPersist({
+          ...persistCtl.lastAckPayload,
+          ...buildRunRecord({ kind: 'final' }),
+          // Prefer the longer of checkpoint vs current events.
+          events: (tier1.events.length >= (persistCtl.lastAckPayload.events?.length || 0))
+            ? tier1.events
+            : persistCtl.lastAckPayload.events,
+        });
+        await sendPersist(retry);
+      } else {
+        await tryFinal();
+      }
+      return;
     } catch (e2) {
       const reason2 = e2 instanceof Error ? e2.message : String(e2);
+      persistCtl.lastError = reason2;
       pushProviderEvent(`persist failed: ${reason2}`);
-      notifyViaServiceWorker('Persist failed — run log may be lost', reason2.slice(0, 120));
+      // SET 51c — header-only last resort (SW merges; does not wipe events).
+      try {
+        const fb = await buildHeaderFallback(
+          tier1.cancelRequested ? 'cancelled' : 'interrupted',
+          reason2,
+        );
+        await sendPersist(fb);
+        pushProviderEvent('persist:fallback — header-only record saved');
+      } catch (e3) {
+        const reason3 = e3 instanceof Error ? e3.message : String(e3);
+        pushProviderEvent(`persist failed: ${reason3}`);
+        notifyViaServiceWorker('Persist failed — run log may be lost', reason3.slice(0, 120));
+      }
     }
   }
 }
@@ -317,6 +475,7 @@ function onLlmUsage(usage, u) {
     featureId: u.featureId ?? null,
     message: u.logLine || `llm call — ${u.op}: (${fmtTok(u.inputTokens)}→ / ${fmtTok(u.outputTokens)}← tok)`,
   });
+  maybeCheckpoint();
 }
 
 function pushProviderEvent(message) {
@@ -378,7 +537,17 @@ async function tier1Run(payload) {
   tier1.cancelRequested = false;
   tier1.paused = false;
   tier1.pauseWaiters = [];
+  persistCtl.lastAckAt = 0;
+  persistCtl.lastAckEventCount = -1;
+  persistCtl.lastAckPayload = null;
+  persistCtl.lastError = null;
+  persistCtl.inFlight = false;
+  persistCtl.trace = [];
   startHeartbeat();
+  startCheckpointTimer();
+  // SET 51a — register the record in storage BEFORE any LLM work so a crash
+  // can never leave "epoch counted, zero record".
+  await persistCheckpoint('start');
   // Continuation: re-encode with the delivered baseline as context so the
   // new spec KEEPS every shipped feature and adds the new requirements.
   // RAW user prompt stays in tier1.prompt (silence); contract is appended
@@ -433,6 +602,7 @@ async function tier1Run(payload) {
         };
         notifyViaServiceWorker(labels[e.phase] || e.phase, e.message.slice(0, 120));
       }
+      maybeCheckpoint();
     };
 
     if (mode === 'vanilla') {

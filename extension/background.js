@@ -1210,6 +1210,8 @@ async function handle(msg, sender) {
     }
 
     case 'tier1:persist': {
+      // SET 51 — upsert with ACK + read-back; merge so header-only fallback
+      // never wipes a prior checkpoint's events. Clade scan only on finalize.
       const rec = msg.record;
       if (!rec?.id) return { error: 'no record' };
       const key = `tier1Run:${rec.id}`;
@@ -1217,26 +1219,65 @@ async function handle(msg, sender) {
       const tier1Runs = stored.tier1Runs || [];
       let totals = coerceStatsTotals(stored.tier1StatsTotals);
       const prev = stored[key];
+      const prevEvents = Array.isArray(prev?.events) ? prev.events : [];
+      const nextEvents = Array.isArray(rec.events) ? rec.events : [];
+      const events = nextEvents.length >= prevEvents.length ? nextEvents : prevEvents;
+      const isRunning = rec.status === 'running' || !!rec.running;
+      const isInterrupted = rec.status === 'interrupted' || rec.fallback === true;
+      // Final = terminal disposition (or legacy record with no status field).
+      const isFinal = !isRunning && !isInterrupted && (
+        rec.finalized === true
+        || rec.status === 'complete'
+        || rec.status === 'failed'
+        || rec.status === 'cancelled'
+        || (rec.status == null && (rec.result != null || rec.error != null || Array.isArray(rec.events)))
+      );
+      // Non-final / interrupted: keep longer event list; running snapshots
+      // must carry running:true so install totals skip mid-flight upserts.
+      const merged = {
+        ...(prev || {}),
+        ...rec,
+        events,
+        running: isRunning,
+        finalized: isFinal,
+      };
       if (prev) totals = subtractRunFromTotals(totals, prev);
-      totals = contributeRunToTotals(totals, rec);
+      totals = contributeRunToTotals(totals, merged);
       const entry = {
-        id: rec.id, ts: rec.ts, title: rec.title, problems: rec.problems, error: rec.error,
-        prompt: rec.prompt, projectId: rec.projectId, parentId: rec.parentId, model: rec.model,
-        mode: rec.mode || 'rha',
-        costUsd: typeof rec.cost?.usdTotal === 'number' ? rec.cost.usdTotal : null,
+        id: merged.id, ts: merged.ts, title: merged.title, problems: merged.problems, error: merged.error,
+        prompt: merged.prompt, projectId: merged.projectId, parentId: merged.parentId, model: merged.model,
+        mode: merged.mode || 'rha',
+        costUsd: typeof merged.cost?.usdTotal === 'number' ? merged.cost.usdTotal : null,
+        status: merged.status || null,
       };
       const next = [entry, ...tier1Runs.filter(r => r.id !== rec.id)].slice(0, 20);
       await chrome.storage.local.set({
         tier1Runs: next,
-        [key]: rec,
+        [key]: merged,
         tier1StatsTotals: totals,
       });
       for (const r of tier1Runs) {
         if (!next.some(n => n.id === r.id)) await chrome.storage.local.remove(`tier1Run:${r.id}`);
       }
-      // SET 31d — cross-run recurrence scan, after this run's own record lands.
-      await scanAndProposeClades();
-      return { ok: true };
+      // SET 31d — cross-run recurrence scan only after a finalized write.
+      if (merged.finalized === true) await scanAndProposeClades();
+      // SET 51b — read-back for ACK diff.
+      const readback = await chrome.storage.local.get(key);
+      const storedRec = readback[key];
+      const eventCount = Array.isArray(merged.events) ? merged.events.length : 0;
+      const readbackEventCount = Array.isArray(storedRec?.events) ? storedRec.events.length : 0;
+      let bytes = 0;
+      try { bytes = JSON.stringify(merged).length; } catch { /* ignore */ }
+      return {
+        ok: true,
+        ack: true,
+        id: merged.id,
+        eventCount,
+        readbackEventCount,
+        status: merged.status || null,
+        checkpointAt: merged.checkpointAt || null,
+        bytes,
+      };
     }
 
     case 'pricing:table': {
@@ -1358,6 +1399,11 @@ async function handle(msg, sender) {
         metrics: record.metrics ?? null,
         cost: record.cost ?? null,
         projectId: record.projectId ?? null,
+        // SET 51a — viewer honesty for truncated checkpoints.
+        status: record.status ?? null,
+        checkpointAt: record.checkpointAt ?? null,
+        finalized: record.finalized === true,
+        running: !!record.running,
       };
     }
 

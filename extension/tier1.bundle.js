@@ -36381,6 +36381,12 @@ function jE(e) {
 	return `persist failed: ${(e || "unknown").trim() || "unknown"}`;
 }
 function ME(e) {
+	return `record checkpointed through ${(e || "").trim() || "unknown"} — finalization failed`;
+}
+function NE(e) {
+	return !e || e.finalized === !0 ? !1 : !!(e.status === "interrupted" || e.status === "running" || e.running || e.checkpointAt && e.finalized === !1);
+}
+function PE(e) {
 	let t = /* @__PURE__ */ new WeakSet();
 	return JSON.parse(JSON.stringify(e, (e, n) => {
 		if (typeof n == "bigint") return String(n);
@@ -36393,12 +36399,67 @@ function ME(e) {
 		return n;
 	}));
 }
-function NE(e) {
+function FE(e) {
 	return e.isCurrent ? e.running ? "starting…" : AE : e.recordMissing ? AE : "no events saved for this epoch";
+}
+function IE(e) {
+	if (typeof e != "object" || !e) return {
+		ok: !1,
+		error: "no ACK (null response)"
+	};
+	let t = e;
+	return typeof t.error == "string" && t.error ? {
+		ok: !1,
+		error: t.error
+	} : t.ok !== !0 || t.ack !== !0 || typeof t.id != "string" || !t.id ? {
+		ok: !1,
+		error: "ACK missing ok/ack/id"
+	} : {
+		ok: !0,
+		ack: !0,
+		id: t.id,
+		eventCount: typeof t.eventCount == "number" ? t.eventCount : void 0,
+		status: typeof t.status == "string" ? t.status : null,
+		checkpointAt: typeof t.checkpointAt == "string" ? t.checkpointAt : null,
+		bytes: typeof t.bytes == "number" ? t.bytes : void 0
+	};
+}
+function LE(e, t) {
+	let n = Array.isArray(e?.events) ? e.events : [], r = Array.isArray(t.events) ? t.events : [], i = r.length >= n.length ? r : n;
+	return {
+		...e || {},
+		...t,
+		events: i
+	};
+}
+function RE(e) {
+	let t = (/* @__PURE__ */ new Date()).toISOString();
+	return {
+		id: e.id,
+		ts: e.ts || t,
+		startedAt: e.startedAt ?? null,
+		model: e.model ?? null,
+		mode: e.mode || "rha",
+		projectId: e.projectId ?? null,
+		parentId: e.parentId ?? null,
+		promptHash: e.promptHash ?? null,
+		status: e.status || "interrupted",
+		error: e.error ?? null,
+		title: e.title || "(persist fallback)",
+		events: [],
+		result: null,
+		finalized: !1,
+		running: !1,
+		fallback: !0
+	};
+}
+function zE(e, t) {
+	let n = (t || "").trim();
+	return n ? `persist:${e} — ${n}` : `persist:${e}`;
 }
 //#endregion
 //#region src/tier1/entry.ts
-var PE = globalThis;
-PE.Buffer === void 0 && (PE.Buffer = p.Buffer);
+var BE = globalThis;
+BE.Buffer === void 0 && (BE.Buffer = p.Buffer);
 //#endregion
-export { yE as COST_FAMILIES, Ch as DEFAULT_CORPUS_BASE, Bl as FORMAT_STRING_CLADE, pd as GATE_UNAVAILABLE, gT as HARNESS_CONTRACT_SYSTEM, nE as LocalLlmClient, Vl as PAGINATION_CLADE, cl as REPAIR_ORACLE, zl as RESPONSE_SHAPE_CLADE, AE as RUN_RECORD_MISSING, bh as TIER1_DEFAULT_GATES, Dl as assembleSuperbuffer, Dp as attemptMechanicalFix, mp as attemptSpecConstantConformance, Vd as attributeEvalCrash, $w as buildRepo, tT as buildRepoZip, wE as buildRunCostSnapshot, od as buildTestProgram, tu as caseFamily, op as classifyFailure, ME as cloneSafeForPersist, SE as comparativeCosts, _T as composeEncodePrompt, wf as conformExportsToStubs, OE as counterfactualSubstrate, Qf as crashRepairPrecondition, _f as diffExportsVsStubs, jl as draftCladePromotion, NE as emptyPipelineLogLabel, vE as estimateCost, eu as extractDroppedCaseNames, yl as extractSpecConstants, Th as fetchCorpus, im as findPromptLineNumber, Ml as formatCladeCandidateMessage, Xu as formatClassKeyCoverageRule, jE as formatPersistFailed, ul as formatRepairOracleHint, Yu as formatSubstrateHitRate, CE as formatUsd, kl as freeformPatternKey, tm as hasAssertableStructure, Yf as isCrashClass, hE as isPrivateHost, kf as isScaffoldOwnedSymbol, ll as lookupRepairOracle, jd as makeEvalSuiteRunner, _E as matchPricing, um as mergeLessons, bl as nameTokenOverlap, Zf as normalizeCrashSignature, gE as normalizeModelId, wp as ownerFileForSymbol, ff as parseExportedFunctions, Kp as parserGuidedImplRepair, xE as pickFamilyRefs, qp as polishParseCrashContent, Fd as probeErrOrNull, Nd as probeModuleEval, Pd as probeModuleEvalAsync, Rd as probeWholeArtifactEval, Sd as programParseErrorAsync, If as promoteLessonsToHandlerCandidates, tp as refusesImplRedrawForOwnedSymbol, ep as refusesModelDraw, eT as repoToZip, Sh as runTier1Job, kE as runVanillaJob, Of as scaffoldOwnershipMap, am as scanCapabilities, iu as scanRecurringFailures, Cp as scanTopLevelDeclarations, cp as selectMechanicalCandidate, bd as setModuleEvalProbe, vd as setProgramParseProbe, Al as shouldProposeCladePromotion, xl as signatureSimilarity, DE as specFromVanilla, Tp as stripTopLevelDecl, dd as vetArtifactWritesAsync, Td as vetProgramParseAfterWriteAsync, Nf as wireSuiteScaffoldImports };
+export { yE as COST_FAMILIES, Ch as DEFAULT_CORPUS_BASE, Bl as FORMAT_STRING_CLADE, pd as GATE_UNAVAILABLE, gT as HARNESS_CONTRACT_SYSTEM, nE as LocalLlmClient, Vl as PAGINATION_CLADE, cl as REPAIR_ORACLE, zl as RESPONSE_SHAPE_CLADE, AE as RUN_RECORD_MISSING, bh as TIER1_DEFAULT_GATES, Dl as assembleSuperbuffer, Dp as attemptMechanicalFix, mp as attemptSpecConstantConformance, Vd as attributeEvalCrash, RE as buildMinimalFallbackRecord, $w as buildRepo, tT as buildRepoZip, wE as buildRunCostSnapshot, od as buildTestProgram, tu as caseFamily, op as classifyFailure, PE as cloneSafeForPersist, SE as comparativeCosts, _T as composeEncodePrompt, wf as conformExportsToStubs, OE as counterfactualSubstrate, Qf as crashRepairPrecondition, _f as diffExportsVsStubs, jl as draftCladePromotion, FE as emptyPipelineLogLabel, vE as estimateCost, eu as extractDroppedCaseNames, yl as extractSpecConstants, Th as fetchCorpus, im as findPromptLineNumber, ME as formatCheckpointHeader, Ml as formatCladeCandidateMessage, Xu as formatClassKeyCoverageRule, jE as formatPersistFailed, zE as formatPersistStep, ul as formatRepairOracleHint, Yu as formatSubstrateHitRate, CE as formatUsd, kl as freeformPatternKey, tm as hasAssertableStructure, NE as isCheckpointedUnfinalized, Yf as isCrashClass, hE as isPrivateHost, kf as isScaffoldOwnedSymbol, ll as lookupRepairOracle, jd as makeEvalSuiteRunner, _E as matchPricing, um as mergeLessons, LE as mergePersistRecord, bl as nameTokenOverlap, Zf as normalizeCrashSignature, gE as normalizeModelId, wp as ownerFileForSymbol, ff as parseExportedFunctions, IE as parsePersistAck, Kp as parserGuidedImplRepair, xE as pickFamilyRefs, qp as polishParseCrashContent, Fd as probeErrOrNull, Nd as probeModuleEval, Pd as probeModuleEvalAsync, Rd as probeWholeArtifactEval, Sd as programParseErrorAsync, If as promoteLessonsToHandlerCandidates, tp as refusesImplRedrawForOwnedSymbol, ep as refusesModelDraw, eT as repoToZip, Sh as runTier1Job, kE as runVanillaJob, Of as scaffoldOwnershipMap, am as scanCapabilities, iu as scanRecurringFailures, Cp as scanTopLevelDeclarations, cp as selectMechanicalCandidate, bd as setModuleEvalProbe, vd as setProgramParseProbe, Al as shouldProposeCladePromotion, xl as signatureSimilarity, DE as specFromVanilla, Tp as stripTopLevelDecl, dd as vetArtifactWritesAsync, Td as vetProgramParseAfterWriteAsync, Nf as wireSuiteScaffoldImports };

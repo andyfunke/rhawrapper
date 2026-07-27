@@ -7,7 +7,12 @@ import {
   SEED_SOLUTION_STRATA,
 } from '../../src/tier1/reportEvidence';
 import { isSubstrateEvent, jobEventToneCss, t1EventToneCss } from '../../src/tier1/eventTone';
-import { emptyPipelineLogLabel, RUN_RECORD_MISSING } from '../../src/tier1/persistSafe';
+import {
+  emptyPipelineLogLabel,
+  formatCheckpointHeader,
+  isCheckpointedUnfinalized,
+  RUN_RECORD_MISSING,
+} from '../../src/tier1/persistSafe';
 import { AdminView } from './AdminView';
 import { InstallStatsPanel } from './InstallStatsPanel';
 import { MetricsGridTable } from './MetricsGridTable';
@@ -16,6 +21,13 @@ import {
   flagsAfterInstallSummaryClick,
   flagsAfterRunEntryClick,
 } from './mainSurface';
+import {
+  shouldShowStaleBundleBanner,
+  parseWebVersion,
+  STALE_BUNDLE_BANNER,
+  STALE_BUNDLE_POLL_MS,
+} from './staleBundle';
+import { WEB_BUILD_ID } from './generated/webVersion';
 import {
   CyclesPerFeatureChart,
   StageTokensChart,
@@ -870,6 +882,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
             ts?: string; mode?: string | null; problems?: number | null; error?: string | null;
             metrics?: Record<string, unknown> | null; cost?: { usdTotal?: number | null } | null;
             projectId?: string | null;
+            status?: string | null; checkpointAt?: string | null; finalized?: boolean; running?: boolean;
           }>({ action: 'tier1:record', runId: ep.id });
           if (cancelled) return;
           setPriorRunRecords(prev => (prev[ep.id] ? prev : {
@@ -883,6 +896,10 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
               metrics: r.metrics ?? null,
               cost: r.cost ?? null,
               projectId: r.projectId ?? null,
+              status: r.status ?? null,
+              running: !!r.running,
+              checkpointAt: r.checkpointAt ?? null,
+              finalized: r.finalized === true,
             },
           }));
         } catch {
@@ -1180,37 +1197,53 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                     {new Date(ep.ts).toLocaleString()}{ep.model ? ` · ${ep.model}` : ''}
                   </span>
                 </div>
-                {epEvents === null ? (
-                  <div className="dim small" style={{ paddingLeft: 8 }}>loading…</div>
-                ) : epEvents.length ? epEvents.map((e, i) => {
-                  const substrate = isSubstrateEvent({ phase: e.phase, message: e.message });
+                {(() => {
+                  // SET 51a — truncated checkpoint honesty (prior epochs only).
+                  const priorRec = !ep.isCurrent ? priorRunRecords[ep.id] : null;
+                  const ckptHeader = priorRec && isCheckpointedUnfinalized(priorRec)
+                    ? formatCheckpointHeader(priorRec.checkpointAt || priorRec.ts || ep.ts)
+                    : null;
                   return (
-                  <div
-                    key={`${ep.id}-${i}`}
-                    className={`logrow tone-${t1Tone(e)}${substrate ? ' substrate-mark' : ''}`}
-                  >
-                    <span className="logts">{relTime(epStart, e.ts)}</span>
-                    <span className="loglabel">
-                      {e.featureId ? `${e.featureId} · ` : ''}{displayPipelineMessage(e.message)}
-                    </span>
-                  </div>
+                    <>
+                      {ckptHeader ? (
+                        <div className="small tone-friction" style={{ paddingLeft: 8, marginBottom: 4 }}>
+                          {ckptHeader}
+                        </div>
+                      ) : null}
+                      {epEvents === null ? (
+                        <div className="dim small" style={{ paddingLeft: 8 }}>loading…</div>
+                      ) : epEvents.length ? epEvents.map((e, i) => {
+                        const substrate = isSubstrateEvent({ phase: e.phase, message: e.message });
+                        return (
+                        <div
+                          key={`${ep.id}-${i}`}
+                          className={`logrow tone-${t1Tone(e)}${substrate ? ' substrate-mark' : ''}`}
+                        >
+                          <span className="logts">{relTime(epStart, e.ts)}</span>
+                          <span className="loglabel">
+                            {e.featureId ? `${e.featureId} · ` : ''}{displayPipelineMessage(e.message)}
+                          </span>
+                        </div>
+                        );
+                      }) : !ckptHeader ? (
+                        <div
+                          className={`small${
+                            (!ep.isCurrent && missingPriorRecords[ep.id]) || (ep.isCurrent && !t1?.running)
+                              ? ' bad'
+                              : ' dim'
+                          }`}
+                          style={{ paddingLeft: 8 }}
+                        >
+                          {emptyPipelineLogLabel({
+                            isCurrent: !!ep.isCurrent,
+                            running: !!t1?.running,
+                            recordMissing: !!missingPriorRecords[ep.id],
+                          })}
+                        </div>
+                      ) : null}
+                    </>
                   );
-                }) : (
-                  <div
-                    className={`small${
-                      (!ep.isCurrent && missingPriorRecords[ep.id]) || (ep.isCurrent && !t1?.running)
-                        ? ' bad'
-                        : ' dim'
-                    }`}
-                    style={{ paddingLeft: 8 }}
-                  >
-                    {emptyPipelineLogLabel({
-                      isCurrent: !!ep.isCurrent,
-                      running: !!t1?.running,
-                      recordMissing: !!missingPriorRecords[ep.id],
-                    })}
-                  </div>
-                )}
+                })()}
               </div>
             );
           }) : (
@@ -1697,6 +1730,9 @@ export function App() {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [extStatus, setExtStatus] = useState<ExtStatus>('unknown');
   const [extBannerDismissed, setExtBannerDismissed] = useState(false);
+  // SET 50 — web runtime stale-bundle (dismiss until the next remote buildId).
+  const [remoteBuildId, setRemoteBuildId] = useState<string | null>(null);
+  const [dismissedRemoteBuildId, setDismissedRemoteBuildId] = useState<string | null>(null);
   const [controlOpen, setControlOpen] = useState(false);
   const [advancedMode, setAdvancedMode] = useState(false);
   const [supBanner, setSupBanner] = useState<string | null>(null);
@@ -1729,6 +1765,24 @@ export function App() {
       if (m?.autopilotDefault) setAutopilot(true);
     });
   }, [refreshMeta]);
+
+  // SET 50 — poll /version.json; silent on network failure.
+  useEffect(() => {
+    let stop = false;
+    const tick = async () => {
+      try {
+        const r = await fetch('/version.json', { cache: 'no-store' });
+        if (!r.ok || stop) return;
+        const parsed = parseWebVersion(await r.json());
+        if (!stop && parsed) setRemoteBuildId(parsed.buildId);
+      } catch {
+        /* silent — no network noise */
+      }
+    };
+    void tick();
+    const t = setInterval(() => { void tick(); }, STALE_BUNDLE_POLL_MS);
+    return () => { stop = true; clearInterval(t); };
+  }, []);
 
   // Meta polls so badge reflects provider Set Active without a full reload.
   useEffect(() => {
@@ -1980,6 +2034,12 @@ export function App() {
   const showExtBanner = !extBannerDismissed && (extStatus === 'absent' || extStatus === 'outdated');
   // SET 23b — app build version vs engine /api/meta version (stale client missing fields).
   const appBundleStale = !!(meta?.version && meta.version !== APP_VERSION);
+  // SET 50 — long-lived SPA tab holding a dead bundle after Pages deploy.
+  const showStaleBundle = shouldShowStaleBundleBanner({
+    selfBuildId: WEB_BUILD_ID,
+    remoteBuildId,
+    dismissedRemoteBuildId,
+  });
   const brandInner = (
     <>
       <img className="brandmark" src="/logo.svg" alt="RHA Wrapper" width="42" height="42" />
@@ -2035,6 +2095,29 @@ export function App() {
               App bundle is stale (UI {APP_VERSION}, engine {meta?.version}) — hard-reload this page
               {meta?.canonical ? ' after npm run build:web' : ''}.
             </span>
+          </div>
+        )}
+        {showStaleBundle && (
+          <div className="stalebanner" role="status">
+            <span>
+              {STALE_BUNDLE_BANNER}
+              {' — '}
+              <button
+                type="button"
+                className="stalebanner-reload"
+                onClick={() => { window.location.reload(); }}
+              >
+                Reload
+              </button>
+            </span>
+            <button
+              type="button"
+              className="stalebanner-x"
+              aria-label="Dismiss"
+              onClick={() => setDismissedRemoteBuildId(remoteBuildId)}
+            >
+              ×
+            </button>
           </div>
         )}
         {meta?.mock && (

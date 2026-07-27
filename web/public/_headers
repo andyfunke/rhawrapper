@@ -12,6 +12,11 @@
   Content-Type: application/json
   Cache-Control: public, max-age=0, must-revalidate
 
+# SET 50 — per-deploy build identity; polls must not stick on a stale id.
+/version.json
+  Content-Type: application/json
+  Cache-Control: public, max-age=0, must-revalidate
+
 # SET 42d — hashed build assets are content-addressed; cache forever.
 # Missing /assets/* must NOT be answered by the SPA (see functions/assets/).
 /assets/*
