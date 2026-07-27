@@ -39,15 +39,15 @@ function makeLlm(warmBody: string | null): LlmClient {
         // The warm-world draw — the whole point of the relay.
         return { cases: [{ name: req[0]!.name, kind: 'edge' as const, body: warmBody ?? '' }] };
       }
-      if (req.length === 1) {
-        // Cold single-target rescue also fails — forces the re-enqueue.
-        return { cases: [{ name: req[0]!.name, kind: 'edge' as const, body: '' }] };
-      }
+      // SET 71 per-node draws: cold fills succeed for "adds", fail for
+      // "zero" — forcing the re-enqueue regardless of batch shape.
+      const name = req[0]!.name;
       return {
-        cases: [
-          { name: 'adds', kind: 'behavior' as const, body: GOOD_A },
-          { name: 'zero', kind: 'edge' as const, body: '' },
-        ],
+        cases: [{
+          name,
+          kind: (name === 'zero' ? 'edge' : 'behavior') as 'edge' | 'behavior',
+          body: name === 'zero' ? '' : GOOD_A,
+        }],
       };
     },
   } as unknown as LlmClient;

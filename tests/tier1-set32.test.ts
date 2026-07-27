@@ -173,17 +173,13 @@ describe('SET 32b fill-loop audit — batch structure unchanged (parity with 1.7
 
     await runTier1Job({ prompt: 'p', llm, gates: { maxPasses: 1, stallLimit: 1, progressStall: 1 } });
 
-    // fixTestCases is called K=3 times per K-draw batch; N=4 → ceil(4/3)=2
-    // K-draw batches → 6 draws. There may be additional fallback/redraw
-    // batches after the K-draw cycle exhausts; parity means the K-draw
-    // structure itself is fixed at 3 × ceil(N/3).
-    // SET 64a — single-target rescue draws are tagged and excluded: the
-    // K-draw BATCH structure parity is what this audit pins.
+    // SET 71 — per-NODE K-draws (Andy 2026-07-27: "there should be 9"): the
+    // bounded unit of a K-draw batch is the CASE. N=4 planned holes × K=3
+    // candidates × 2 effort-floor cycles = 24 draws. Bundled batches (and
+    // their truncated empty tails) no longer exist.
     const kDrawCalls = calls.filter(c =>
       c.method === 'fixTestCases' && c.opts?.candidate?.k === 3 && !c.opts?.rescue);
-    // Effort floor of a leaf is 2 (base) — 2 cycles × ceil(4/3)=2 batches
-    // × K=3 = 12 draws total.
-    expect(kDrawCalls.length).toBe(12);
+    expect(kDrawCalls.length).toBe(24);
     // Every K-draw call has one of the three permutation temperatures.
     const temps = new Set(kDrawCalls.map(c => c.opts?.temperature));
     expect([...temps].sort()).toEqual([0.3, 0.7, 1]);

@@ -258,9 +258,10 @@ describe('SET 28b fill-attempt honesty — full pipeline', () => {
       expect(namingIdx).toBeGreaterThanOrEqual(0);
     }
 
-    // Both the K-draw batch and the structural fallback batch must be visible,
-    // each naming every case it targets.
-    expect(events.some(m => m === 'fill batch: targets ["processWidget", "negative amount throws"]')).toBe(true);
+    // SET 71 — per-NODE K-draws: each case gets its own named batch event;
+    // the structural fallback still bundles the leftovers.
+    expect(events.some(m => m === 'fill batch: targets ["processWidget"]')).toBe(true);
+    expect(events.some(m => m === 'fill batch: targets ["negative amount throws"]')).toBe(true);
     expect(events.some(m => m === 'fill batch: targets ["processWidget", "negative amount throws"] (fallback)')).toBe(true);
 
     void res;

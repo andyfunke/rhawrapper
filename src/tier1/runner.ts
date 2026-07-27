@@ -55,6 +55,7 @@ import {
 import type { HealedInstance } from './handlerCandidate';
 import {
   countMatchingTemplatesForPlan,
+  matchConsumableTemplate,
   encodeOutputCanonical,
   formatAttributionMissEvidence,
   formatClassKeyCoverageRule,
@@ -563,6 +564,33 @@ export async function runTier1Job(opts: {
   const bail = () => {
     if (opts.isCancelled?.()) throw new Error('cancelled by user');
   };
+  /** SET 71c — deterministic minimal contract from a function stub: red
+   * against a throwing stub BY CONSTRUCTION, and a real behavioral assertion
+   * (callable-without-throwing). The vacuous-abandonment breaker: one bad
+   * root suite must never fan dependency-uncovered across the tree. */
+  const buildDeterministicAnchor = (feature: { stubs?: { content: string }[] }): IRCaseGen | null => {
+    const stub = feature.stubs?.[0]?.content ?? '';
+    const m2 = /export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/.exec(stub);
+    if (!m2) return null;
+    const fnName = m2[1]!;
+    const params = m2[2]!.trim();
+    const args = params
+      ? params.split(',').map(p => {
+        const t = (p.split(':')[1] ?? '').trim().toLowerCase();
+        if (t.startsWith('number')) return '1';
+        if (t.startsWith('string')) return "'x'";
+        if (t.startsWith('boolean')) return 'true';
+        if (t.endsWith('[]')) return '[]';
+        return '{} as never';
+      }).join(', ')
+      : '';
+    return {
+      name: `${fnName} anchor (callable)`,
+      kind: 'behavior',
+      body: `expect(() => ${fnName}(${args})).not.toThrow();`,
+    };
+  };
+
   const emit = (phase: Tier1Event['phase'], featureId: string | null, message: string) => {
     const e: Tier1Event = { ts: new Date().toISOString(), phase, featureId, message };
     log.push(e);
@@ -749,12 +777,41 @@ export async function runTier1Job(opts: {
     emit('ir', feature.id,
       `plan: ${plan.cases.length} cases (${fill.templated} substrate-templated, ${fill.holes.length} model draws)`);
     for (const ev of fill.events) emit('ir', feature.id, ev);
-    // SET 34e — planner-unwired tripwire: 0 substrate-templated while corpus
-    // still holds ≥1 matching template for this feature's planned cases.
+    // SET 34e / 71b — planner-unwired tripwire, now CLOSING the gap it
+    // detects: a matched consumable template gets INSTANTIATED (0 tok), not
+    // reported-and-wasted. Only genuinely uninstantiable matches still trip.
     if (fill.templated === 0) {
       const unused = countMatchingTemplatesForPlan(plan.cases, feature.edgeCases);
       if (unused >= 1) {
-        noteEvidence('ir', feature.id, [formatPlannerBypass(unused)]);
+        const rescuedCases: IRCaseGen[] = [];
+        const remainingHoles: PlannedCase[] = [];
+        for (const h of fill.holes) {
+          const t = h.symbol ? matchConsumableTemplate(h) : null;
+          const body = t && h.symbol ? t.body.replace(/SYM/g, h.symbol) : '';
+          if (t && h.symbol && acceptCaseBody(body)) {
+            rescuedCases.push({
+              name: h.name, kind: h.kind, body,
+              clade: classifyCaseClade({ name: h.name, kind: h.kind, body }, h.symbol),
+            });
+            metrics.templatedCases++;
+            emit('ir', feature.id,
+              `templated ${h.name} via ${t.id} (planner-bypass closed, 0 tok)`);
+          } else {
+            remainingHoles.push(h);
+          }
+        }
+        if (rescuedCases.length) {
+          fill = {
+            ...fill,
+            cases: [...fill.cases, ...rescuedCases],
+            templated: fill.templated + rescuedCases.length,
+            holes: remainingHoles,
+          };
+        }
+        const stillUnused = countMatchingTemplatesForPlan(remainingHoles, feature.edgeCases);
+        if (stillUnused >= 1) {
+          noteEvidence('ir', feature.id, [formatPlannerBypass(stillUnused)]);
+        }
       }
     }
 
@@ -814,9 +871,13 @@ export async function runTier1Job(opts: {
         const bp = priorDropped.some(n => caseNamesMatch(n, b.name)) ? 0 : 1;
         return ap - bp;
       });
-    for (let i = 0; i < stillHoles.length; i += 3) {
+    // SET 71 — per-NODE K-draws (Andy, 2026-07-27: "there should be 9"): the
+    // bounded unit of a permutation batch is the CASE, not a 3-case bundle.
+    // Single-target draws land almost always; bundled tails truncate. Cost is
+    // 3× fill calls, bought deliberately for structural empty-tail immunity.
+    for (let i = 0; i < stillHoles.length; i += 1) {
       bail();
-      const batch = stillHoles.slice(i, i + 3);
+      const batch = stillHoles.slice(i, i + 1);
       // SET 28b — name every case this batch targets BEFORE drawing, so a
       // dropped case always has ≥1 attempt event naming it even if every
       // draw in the batch subsequently throws.
@@ -1011,69 +1072,10 @@ export async function runTier1Job(opts: {
     const have = new Set(trialParts.cases.map(c => c.name));
     let missing = plan.cases.filter(p => !have.has(p.name));
 
-    // SET 64a — empty-tail rescue. A case that EVERY candidate left empty is a
-    // deterministic condition (output-budget truncation), not a drop: single-
-    // target candidate batches — the highest-success draw shape on record —
-    // run BEFORE the weaker whole-suite fallback ever fires.
-    if (missing.length) {
-      for (const p of missing) {
-        bail();
-        const req = [{
-          name: p.name,
-          kind: p.kind,
-          errors: [
-            `Fill ONLY this ${p.kind} case.`,
-            'The previous batch returned this case EMPTY — produce the complete case body.',
-            'Prior case bodies withheld. Assert behavior — no existence-only checks.',
-          ],
-        }];
-        for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
-          const temp = PERMUTATION_TEMPS[ci]!;
-          metrics.permutationDraws++;
-          metrics.permCandidates++;
-          metrics.candidatesDrawn++;
-          metrics.fillCandidatesDrawn++;
-          fillDraws.set(p.name, (fillDraws.get(p.name) ?? 0) + 1);
-          let body = '';
-          try {
-            const fixed = await opts.llm.fixTestCases(
-              spec, feature, req, [], trialParts.imports,
-              {
-                temperature: temp,
-                candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length },
-                rescue: true,
-                // SET 70 disclosure — rescue draws are labeled as such in the
-                // llm-call log line, never disguised as plain fills.
-                purpose: `rescue fill: "${p.name}"`,
-              },
-            );
-            body = fixed.cases[0]?.body ?? '';
-          } catch { continue; }
-          if (!body.trim()) continue;
-          const syn = caseSyntaxErrors([{ name: p.name, body }])[0];
-          if (syn) {
-            const healedBody = healCaseBody(body, syn.error);
-            if (healedBody) { body = healedBody.body; metrics.mechanicalFixes++; }
-          }
-          if (!acceptCaseBody(body) || surfaceConformanceErrors(body, allowed).length) continue;
-          trialParts.cases.push({
-            name: p.name, kind: p.kind, body,
-            clade: classifyCaseClade({ name: p.name, kind: p.kind, body }),
-          });
-          have.add(p.name);
-          emit('ir', feature.id,
-            `case "${p.name}" filled by model (single-target rescue, candidate t=${temp})`);
-          break;
-        }
-        // SET 70 disclosure — a failed rescue names its outcome; silence is
-        // how call volume becomes unexplained.
-        if (!have.has(p.name)) {
-          emit('ir', feature.id,
-            `single-target rescue exhausted for "${p.name}" (${PERMUTATION_TEMPS.length} draws, none accepted)`);
-        }
-      }
-      missing = plan.cases.filter(p => !have.has(p.name));
-    }
+    // SET 71 — the SET 64a empty-tail rescue stage is SUPERSEDED: per-node
+    // K-draws are the primary fill shape now, so a missing case already had
+    // its own dedicated candidate batch; re-drawing here duplicated it.
+    // Missing cases flow to the fallback below, then SET 70 re-enqueue.
 
     // SET 2 — generateTests only as structural fallback.
     // Prefer plan-bound parts; content-only fixtures (MockLlm) freeze as-is
@@ -1155,7 +1157,8 @@ export async function runTier1Job(opts: {
       if ((metaloopCount.get(feature.id) ?? 1) <= 1 && !usedFallbackFill.has(feature.id)) {
         metrics.featuresFrozenWithoutRedraw++;
       }
-      emit('ir', feature.id, `frozen suite ${feature.testFile} (fixture fallback)`);
+      emit('ir', feature.id,
+        `frozen suite ${feature.testFile} (fixture fallback; ${plan.cases.length} planned)`);
       return { status: 'frozen' };
     }
 
@@ -1468,9 +1471,44 @@ export async function runTier1Job(opts: {
       }
       emit('ir', feature.id, formatBornRedEvent(br));
       if (!br.isRed) {
-        emit('ir', feature.id,
-          'born-red: suite still vacuous after surgery — freeze refused');
-        return { status: 'deferred', reason: 'born-red vacuous suite' };
+        // SET 71c — vacuous-abandonment breaker: freeze the deterministic
+        // anchor contract, re-enqueue the vacuous cases for the warm-world
+        // case-relay, keep the dependency tree covered.
+        let anchored = false;
+        const anchor = buildDeterministicAnchor(feature);
+        if (anchor) {
+          const anchorParts = { imports: parts.imports, cases: [anchor] };
+          const anchorAsm = assembleTestFile(feature, anchorParts.imports, anchorParts.cases);
+          const anchorContent = wireSuiteScaffoldImports(anchorAsm, feature.testFile, spec).content;
+          if (!validateSuiteShape(anchorContent).length && !suiteSyntaxError(anchorContent)) {
+            const anchorRun = await opts.runSuite(stubs, { path: feature.testFile, content: anchorContent });
+            if (scoreBornRed(anchorRun).isRed) {
+              let reqd = 0;
+              for (const c of parts.cases) {
+                if (endOfRunCaseStack.length < END_OF_RUN_STACK_CAP) {
+                  endOfRunCaseStack.push({
+                    featureId: feature.id, name: c.name, kind: c.kind as IRCaseGen['kind'],
+                    reason: 'vacuous at born-red — dropped (coverage reduced)',
+                  });
+                  metrics.reEnqueuedCases++;
+                  reqd++;
+                }
+              }
+              parts = anchorParts;
+              content = anchorContent;
+              brRun = anchorRun;
+              br = scoreBornRed(anchorRun);
+              anchored = true;
+              emit('ir', feature.id,
+                `born-red: deterministic anchor frozen ("${anchor.name}", 0 tok) — ${reqd} vacuous case(s) re-enqueued`);
+            }
+          }
+        }
+        if (!anchored) {
+          emit('ir', feature.id,
+            'born-red: suite still vacuous after surgery — freeze refused');
+          return { status: 'deferred', reason: 'born-red vacuous suite' };
+        }
       }
 
       // ── SET 66 — test-RHA at freeze ─────────────────────────────────────
@@ -1622,8 +1660,17 @@ export async function runTier1Job(opts: {
     if ((metaloopCount.get(feature.id) ?? 1) <= 1 && !usedFallbackFill.has(feature.id)) {
       metrics.featuresFrozenWithoutRedraw++;
     }
-    emit('ir', feature.id,
-      `frozen suite ${feature.testFile} (clades ${ratio.schemad}:${ratio.freeform}; aggregate ${metrics.cladeRatio})`);
+    // SET 71 — the freeze line states the fill ledger: planned vs filled vs
+    // unfilled (re-enqueued for the warm-world case-relay or dropped).
+    {
+      const planned = plan.cases.length;
+      const filled = parts.cases.length;
+      const unfilled = Math.max(0, planned - filled);
+      emit('ir', feature.id,
+        `frozen suite ${feature.testFile} (${planned} planned → ${filled} filled`
+        + `${unfilled ? `, ${unfilled} unfilled→re-enqueued` : ''}`
+        + `; clades ${ratio.schemad}:${ratio.freeform}; aggregate ${metrics.cladeRatio})`);
+    }
     return { status: 'frozen' };
   };
 

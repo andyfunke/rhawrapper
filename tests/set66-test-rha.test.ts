@@ -42,11 +42,14 @@ function makeLlm(rescueBody: string | null): LlmClient {
         // Freeze-gate redraw for the sick case.
         return { cases: [{ name: req[0]!.name, kind: 'edge' as const, body: rescueBody ?? '' }] };
       }
+      // SET 71 per-node draws: respond per requested case name.
+      const name = req[0]!.name;
       return {
-        cases: [
-          { name: 'adds', kind: 'behavior' as const, body: GOOD_A },
-          { name: 'zero', kind: 'edge' as const, body: SICK_B },
-        ],
+        cases: [{
+          name,
+          kind: (name === 'zero' ? 'edge' : 'behavior') as 'edge' | 'behavior',
+          body: name === 'zero' ? SICK_B : GOOD_A,
+        }],
       };
     },
   } as unknown as LlmClient;

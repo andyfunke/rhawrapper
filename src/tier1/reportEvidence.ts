@@ -227,7 +227,7 @@ function typesMatchLocal(sigTypes: string[], wanted: string[]): boolean {
  * Pure consumable-match mirror of testgen.matchTemplate (no substrate —
  * web UI must stay free of testExec). Soft buffer-only matches must NOT trip bypass.
  */
-function matchConsumableTemplate(planned: PlannedCase): TestgenTemplate | null {
+export function matchConsumableTemplate(planned: PlannedCase): TestgenTemplate | null {
   const structural = planned.cladeFamily ?? plannedCladeFamily(planned);
   if (structural === 'model-schema' || structural === 'uses-dep') {
     return TESTGEN_TEMPLATES.find(t => t.family === structural) ?? null;

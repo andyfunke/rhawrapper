@@ -114,7 +114,7 @@ describe('SET 40d born-red helpers', () => {
     expect(scoreBornRed(r).isRed).toBe(true);
   });
 
-  it('all-vacuous fixture suite never freezes', async () => {
+  it('all-vacuous suite freezes ONLY the deterministic anchor (SET 71c) — never a vacuous contract', async () => {
     const events: string[] = [];
     const spec = baseSpec();
     const res = await runTier1Job({
@@ -127,10 +127,21 @@ describe('SET 40d born-red helpers', () => {
       onEvent: e => events.push(e.message),
       gates: { irAttempts: 1, maxPasses: 1, stallLimit: 1, progressStall: 1 },
     });
-    expect(res.frozenTests).toHaveLength(0);
     expect(events.some(m => /^born-red check:/.test(m))).toBe(true);
-    expect(events.some(m => /freeze refused|vacuous/.test(m))).toBe(true);
     expect(VACUOUS_CASE_FINDING).toMatch(/no implementation/);
+    // SET 71c — the vacuous-abandonment breaker: the frozen contract is the
+    // deterministic anchor alone (red-by-construction); the vacuous model
+    // cases are re-enqueued, never frozen.
+    if (res.frozenTests.length) {
+      expect(events.some(m => /born-red: deterministic anchor frozen/.test(m))).toBe(true);
+      const suite = res.frozenTests[0]!.content;
+      expect(suite).toContain('not.toThrow');
+      expect(suite).not.toContain('expect(1).toBe(1);');
+      expect(res.metrics.reEnqueuedCases).toBeGreaterThanOrEqual(1);
+    } else {
+      // No derivable anchor (non-function stub) — the old never-freeze holds.
+      expect(events.some(m => /freeze refused|vacuous/.test(m))).toBe(true);
+    }
   });
 
   it('normal red suite freezes with born-red event', async () => {
