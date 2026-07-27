@@ -583,6 +583,8 @@ export type ArtifactVetMode = 'build' | 'full';
  *   ALLOWED so authenticate can attribute/heal. Probe deferred to substrate.
  * - `full` (reset / repair winner): lint + transpile-clean + module probe —
  *   a failed reset must not replace the incumbent with a crash-bomb.
+ * SET 47a — GATE_UNAVAILABLE (probe infra / CSP) fails OPEN: skip the probe
+ * check, never reject the candidate.
  * Returns a rejection reason or null when accepted.
  */
 export function vetArtifactWrite(
@@ -590,18 +592,34 @@ export function vetArtifactWrite(
   artifactWithCandidate: GeneratedFile[],
   mode: ArtifactVetMode = 'full',
 ): string | null {
+  return vetArtifactWriteDetailed(candidate, artifactWithCandidate, mode).reason;
+}
+
+export type ArtifactVetDetail = {
+  reason: string | null;
+  gateUnavailable?: boolean;
+};
+
+/** SET 47a — same as vetArtifactWrite but surfaces gateUnavailable for dim logs. */
+export function vetArtifactWriteDetailed(
+  candidate: GeneratedFile,
+  artifactWithCandidate: GeneratedFile[],
+  mode: ArtifactVetMode = 'full',
+): ArtifactVetDetail {
   const lint = dynamicEvalLint(candidate.content);
-  if (lint) return lint;
+  if (lint) return { reason: lint };
   const syn = suiteSyntaxError(candidate.content);
   if (syn) {
-    if (mode === 'build') return null; // SET 36b — placeholder-flagged, keep
-    return `transpile failed: ${syn.split('\n')[0]!.slice(0, 120)}`;
+    if (mode === 'build') return { reason: null }; // SET 36b — placeholder-flagged, keep
+    return { reason: `transpile failed: ${syn.split('\n')[0]!.slice(0, 120)}` };
   }
   if (mode === 'full') {
     const probe = probeModuleEval(artifactWithCandidate, candidate.path);
-    if (probe) return `module probe: ${probe.split('\n')[0]!.slice(0, 120)}`;
+    // SET 47a — infrastructure-unavailable → fail OPEN (never reject).
+    if (probe === GATE_UNAVAILABLE) return { reason: null, gateUnavailable: true };
+    if (probe) return { reason: `module probe: ${probe.split('\n')[0]!.slice(0, 120)}` };
   }
-  return null;
+  return { reason: null };
 }
 
 /**
@@ -613,9 +631,10 @@ export function vetArtifactWrites(
   candidates: GeneratedFile[],
   baseArtifact: GeneratedFile[],
   mode: ArtifactVetMode = 'full',
-): { ok: GeneratedFile[]; rejected: { path: string; reason: string }[] } {
+): { ok: GeneratedFile[]; rejected: { path: string; reason: string }[]; gateUnavailable?: boolean } {
   const ok: GeneratedFile[] = [];
   const rejected: { path: string; reason: string }[] = [];
+  let gateUnavailable = false;
   const candPaths = new Set(candidates.map(c => c.path));
   for (const c of candidates) {
     const trial = [
@@ -623,11 +642,56 @@ export function vetArtifactWrites(
       ...ok,
       c,
     ];
-    const reason = vetArtifactWrite(c, trial, mode);
-    if (reason) rejected.push({ path: c.path, reason });
+    const detail = vetArtifactWriteDetailed(c, trial, mode);
+    if (detail.gateUnavailable) gateUnavailable = true;
+    if (detail.reason) rejected.push({ path: c.path, reason: detail.reason });
     else ok.push(c);
   }
-  return { ok, rejected };
+  return { ok, rejected, gateUnavailable: gateUnavailable || undefined };
+}
+
+/**
+ * SET 47a — async vet using sandbox module probe when installed.
+ * Same fail-OPEN law for GATE_UNAVAILABLE.
+ */
+export async function vetArtifactWritesAsync(
+  candidates: GeneratedFile[],
+  baseArtifact: GeneratedFile[],
+  mode: ArtifactVetMode = 'full',
+): Promise<{ ok: GeneratedFile[]; rejected: { path: string; reason: string }[]; gateUnavailable?: boolean }> {
+  const ok: GeneratedFile[] = [];
+  const rejected: { path: string; reason: string }[] = [];
+  let gateUnavailable = false;
+  const candPaths = new Set(candidates.map(c => c.path));
+  for (const c of candidates) {
+    const trial = [
+      ...baseArtifact.filter(f => f.path !== c.path && !candPaths.has(f.path)),
+      ...ok,
+      c,
+    ];
+    const lint = dynamicEvalLint(c.content);
+    if (lint) { rejected.push({ path: c.path, reason: lint }); continue; }
+    const syn = suiteSyntaxError(c.content);
+    if (syn) {
+      if (mode === 'build') { ok.push(c); continue; }
+      rejected.push({ path: c.path, reason: `transpile failed: ${syn.split('\n')[0]!.slice(0, 120)}` });
+      continue;
+    }
+    if (mode === 'full') {
+      const probe = await probeModuleEvalAsync(trial, c.path);
+      if (probe === GATE_UNAVAILABLE) {
+        gateUnavailable = true;
+        ok.push(c);
+        continue;
+      }
+      if (probe) {
+        rejected.push({ path: c.path, reason: `module probe: ${probe.split('\n')[0]!.slice(0, 120)}` });
+        continue;
+      }
+    }
+    ok.push(c);
+  }
+  return { ok, rejected, gateUnavailable: gateUnavailable || undefined };
 }
 
 // ---------------------------------------------------------------------------
@@ -711,6 +775,19 @@ let programParseProbe: ProgramParseProbe | null = null;
 /** Install/clear the async parse probe (sandbox channel). Default null = sync Node path. */
 export function setProgramParseProbe(probe: ProgramParseProbe | null): void {
   programParseProbe = probe;
+}
+
+/**
+ * SET 47a — optional sandbox-channel module probe (same offscreen sandbox as parse).
+ * Assembled probe program in → null (clean) | crash msg | GATE_UNAVAILABLE.
+ */
+export type ModuleEvalProbe = (program: string) => Promise<string | null>;
+
+let moduleEvalProbe: ModuleEvalProbe | null = null;
+
+/** Install/clear the async module-eval probe (sandbox channel). */
+export function setModuleEvalProbe(probe: ModuleEvalProbe | null): void {
+  moduleEvalProbe = probe;
 }
 
 /** Return construct-time crash message for a file set, or null if `new Function` succeeds. */
@@ -951,11 +1028,8 @@ export function makeEvalSuiteRunner(): SuiteRunner {
   };
 }
 
-/**
- * SET 6a — probe one module (+ its dep closure from `files`) with no test.
- * Returns the eval crash message, or null if the module loads clean.
- */
-export function probeModuleEval(files: GeneratedFile[], targetPath: string): string | null {
+/** Assemble the self-contained module-probe program (shared by sync + sandbox). */
+export function assembleModuleProbeProgram(files: GeneratedFile[], targetPath: string): string {
   const key = targetPath.replace(/\.(ts|js)$/, '');
   const modules: string[] = [];
   const register = (path: string, source: string) => {
@@ -963,7 +1037,7 @@ export function probeModuleEval(files: GeneratedFile[], targetPath: string): str
     modules.push(registerModuleSource(k, transformModuleJs(path, source)));
   };
   for (const f of files) register(f.path, f.content);
-  const program = [
+  return [
     '"use strict";',
     HARNESS,
     RESOLVER,
@@ -989,6 +1063,15 @@ function __require(from, spec) {
   catch (e) { return e instanceof Error ? e.message : String(e); }
 };`,
   ].join('\n');
+}
+
+/**
+ * SET 6a — probe one module (+ its dep closure from `files`) with no test.
+ * Returns the eval crash message, or null if the module loads clean.
+ * SET 40a/47a — gate infra → GATE_UNAVAILABLE (never attributed to candidate).
+ */
+export function probeModuleEval(files: GeneratedFile[], targetPath: string): string | null {
+  const program = assembleModuleProbeProgram(files, targetPath);
   const g = globalThis as Record<string, unknown>;
   delete g.__RHA_PROBE__;
   try {
@@ -1002,6 +1085,31 @@ function __require(from, spec) {
   } finally {
     delete g.__RHA_PROBE__;
   }
+}
+
+/**
+ * SET 47a — async module probe. Uses sandbox channel when set; else sync path
+ * with GATE_UNAVAILABLE discrimination.
+ */
+export async function probeModuleEvalAsync(
+  files: GeneratedFile[],
+  targetPath: string,
+): Promise<string | null> {
+  const program = assembleModuleProbeProgram(files, targetPath);
+  if (moduleEvalProbe) {
+    try {
+      return await moduleEvalProbe(program);
+    } catch (e) {
+      return gateOrParseMessage(e);
+    }
+  }
+  return probeModuleEval(files, targetPath);
+}
+
+/** SET 47a — treat GATE_UNAVAILABLE as "probe skipped" (fail open). */
+export function probeErrOrNull(err: string | null): string | null {
+  if (err == null || err === GATE_UNAVAILABLE) return null;
+  return err;
 }
 
 /** Strip SET 35a/36a execution-position wrapper so probes can match program crashes. */
@@ -1030,7 +1138,7 @@ function sameCrashClass(a: string, b: string): boolean {
 export function probeWholeArtifactEval(files: GeneratedFile[]): string | null {
   for (const f of files) {
     if (/\.test\.(ts|js)$/.test(f.path)) continue;
-    const err = probeModuleEval(files, f.path);
+    const err = probeErrOrNull(probeModuleEval(files, f.path));
     if (err) return err;
   }
   return null;

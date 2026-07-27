@@ -649,14 +649,35 @@ export function aggregateInstallStats(
  * one project (root run founds the project; continuations share its id via
  * `projectId`). Pure filter + delegate to `aggregateInstallStats` — no
  * lifetime carry-over (that concept is install-wide, not per-project).
+ *
+ * SET 47g — in-flight epochs count toward project totalsRuns (never silent
+ * zeros while a live epoch is open). Live snapshots are thawed into a
+ * countable stand-in; install-wide aggregation still excludes raw `live`.
  */
 export function aggregateProjectStats(
   records: RunRecordLike[],
   projectId: string,
   opts?: { pricingAvailable?: boolean },
-): InstallStatsSummary {
+): InstallStatsSummary & { liveEpochInProgress?: boolean } {
   const filtered = records.filter(rec => !!rec && (rec.projectId || rec.id) === projectId);
-  return aggregateInstallStats(filtered, null, opts);
+  const live = filtered.filter(rec => !!(rec.live || rec.running));
+  const terminal = filtered.filter(rec => !(rec.live || rec.running));
+  if (live.length === 0) return aggregateInstallStats(terminal, null, opts);
+  const thawedLive: RunRecordLike[] = live.map((rec, i) => ({
+    ...rec,
+    live: false,
+    running: false,
+    id: rec.id ? `${rec.id}__inflight` : `inflight-${i}`,
+    projectId: rec.projectId || projectId,
+    // Countable without forcing a false terminal disposition in the grid:
+    // problems=0 + result → successful for the in-flight stand-in is OK for
+    // totalsRuns; UI labels the scope "epoch in progress" separately.
+    error: null,
+    problems: typeof rec.problems === 'number' ? rec.problems : 0,
+    result: rec.result ?? {},
+  }));
+  const merged = aggregateInstallStats([...terminal, ...thawedLive], null, opts);
+  return { ...merged, liveEpochInProgress: true };
 }
 
 const GRID_SPEC: {

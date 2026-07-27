@@ -263,7 +263,16 @@ export function classifyEventKind(input: {
   if (/^un-?parked —/.test(m)) return 'unparked';
   if (/vet[- ]accepted|artifact vet (accepted|clean)/i.test(m)) return 'vet-accepted';
   if (/gate.*clean|cross-suite consistency gate ✓/i.test(m)) return 'gate-clean';
-  if (/built \d+\/\d+ owned files/.test(m)) return 'built-files';
+  // SET 42h — built N/N = green win; built 0/N or partial K/N = friction.
+  {
+    const built = /^built (\d+)\/(\d+) owned files/.exec(m);
+    if (built) {
+      const k = Number(built[1]);
+      const n = Number(built[2]);
+      if (n > 0 && k === n) return 'built-files';
+      return 'rejected-draw'; // friction — incomplete / rejected build family
+    }
+  }
   if (/\d+\/\d+ passing/.test(m)) {
     const frac = /(\d+)\/(\d+) passing/.exec(m);
     if (frac && frac[1] === frac[2]) return 'auth-all-passing';
@@ -297,9 +306,10 @@ export function classifyEventKind(input: {
   if (/^buffer had templates:|^parse-poison incidents:|^solution-strata/i.test(m)) return 'evidence';
   if (/^hang:/i.test(m)) return 'hang';
   if (/stage-transition spacing applied/i.test(m)) return 'stage-transition';
-  if (/parse-gate unavailable/i.test(m)) return 'parse-gate-unavailable';
+  if (/parse-gate unavailable|module-probe unavailable/i.test(m)) return 'parse-gate-unavailable';
   if (/^born-red check:/i.test(m)) return 'born-red';
   if (/build phase failed:|build-failed/i.test(m)) return 'build-failed';
+  // SET 42h — build-phase notify lines stay dim (not green).
   if (/provenance|notify/i.test(m)) return /notify/i.test(m) ? 'notify' : 'provenance';
   if (/boundary violations dropped/i.test(m)) return 'deferral';
 
@@ -308,7 +318,7 @@ export function classifyEventKind(input: {
     case 'encode': return 'encoding';
     case 'gate': return 'phase';
     case 'ir': return 'plan';
-    case 'build': return 'build';
+    case 'build': return 'build'; // yellow operational
     case 'auth': return 'build';
     case 'rha': return 'rha-sweep';
     case 'done': return 'phase';

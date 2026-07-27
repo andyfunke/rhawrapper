@@ -32,10 +32,11 @@ import {
   dumpConcatenationSeams,
   dynamicEvalLint,
   findTranspilePlaceholders,
+  probeErrOrNull,
   probeModuleEval,
   probeWholeArtifactEval,
   suiteSyntaxError,
-  vetArtifactWrites,
+  vetArtifactWritesAsync,
   vetProgramParseAfterWriteAsync,
 } from './testExec';
 import type { SuiteRunner } from './testExec';
@@ -46,6 +47,7 @@ import {
   VACUOUS_CASE_FINDING,
 } from './bornRed';
 import { conformExportsToStubs } from './exportConformance';
+import { wireSuiteScaffoldImports } from './suiteScaffoldWire';
 import {
   promoteLessonsToHandlerCandidates,
 } from './handlerCandidate';
@@ -101,6 +103,7 @@ import {
   matchLessons,
   normalizeCrashSignature,
   polishParseCrashContent,
+  refusesImplRedrawForOwnedSymbol,
   refusesModelDraw,
   scanCapabilities,
   strategyOrderForClass,
@@ -490,6 +493,12 @@ export async function runTier1Job(opts: {
     if (parseGateUnavailableEmitted) return;
     parseGateUnavailableEmitted = true;
     emit(phase, featureId, 'parse-gate unavailable (CSP) — check skipped');
+  };
+  let moduleProbeUnavailableEmitted = false;
+  const noteModuleProbeUnavailable = (phase: Tier1Event['phase'], featureId: string | null) => {
+    if (moduleProbeUnavailableEmitted) return;
+    moduleProbeUnavailableEmitted = true;
+    emit(phase, featureId, 'module-probe unavailable (CSP) — check skipped');
   };
   /** SET 34 — record claim-bound evidence and mirror onto the event log. */
   const noteEvidence = (
@@ -953,6 +962,15 @@ export async function runTier1Job(opts: {
           return { status: 'deferred', reason: 'born-red vacuous suite' };
         }
       }
+      // SET 47b — freeze-time scaffold-owned free-ident → import (0 tok).
+      const wiredFx = wireSuiteScaffoldImports(fixtureContent, feature.testFile, spec);
+      fixtureContent = wiredFx.content;
+      if (wiredFx.injected.length) {
+        emit('ir', feature.id,
+          `suite scaffold-wire: injected ${wiredFx.injected.map(i => i.symbol).join(', ')} (0 tok)`);
+        metrics.mechanicalFixes += wiredFx.injected.length;
+        metrics.substrateFixes += wiredFx.injected.length;
+      }
       frozenTests.push({ path: feature.testFile, content: fixtureContent });
       frozenByFeature.set(feature.id, fixtureContent);
       emit('ir', feature.id, `frozen suite ${feature.testFile} (fixture fallback)`);
@@ -1249,6 +1267,15 @@ export async function runTier1Job(opts: {
     cladeSchemadTotal += ratio.schemad;
     cladeFreeformTotal += ratio.freeform;
     metrics.cladeRatio = `${cladeSchemadTotal}:${cladeFreeformTotal}`;
+    // SET 47b — freeze-time scaffold-owned free-ident → import (0 tok).
+    const wired = wireSuiteScaffoldImports(content, feature.testFile, spec);
+    content = wired.content;
+    if (wired.injected.length) {
+      emit('ir', feature.id,
+        `suite scaffold-wire: injected ${wired.injected.map(i => i.symbol).join(', ')} (0 tok)`);
+      metrics.mechanicalFixes += wired.injected.length;
+      metrics.substrateFixes += wired.injected.length;
+    }
     frozenTests.push({ path: feature.testFile, content });
     frozenByFeature.set(feature.id, content);
     if (parts) irPartsByFeature.set(feature.id, parts);
@@ -1418,7 +1445,8 @@ export async function runTier1Job(opts: {
     // SET 38a — whole-program parse after every accepted write.
     const owned = files.filter(f => feature.files.includes(f.path));
     const baseArt = [...built.values()];
-    const vetted = vetArtifactWrites(owned, baseArt, 'build');
+    const vetted = await vetArtifactWritesAsync(owned, baseArt, 'build');
+    if (vetted.gateUnavailable) noteModuleProbeUnavailable('build', feature.id);
     for (const r of vetted.rejected) {
       emit('build', feature.id, `build draw rejected: ${r.reason} in ${r.path}`);
     }
@@ -1444,8 +1472,13 @@ export async function runTier1Job(opts: {
       .map(p => built.get(p))
       .filter((f): f is GeneratedFile => f != null);
     if (ownedBuilt.length) {
-      const conformed = conformExportsToStubs(ownedBuilt, feature.stubs);
+          const conformed = conformExportsToStubs(ownedBuilt, feature.stubs);
+      // SET 47e — one emit per symbol×file (conform already dedupes fixes).
+      const seenConform = new Set<string>();
       for (const fx of conformed.fixes) {
+        const k = `${fx.path}\0${fx.note}`;
+        if (seenConform.has(k)) continue;
+        seenConform.add(k);
         emit('build', feature.id, `export-conformance: ${fx.note} (0 tok)`);
         metrics.mechanicalFixes++;
         metrics.substrateFixes++;
@@ -1812,12 +1845,12 @@ export async function runTier1Job(opts: {
             // Suite paths aren't in the impl registry — probe them against the
             // full program set (frozen suite as target module) instead.
             if (fx.path === sample.testFile) continue;
-            if (probeModuleEval(probeSet, fx.path)) { probeFailed = true; break; }
+            if (probeErrOrNull(probeModuleEval(probeSet, fx.path))) { probeFailed = true; break; }
           }
         } else {
           for (const fx of toApply) {
             if (fx.path === sample.testFile) continue;
-            if (probeModuleEval(probeSet, fx.path)) { probeFailed = true; break; }
+            if (probeErrOrNull(probeModuleEval(probeSet, fx.path))) { probeFailed = true; break; }
           }
         }
         if (probeFailed) {
@@ -1934,7 +1967,7 @@ export async function runTier1Job(opts: {
                   const err = probeWholeArtifactEval(probeSet);
                   if (err && /has already been declared/i.test(err)) probeOk = false;
                   for (const fx of toApply) {
-                    if (probeModuleEval(probeSet, fx.path)) { probeOk = false; break; }
+                    if (probeErrOrNull(probeModuleEval(probeSet, fx.path))) { probeOk = false; break; }
                   }
                 }
                 if (probeOk) {
@@ -2066,13 +2099,19 @@ export async function runTier1Job(opts: {
           const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
           // SET 43c — conform exports to stubs before vet/measure.
           const conformed = conformExportsToStubs(owned, feature.stubs);
+          const seenConformRha = new Set<string>();
           for (const fx of conformed.fixes) {
+            const k = `${fx.path}\0${fx.note}`;
+            if (seenConformRha.has(k)) continue;
+            seenConformRha.add(k);
             emit('rha', feature.id, `export-conformance: ${fx.note} (0 tok)`);
             metrics.mechanicalFixes++;
             metrics.substrateFixes++;
           }
           const ownedConformed = conformed.files;
-          const { ok, rejected } = vetArtifactWrites(ownedConformed, base);
+          // SET 47a — async vet + GATE_UNAVAILABLE fail-open (sandbox when wired).
+          const { ok, rejected, gateUnavailable } = await vetArtifactWritesAsync(ownedConformed, base);
+          if (gateUnavailable) noteModuleProbeUnavailable('rha', feature.id);
           for (const r of rejected) {
             emit('rha', feature.id, `${applyOpts.label ?? 'draw'} rejected: ${r.reason} in ${r.path}`);
           }
@@ -2245,11 +2284,11 @@ export async function runTier1Job(opts: {
                 const err = probeWholeArtifactEval(probeSet);
                 if (err && /has already been declared/i.test(err)) probeFailed = true;
                 for (const fx of toApply) {
-                  if (probeModuleEval(probeSet, fx.path)) { probeFailed = true; break; }
+                  if (probeErrOrNull(probeModuleEval(probeSet, fx.path))) { probeFailed = true; break; }
                 }
               } else {
                 for (const fx of toApply) {
-                  if (probeModuleEval(probeSet, fx.path)) { probeFailed = true; break; }
+                  if (probeErrOrNull(probeModuleEval(probeSet, fx.path))) { probeFailed = true; break; }
                 }
               }
               if (probeFailed) {
@@ -2525,6 +2564,12 @@ export async function runTier1Job(opts: {
               `repair skipped: ${focusKey} is mechanical-only (0 model draws)`);
             return;
           }
+          // SET 47b — scaffold-owned undefined-symbol → suite-import surgery only.
+          if (focusKey && refusesImplRedrawForOwnedSymbol(focusKey, spec)) {
+            emit('rha', feature.id,
+              `repair skipped: ${focusKey} is suite-scaffold-owned (0 impl draws)`);
+            return;
+          }
 
           // SET 36e — after 2 consecutive no-improvement passes on the same
           // finding, escalate batch structure before another identical pass.
@@ -2772,10 +2817,11 @@ export async function runTier1Job(opts: {
                 attemptLabel: 'pass',
               },
             );
-            // SET 36c — full vet gate (transpile + probe + 35b lint).
+            // SET 36c / 47a — full vet gate; GATE_UNAVAILABLE fails OPEN.
             const owned = fresh.filter(f => feature.files.includes(f.path));
             const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
-            const { rejected } = vetArtifactWrites(owned, base);
+            const { rejected, gateUnavailable } = await vetArtifactWritesAsync(owned, base);
+            if (gateUnavailable) noteModuleProbeUnavailable('rha', feature.id);
             if (rejected.length) {
               const r0 = rejected[0]!;
               emit('rha', feature.id,

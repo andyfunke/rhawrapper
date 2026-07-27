@@ -1108,8 +1108,11 @@ async function handle(msg, sender) {
     // key material.
     case 'tier1:meta': {
       const activeP = vault?.providers.find(pr => pr.id === vault.activeProviderId) ?? null;
+      // SET 47d — always report the RUNNING extension's manifest version.
+      const vaultVersion = chrome.runtime.getManifest().version;
       return {
         unlocked: !!vault,
+        vaultVersion,
         active: activeP ? {
           name: activeP.name,
           type: activeP.type,

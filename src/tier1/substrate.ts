@@ -143,6 +143,20 @@ export function refusesModelDraw(classKey: string | undefined | null): boolean {
   return MOCK_API_CLASSKEY_RE.test(classKey) || classKey === 'empty-draw';
 }
 
+/**
+ * SET 47b — scaffold-owned `undefined-symbol|<sym>` never burns impl redraws.
+ * Suite-import surgery (freeze / mechanical) is the only licensed fix.
+ */
+export function refusesImplRedrawForOwnedSymbol(
+  classKey: string | undefined | null,
+  spec: FeatureSpec,
+): boolean {
+  if (!classKey || !/^undefined-symbol\|/.test(classKey)) return false;
+  const sym = classKey.slice('undefined-symbol|'.length);
+  if (!sym || sym === 'jest' || sym === 'fn') return false;
+  return ownerFileForSymbol(spec, sym) != null;
+}
+
 /** SET 37d — empty draws never count as attempts in drop messaging. */
 export function formatEmptyDraws(n: number): string {
   const k = Math.max(0, Math.floor(n));
@@ -1010,19 +1024,32 @@ export function attemptMechanicalFix(
         reason: 'mock-API mechanical only — harness binds fn→vi.fn (Stream B); never model',
       };
     }
-    const exporters = artifact
-      .filter(f =>
-        new RegExp(`export (?:async )?(?:function|class|const|interface|type|enum)\\s+${sym}\\b`).test(f.content))
-      .sort((a, b) => keyOf(a.path).localeCompare(keyOf(b.path)));
+    // SET 47c — resolve exporter via ownership FIRST (unique by construction),
+    // then unique content exporter, then 43a K-select for genuine ties.
+    const ownerPath = ownerFileForSymbol(spec, sym);
+    let exporters: GeneratedFile[] = [];
+    if (ownerPath) {
+      const owner = everything.find(f =>
+        keyOf(f.path) === keyOf(ownerPath) || f.path === ownerPath)
+        ?? artifact.find(f => keyOf(f.path) === keyOf(ownerPath) || f.path === ownerPath);
+      if (owner) exporters = [owner];
+    }
+    if (exporters.length === 0) {
+      exporters = artifact
+        .filter(f =>
+          new RegExp(`export (?:async )?(?:function|class|const|interface|type|enum)\\s+${sym}\\b`).test(f.content))
+        .sort((a, b) => keyOf(a.path).localeCompare(keyOf(b.path)));
+    }
     if (exporters.length === 0) {
       return { fix: null, status: 'refused', reason: 'symbol not exported uniquely' };
     }
     const exporterPaths = new Set(exporters.map(e => e.path));
-    const users = artifact
+    // SET 47b/47c — import sites include the suite (scaffold-owned free idents).
+    const users = everything
       .filter(f =>
         !exporterPaths.has(f.path)
         && new RegExp(`\\b${sym}\\b`).test(f.content)
-        && !new RegExp(`import\\s*(?:type\\s*)?{[^}]*\\b${sym}\\b[^}]*}`).test(f.content))
+        && !new RegExp(`import\\s*(?:type\\s*)?\\{[^}]*\\b${sym}\\b[^}]*\\}`).test(f.content))
       .sort((a, b) => keyOf(a.path).localeCompare(keyOf(b.path)));
     if (users.length === 0) {
       return { fix: null, status: 'refused', reason: 'no unique import site' };
@@ -1045,6 +1072,7 @@ export function attemptMechanicalFix(
         });
       }
     }
+    // SET 47c — 43a-eligible refusals MUST surface candidateSites (tripwire).
     if (impCands.length > MECHANICAL_PERM_CAP) {
       const why = exporters.length > 1 && users.length > 1
         ? 'ambiguous exporter×import site'
@@ -1055,6 +1083,7 @@ export function attemptMechanicalFix(
         fix: null,
         status: 'refused',
         reason: `${why} (>4 candidates: ${impCands.length})`,
+        candidateSites: impCands.map(c => c.fix.path),
       };
     }
     const picked = selectMechanicalCandidate(impCands, c => ({
@@ -1074,6 +1103,7 @@ export function attemptMechanicalFix(
         reason: picked.reason.includes('tie')
           ? `${prefix} (${picked.reason})`
           : picked.reason,
+        candidateSites: impCands.map(c => c.fix.path),
       };
     }
     return { status: 'fixed', fix: picked.winner.fix };

@@ -571,6 +571,8 @@ interface ExtRuntime {
   active: { name: string; type: string; model: string; baseURL?: string; mode: string } | null;
   running: boolean;
   hasResult: boolean;
+  /** SET 47d — chrome.runtime.getManifest().version from the LIVE SW. */
+  vaultVersion?: string;
 }
 
 interface Tier1Metrics {
@@ -656,6 +658,8 @@ interface Tier1Status {
   projectId?: string | null;
   corpus?: { appVersion?: string; generatedAt?: string; offline?: boolean; error?: string } | null;
   contractVersion?: string | null;
+  /** SET 47d — running extension manifest version (from SW getManifest). */
+  vaultVersion?: string | null;
   events: { ts: string; phase: string; featureId: string | null; message: string }[];
   error?: string | null;
   hasResult?: boolean;
@@ -1433,7 +1437,12 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
               <div className="cardhead">
                 <b style={{ fontSize: 12.5 }}>this project</b>
                 <span className="dim small">
-                  {projectStats.totalsRuns} epoch{projectStats.totalsRuns === 1 ? '' : 's'} in this project
+                  {projectStats.liveEpochInProgress && projectStats.totalsRuns <= 1
+                    ? 'epoch in progress'
+                    : `${projectStats.totalsRuns} epoch${projectStats.totalsRuns === 1 ? '' : 's'} in this project`}
+                  {projectStats.liveEpochInProgress && projectStats.totalsRuns > 1
+                    ? ' · epoch in progress'
+                    : ''}
                 </span>
               </div>
               <MetricsGridTable
@@ -1787,7 +1796,14 @@ export function App() {
     let stop = false;
     const tick = () => {
       void extSendMessage<ExtRuntime>({ action: 'tier1:meta' })
-        .then(r => { if (!stop) setExtRt(r); })
+        .then(r => {
+          if (stop) return;
+          setExtRt(r);
+          // SET 47d — keep page-level identity in lockstep with the live SW.
+          if (r?.vaultVersion) {
+            window.__RHA_EXT__ = { ...window.__RHA_EXT__, version: r.vaultVersion };
+          }
+        })
         .catch(() => { if (!stop) setExtRt(null); });
       void extSendMessage<{ runs: typeof webRuns }>({ action: 'tier1:runs' })
         .then(r => { if (!stop) setWebRuns(r.runs ?? []); })
@@ -1976,15 +1992,22 @@ export function App() {
   const op2 = meta?.providers?.operators?.[1];
   const supProv = meta?.providers?.supervisor;
   const showTwoAgents = !!(advancedMode && supProv?.connected && opProv?.connected);
+  // SET 47d — vault label from the LIVE extension (meta/status), never a stale
+  // one-shot hydrate that can lag a just-swapped vault.
+  const liveVaultVersion = extRt?.vaultVersion || t1?.vaultVersion || window.__RHA_EXT__?.version || null;
 
   return (
     <div className="shell">
       <aside className="side">
-        {meta?.canonical ? (
-          <a className="brand" href="/landing.html" title="RHA Wrapper — about">{brandInner}</a>
-        ) : (
-          <div className="brand brand-inert" title="RHA Wrapper">{brandInner}</div>
-        )}
+        {/* SET 47f — brand always links home/about (same-tab). */}
+        <a
+          className="brand"
+          href={aboutHref}
+          title="RHA Wrapper — about"
+          {...(external ? { target: '_blank', rel: 'noreferrer' } : {})}
+        >
+          {brandInner}
+        </a>
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
         {showExtBanner && (
           <div className="extbanner" role="status">
@@ -2233,10 +2256,10 @@ export function App() {
           >admin</a>
           <span>·</span>
           <a href="https://polyformproject.org/licenses/shield/1.0.0" target="_blank" rel="noreferrer">PolyForm Shield 1.0.0</a>
-          {meta?.version ? (
+          {liveVaultVersion ? (
+            <><span>·</span><span className="footver" title="Provider Vault extension version (live)">vault {liveVaultVersion}</span></>
+          ) : meta?.version ? (
             <><span>·</span><span className="footver">{meta.version}</span></>
-          ) : window.__RHA_EXT__?.version ? (
-            <><span>·</span><span className="footver" title="Provider Vault extension version">vault {window.__RHA_EXT__.version}</span></>
           ) : null}
         </div>
       </aside>

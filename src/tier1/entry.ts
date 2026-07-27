@@ -19,11 +19,20 @@ export {
   buildTestProgram,
   makeEvalSuiteRunner,
   setProgramParseProbe,
+  setModuleEvalProbe,
   GATE_UNAVAILABLE,
   vetProgramParseAfterWriteAsync,
+  vetArtifactWritesAsync,
   programParseErrorAsync,
+  probeModuleEvalAsync,
+  probeErrOrNull,
 } from './testExec';
-export type { SuiteRunner, SuiteRunResult, ProgramParseProbe } from './testExec';
+export type { SuiteRunner, SuiteRunResult, ProgramParseProbe, ModuleEvalProbe } from './testExec';
+export {
+  wireSuiteScaffoldImports,
+  scaffoldOwnershipMap,
+  isScaffoldOwnedSymbol,
+} from './suiteScaffoldWire';
 export { LocalLlmClient } from '../core/localLlm';
 export type { FeatureSpec, GeneratedFile, LlmClient } from '../core/types';
 export { HARNESS_CONTRACT_SYSTEM, composeEncodePrompt } from '../core/prompts';
@@ -39,6 +48,8 @@ export {
   scanTopLevelDeclarations,
   ownerFileForSymbol,
   stripTopLevelDecl,
+  refusesModelDraw,
+  refusesImplRedrawForOwnedSymbol,
 } from './substrate';
 export type {
   CapabilityHit,

@@ -8,6 +8,7 @@
  * Message types:
  *   rha-run-suite  — execute full suite program (existing)
  *   rha-parse-probe — construct-only `new Function(program)` parse gate (SET 40a)
+ *   rha-module-probe — execute module-probe program; return __RHA_PROBE__ result (SET 47a)
  */
 window.addEventListener('message', async (ev) => {
   const d = ev.data;
@@ -27,6 +28,28 @@ window.addEventListener('message', async (ev) => {
       }
     }
     ev.source.postMessage({ type: 'rha-parse-result', id: d.id, error }, '*');
+    return;
+  }
+
+  // SET 47a — module probe: construct + run __RHA_PROBE__ (sandbox allows eval).
+  if (d.type === 'rha-module-probe') {
+    let error = null;
+    try {
+      delete globalThis.__RHA_PROBE__;
+      // eslint-disable-next-line no-new-func
+      new Function(d.program)();
+      const probe = globalThis.__RHA_PROBE__;
+      error = typeof probe === 'function' ? probe() : 'probe did not define __RHA_PROBE__';
+    } catch (e) {
+      if (e instanceof EvalError || /unsafe-eval/i.test(e instanceof Error ? e.message : String(e))) {
+        error = 'GATE_UNAVAILABLE';
+      } else {
+        error = e instanceof Error ? e.message : String(e);
+      }
+    } finally {
+      delete globalThis.__RHA_PROBE__;
+    }
+    ev.source.postMessage({ type: 'rha-module-result', id: d.id, error }, '*');
     return;
   }
 

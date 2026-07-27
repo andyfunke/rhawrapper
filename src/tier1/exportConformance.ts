@@ -653,5 +653,15 @@ export function conformExportsToStubs(
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([path, content]) => ({ path, content }));
 
-  return { files: outFiles, fixes };
+  // SET 47e — one note per symbol×file (multi-pass must not spam the log).
+  const seenNotes = new Set<string>();
+  const dedupedFixes: { path: string; note: string }[] = [];
+  for (const fx of fixes) {
+    const k = `${normPath(fx.path)}\0${fx.note}`;
+    if (seenNotes.has(k)) continue;
+    seenNotes.add(k);
+    dedupedFixes.push(fx);
+  }
+
+  return { files: outFiles, fixes: dedupedFixes };
 }

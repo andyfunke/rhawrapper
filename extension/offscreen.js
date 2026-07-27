@@ -65,6 +65,8 @@ function cloneSafeForPersist(value) {
 }
 
 function buildRunRecord() {
+  // SET 47g — projectId must survive cloneSafe + persist (root = run id).
+  const projectId = tier1.projectId || tier1.id || null;
   return {
     id: tier1.id,
     ts: new Date().toISOString(),
@@ -77,7 +79,7 @@ function buildRunRecord() {
     prompt: tier1.prompt,
     model: tier1.model,
     mode: tier1.mode || 'rha',
-    projectId: tier1.projectId,
+    projectId,
     parentId: tier1.parentId,
     events: tier1.events,
     corpus: tier1.corpus,
@@ -198,6 +200,34 @@ function sandboxParseProbe(program) {
     };
     window.addEventListener('message', onMsg);
     frame.contentWindow.postMessage({ type: 'rha-parse-probe', id, program }, '*');
+  });
+}
+
+/**
+ * SET 47a — module-eval probe in the sandbox (CSP allows eval there).
+ * Returns null on clean load, crash message, or GATE_UNAVAILABLE.
+ */
+function sandboxModuleProbe(program) {
+  return new Promise((resolve) => {
+    const frame = document.getElementById('rha-sandbox');
+    if (!frame?.contentWindow) {
+      resolve('GATE_UNAVAILABLE');
+      return;
+    }
+    const id = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      window.removeEventListener('message', onMsg);
+      resolve('GATE_UNAVAILABLE');
+    }, 15_000);
+    const onMsg = (ev) => {
+      const d = ev.data;
+      if (!d || d.type !== 'rha-module-result' || d.id !== id) return;
+      clearTimeout(timer);
+      window.removeEventListener('message', onMsg);
+      resolve(d.error == null ? null : String(d.error));
+    };
+    window.addEventListener('message', onMsg);
+    frame.contentWindow.postMessage({ type: 'rha-module-probe', id, program }, '*');
   });
 }
 
@@ -366,9 +396,13 @@ async function tier1Run(payload) {
     : prompt;
   try {
     const mod = await tier1Module();
-    // SET 40a — route program-parse probes through the sandbox (offscreen CSP forbids new Function).
+    // SET 40a / 47a — route parse + module probes through the sandbox
+    // (offscreen CSP forbids new Function).
     if (typeof mod.setProgramParseProbe === 'function') {
       mod.setProgramParseProbe(sandboxParseProbe);
+    }
+    if (typeof mod.setModuleEvalProbe === 'function') {
+      mod.setModuleEvalProbe(sandboxModuleProbe);
     }
     const usage = [];
     tier1.usage = usage;
@@ -641,9 +675,12 @@ async function tier1Handle(msg) {
         metrics,
         cost: tier1.cost,
         counterfactual: tier1.counterfactual,
-        projectId: tier1.projectId,
+        // SET 47g — always bind projectId (root founds project = run id).
+        projectId: tier1.projectId || tier1.id || null,
         corpus: tier1.corpus,
         contractVersion: tier1.contractVersion || tier1.result?.contractVersion || null,
+        // SET 47d — running vault version from the extension that owns this doc.
+        vaultVersion: chrome.runtime.getManifest().version,
         // Full history — the log is the audit trail; never window it.
         events: tier1.events,
         totalEvents: tier1.events.length,
