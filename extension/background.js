@@ -879,6 +879,11 @@ void (async () => {
     await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   } catch { /* older Chromium — ignore */ }
   await loadPrefs();
+  // SET 56a — sweep phantom "running" records against offscreen live truth.
+  try {
+    const live = await queryTier1Live();
+    await sweepStaleRunning(live.liveId);
+  } catch { /* storage / offscreen unavailable at boot */ }
 })();
 
 async function lockVault() {
@@ -1184,6 +1189,12 @@ async function handle(msg, sender) {
       return forwardTier1({ action: 'tier1:status' });
     }
 
+    // SET 56a — single source of live truth: offscreen in-memory runtime ONLY.
+    // Never derive from stored records. No offscreen → not running.
+    case 'tier1:live': {
+      return queryTier1Live();
+    }
+
     // Run persistence lives HERE: offscreen documents have no chrome.storage.
     // The offscreen runtime posts the finished record via tier1:persist.
 
@@ -1373,6 +1384,9 @@ async function handle(msg, sender) {
     }
 
     case 'tier1:runs': {
+      // SET 56a — sweep zombies before listing so the viewer never sees phantoms.
+      const live = await queryTier1Live();
+      await sweepStaleRunning(live.liveId);
       const { tier1Runs = [] } = await chrome.storage.local.get('tier1Runs');
       return { runs: tier1Runs };
     }
@@ -1471,6 +1485,121 @@ async function handle(msg, sender) {
 }
 
 const OFFSCREEN_URL = 'offscreen.html';
+
+// SET 56a — must match src/tier1/sweepStaleRunning.ts (SW imports nothing).
+const SWEEP_STALE_MSG =
+  'interrupted — swept as stale (no live job, checkpoint aged out)';
+const SWEEP_AGE_MS = 120_000;
+
+function sweepToMs(v) {
+  if (v == null || v === '') return 0;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  const n = Date.parse(String(v));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function isZombieRunningRec(rec, liveId, nowMs) {
+  const statusUnset = rec.status == null;
+  const looksRunning =
+    rec.status === 'running'
+    || rec.running === true
+    || (rec.finalized !== true && statusUnset);
+  if (!looksRunning) return false;
+  if (liveId != null && rec.id === liveId) return false;
+  const ageAnchor = Math.max(sweepToMs(rec.checkpointAt ?? 0), sweepToMs(rec.ts));
+  return nowMs - ageAnchor > SWEEP_AGE_MS;
+}
+
+/**
+ * SET 56a — classify + convert stale non-live "running" records to interrupted.
+ * Idempotent. Derives liveId from the caller (offscreen truth), never storage.
+ */
+async function sweepStaleRunning(liveId) {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const all = await chrome.storage.local.get(null);
+  const tier1Runs = Array.isArray(all.tier1Runs) ? all.tier1Runs : [];
+  const updates = {};
+  let listDirty = false;
+  const nextList = tier1Runs.map(entry => {
+    const key = `tier1Run:${entry.id}`;
+    const full = all[key] || entry;
+    if (!isZombieRunningRec(full, liveId, nowMs)) return entry;
+    const events = Array.isArray(full.events) ? full.events.slice() : [];
+    if (!events.some(e => e && e.message === SWEEP_STALE_MSG)) {
+      events.push({
+        ts: nowIso,
+        phase: 'done',
+        featureId: null,
+        message: SWEEP_STALE_MSG,
+      });
+    }
+    const swept = {
+      ...full,
+      status: 'interrupted',
+      running: false,
+      finalized: true,
+      sweptAt: nowIso,
+      events,
+    };
+    updates[key] = swept;
+    listDirty = true;
+    return {
+      ...entry,
+      status: 'interrupted',
+      problems: entry.problems ?? swept.problems ?? null,
+      error: entry.error ?? swept.error ?? null,
+    };
+  });
+  // Also sweep orphan full records not present in the index (rare).
+  for (const key of Object.keys(all)) {
+    if (!key.startsWith('tier1Run:')) continue;
+    if (updates[key]) continue;
+    const full = all[key];
+    if (!full || !full.id) continue;
+    if (!isZombieRunningRec(full, liveId, nowMs)) continue;
+    const events = Array.isArray(full.events) ? full.events.slice() : [];
+    if (!events.some(e => e && e.message === SWEEP_STALE_MSG)) {
+      events.push({
+        ts: nowIso,
+        phase: 'done',
+        featureId: null,
+        message: SWEEP_STALE_MSG,
+      });
+    }
+    updates[key] = {
+      ...full,
+      status: 'interrupted',
+      running: false,
+      finalized: true,
+      sweptAt: nowIso,
+      events,
+    };
+  }
+  if (listDirty) updates.tier1Runs = nextList;
+  if (Object.keys(updates).length) await chrome.storage.local.set(updates);
+}
+
+/** SET 56a — live truth from offscreen only; never creates the document. */
+async function queryTier1Live() {
+  try {
+    if (typeof chrome.runtime.getContexts === 'function') {
+      const ctxs = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+      if (!ctxs.length) return { liveId: null, running: false };
+    }
+    const st = await chrome.runtime.sendMessage({
+      action: 'tier1:status',
+      target: 'offscreen-tier1',
+    });
+    const running = !!st?.running;
+    return {
+      liveId: running && st?.id ? String(st.id) : null,
+      running,
+    };
+  } catch {
+    return { liveId: null, running: false };
+  }
+}
 
 async function ensureOffscreen() {
   try {

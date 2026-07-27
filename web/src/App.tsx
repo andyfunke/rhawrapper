@@ -655,6 +655,58 @@ interface Tier1Status {
   error?: string | null;
   hasResult?: boolean;
   summary?: { title: string; features: number; suites: number; problems: string[] } | null;
+  /** SET 51 / 56a — viewer honesty fields from tier1:record. */
+  status?: string | null;
+  checkpointAt?: string | null;
+  finalized?: boolean;
+  vaultVersion?: string | null;
+}
+
+/** SET 56a — static Tier1Status from a stored record (non-live selection). */
+function tier1StatusFromRecord(rec: {
+  id?: string;
+  ts?: string;
+  model?: string | null;
+  events?: Tier1Status['events'];
+  mode?: string | null;
+  problems?: string[] | null;
+  error?: string | null;
+  metrics?: Tier1Metrics | null;
+  cost?: RunCostSnapshot | null;
+  projectId?: string | null;
+  status?: string | null;
+  checkpointAt?: string | null;
+  finalized?: boolean;
+  running?: boolean;
+  prompt?: string | null;
+  contractVersion?: string | null;
+}): Tier1Status {
+  const problems = Array.isArray(rec.problems) ? rec.problems : [];
+  return {
+    running: false,
+    id: rec.id ?? null,
+    startedAt: rec.ts ?? null,
+    prompt: rec.prompt ?? null,
+    model: rec.model ?? null,
+    mode: (rec.mode as Tier1Status['mode']) || 'rha',
+    metrics: rec.metrics ?? null,
+    cost: rec.cost ?? null,
+    projectId: rec.projectId ?? rec.id ?? null,
+    events: Array.isArray(rec.events) ? rec.events : [],
+    totalEvents: Array.isArray(rec.events) ? rec.events.length : 0,
+    error: rec.error ?? null,
+    hasResult: problems.length === 0 && !rec.error,
+    summary: {
+      title: '',
+      features: 0,
+      suites: 0,
+      problems,
+    },
+    status: rec.status ?? null,
+    checkpointAt: rec.checkpointAt ?? null,
+    finalized: rec.finalized === true,
+    contractVersion: rec.contractVersion ?? null,
+  };
 }
 
 function fmtUsd(n: number | null | undefined, digits = 4): string {
@@ -1646,7 +1698,17 @@ export function App() {
     id: string; ts: string; title: string; problems: number | null;
     error?: string | null; prompt?: string | null; projectId?: string | null;
     parentId?: string | null; model?: string | null;
+    status?: string | null;
   }[]>([]);
+  // SET 56a — live truth from tier1:live (offscreen), never from stored records.
+  const [liveId, setLiveId] = useState<string | null>(null);
+  const [liveRunning, setLiveRunning] = useState(false);
+  /** Which run the main pane is showing; null = follow live / latest status. */
+  const [viewingRunId, setViewingRunId] = useState<string | null>(null);
+  const liveIdRef = useRef<string | null>(null);
+  const viewingRunIdRef = useRef<string | null>(null);
+  liveIdRef.current = liveId;
+  viewingRunIdRef.current = viewingRunId;
   const notifiedRef = useRef(new Set<string>()); // `${jobId}:${phase}`
 
   const refreshMeta = useCallback(async () => {
@@ -1737,6 +1799,14 @@ export function App() {
       void extSendMessage<ExtRuntime>({ action: 'tier1:meta' })
         .then(r => { if (!stop) setExtRt(r); })
         .catch(() => { if (!stop) setExtRt(null); });
+      // SET 56a — piggyback live truth on this existing timer (no new timer).
+      void extSendMessage<{ liveId: string | null; running: boolean }>({ action: 'tier1:live' })
+        .then(r => {
+          if (stop) return;
+          setLiveId(r?.liveId ?? null);
+          setLiveRunning(!!r?.running);
+        })
+        .catch(() => { /* older vault — no tier1:live yet */ });
       void extSendMessage<{ runs: typeof webRuns }>({ action: 'tier1:runs' })
         .then(r => { if (!stop) setWebRuns(r.runs ?? []); })
         .catch(() => { /* older extension build — no run persistence yet */ });
@@ -1748,20 +1818,41 @@ export function App() {
 
   // A run is active (started from the site OR the popup): open the live view.
   useEffect(() => {
-    if (extRt?.running) {
+    if (liveRunning || extRt?.running) {
       setAdminOpen(false);
       setInstallPanelOpen(false);
       setT1Open(true);
+      // Bind the pane to the live job when one appears.
+      if (liveId) setViewingRunId(liveId);
     }
-  }, [extRt?.running]);
+  }, [liveRunning, extRt?.running, liveId]);
 
   // Live event feed while a web-runtime compile is on screen.
+  // SET 56a — same cadence also fetches tier1:live; status updates apply ONLY
+  // when the pane is bound to the live id (or nothing selected yet).
   useEffect(() => {
     if (!t1Open) return;
     let stop = false;
-    const tick = () => void extSendMessage<Tier1Status>({ action: 'tier1:status' })
-      .then(r => { if (!stop) setT1(r); })
-      .catch(() => { /* popup/SW churn — keep last state */ });
+    const tick = () => {
+      void extSendMessage<{ liveId: string | null; running: boolean }>({ action: 'tier1:live' })
+        .then(r => {
+          if (stop) return;
+          setLiveId(r?.liveId ?? null);
+          setLiveRunning(!!r?.running);
+        })
+        .catch(() => { /* ignore */ });
+      void extSendMessage<Tier1Status>({ action: 'tier1:status' })
+        .then(r => {
+          if (stop) return;
+          const viewId = viewingRunIdRef.current;
+          const lid = liveIdRef.current;
+          // Live panel binds to liveId; non-live selections render from record only.
+          if (viewId != null && lid != null && viewId !== lid) return;
+          if (viewId != null && lid == null && viewId !== r?.id) return;
+          setT1(r);
+        })
+        .catch(() => { /* popup/SW churn — keep last state */ });
+    };
     tick();
     const t = setInterval(tick, 1000);
     return () => { stop = true; clearInterval(t); };
@@ -1815,7 +1906,7 @@ export function App() {
   // ANY process underway anywhere — engine job computing (gate-waits are user
   // decisions, not processes) or a web-runtime compile — locks new submissions.
   const TERMINAL = ['complete', 'failed', 'interrupted', 'insufficient-input'];
-  const anyBusy = !!extRt?.running
+  const anyBusy = !!liveRunning || !!extRt?.running
     || jobs.some(j => !TERMINAL.includes(j.phase) && !j.phase.startsWith('awaiting-'));
 
   const onNotifyNewChange = async (on: boolean) => {
@@ -1880,6 +1971,7 @@ export function App() {
         });
         setPrompt('');
         setT1(null);
+        setViewingRunId(null); // follow live via status until liveId arrives
         setAdminOpen(false);
         setInstallPanelOpen(false);
         setT1Open(true);
@@ -2079,7 +2171,7 @@ export function App() {
           onSelect={setActiveId}
           onChanged={refresh}
         />
-        {(webRuns.length > 0 || extRt?.running) && (
+        {(webRuns.length > 0 || liveRunning || extRt?.running) && (
           <div className="webruns">
             <h3 className="sechead" style={{ margin: '10px 0 4px' }}>Web runs</h3>
             {webRuns.length > 0 && (() => {
@@ -2112,12 +2204,17 @@ export function App() {
                 </button>
               );
             })()}
-            {extRt?.running && (
+            {liveRunning && liveId && (
               <button
                 type="button"
                 className="ghostbtn"
                 style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 4, fontSize: 12 }}
-                onClick={() => { setAdminOpen(false); setInstallPanelOpen(false); setT1Open(true); }}
+                onClick={() => {
+                  setViewingRunId(liveId);
+                  setAdminOpen(false);
+                  setInstallPanelOpen(false);
+                  setT1Open(true);
+                }}
               >
                 ⟳ compiling now…
                 <span style={{ color: 'var(--dim)', marginLeft: 6 }}>click to watch</span>
@@ -2131,6 +2228,34 @@ export function App() {
                 const k = r.projectId || r.id;
                 groups.set(k, [...(groups.get(k) ?? []), r]);
               }
+              // SET 56a — "(running)" chip IFF entry.id === liveId.
+              const sidebarLabel = (r: (typeof webRuns)[number]): string => {
+                if (r.id === liveId) return '(running)';
+                const o = classifyRunOutcome({
+                  ...r,
+                  running: false,
+                  live: false,
+                  status: r.status === 'running' ? null : r.status,
+                });
+                if (o === 'running') {
+                  if (r.status === 'interrupted') return 'interrupted';
+                  if (r.status === 'cancelled') return 'cancelled';
+                  return WEBRUN_DISPOSITION_LABEL.partial;
+                }
+                if (r.status === 'interrupted') return 'interrupted';
+                return WEBRUN_DISPOSITION_LABEL[o];
+              };
+              const sidebarColor = (r: (typeof webRuns)[number]): string => {
+                if (r.id === liveId) return WEBRUN_DISPOSITION_VAR.running;
+                if (r.status === 'interrupted') return WEBRUN_DISPOSITION_VAR.failed;
+                const o = classifyRunOutcome({
+                  ...r,
+                  running: false,
+                  live: false,
+                  status: r.status === 'running' ? null : r.status,
+                });
+                return WEBRUN_DISPOSITION_VAR[o === 'running' ? 'partial' : o];
+              };
               return [...groups.entries()].map(([pid, runs]) => {
                 const queue = [...runs].reverse(); // index is newest-first
                 return (
@@ -2145,16 +2270,50 @@ export function App() {
                         className="ghostbtn"
                         title={r.prompt || ''}
                         style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 3, fontSize: 12 }}
-                        onClick={() => void extSendMessage({ action: 'tier1:open', runId: r.id })
-                          .then(() => { setT1(null); setAdminOpen(false); setInstallPanelOpen(false); setT1Open(true); })
-                          .catch(e => alert(e instanceof Error ? e.message : String(e)))}
+                        onClick={() => {
+                          setAdminOpen(false);
+                          setInstallPanelOpen(false);
+                          setT1Open(true);
+                          setViewingRunId(r.id);
+                          // SET 56a — live pane binds to liveId; other runs → tier1:record only.
+                          if (r.id === liveId) {
+                            setT1(null); // status poll will fill
+                            return;
+                          }
+                          void extSendMessage<{
+                            id?: string;
+                            ts?: string;
+                            model?: string | null;
+                            events?: Tier1Status['events'];
+                            mode?: string | null;
+                            problems?: string[] | null;
+                            error?: string | null;
+                            metrics?: Tier1Metrics | null;
+                            cost?: RunCostSnapshot | null;
+                            projectId?: string | null;
+                            status?: string | null;
+                            checkpointAt?: string | null;
+                            finalized?: boolean;
+                            running?: boolean;
+                            prompt?: string | null;
+                            contractVersion?: string | null;
+                            errorMsg?: string;
+                          }>({ action: 'tier1:record', runId: r.id })
+                            .then(rec => {
+                              if ((rec as { error?: string }).error) {
+                                throw new Error((rec as { error: string }).error);
+                              }
+                              setT1(tier1StatusFromRecord({ ...rec, prompt: rec.prompt ?? r.prompt }));
+                            })
+                            .catch(e => alert(e instanceof Error ? e.message : String(e)));
+                        }}
                       >
                         #{i + 1} {(r.prompt || r.title).slice(0, 34)}{(r.prompt || r.title).length > 34 ? '…' : ''}
                         <span style={{ color: 'var(--dim)', marginLeft: 6 }}>
                           {fmtWebRunTs(r.ts)}
                           {' · '}
-                          <span style={{ color: WEBRUN_DISPOSITION_VAR[classifyRunOutcome(r)] }}>
-                            {WEBRUN_DISPOSITION_LABEL[classifyRunOutcome(r)]}
+                          <span style={{ color: sidebarColor(r) }}>
+                            {sidebarLabel(r)}
                           </span>
                         </span>
                       </button>
