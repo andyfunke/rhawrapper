@@ -35333,8 +35333,30 @@ async function _T(e) {
 	};
 }
 //#endregion
-//#region src/tier1/entry.ts
-var vT = globalThis;
-vT.Buffer === void 0 && (vT.Buffer = p.Buffer);
+//#region src/tier1/persistSafe.ts
+var vT = "run record missing (persist failed or never saved)";
+function yT(e) {
+	return `persist failed: ${(e || "unknown").trim() || "unknown"}`;
+}
+function bT(e) {
+	let t = /* @__PURE__ */ new WeakSet();
+	return JSON.parse(JSON.stringify(e, (e, n) => {
+		if (typeof n == "bigint") return String(n);
+		if (n instanceof Map) return Object.fromEntries(n);
+		if (n instanceof Set) return [...n];
+		if (typeof n == "object" && n) {
+			if (t.has(n)) return null;
+			t.add(n);
+		}
+		return n;
+	}));
+}
+function xT(e) {
+	return e.isCurrent ? e.running ? "starting…" : vT : e.recordMissing ? vT : "no events saved for this epoch";
+}
 //#endregion
-export { sT as COST_FAMILIES, dm as DEFAULT_CORPUS_BASE, $u as GATE_UNAVAILABLE, iw as HARNESS_CONTRACT_SYSTEM, Ww as LocalLlmClient, cl as REPAIR_ORACLE, cm as TIER1_DEFAULT_GATES, bl as assembleSuperbuffer, hf as attemptMechanicalFix, Sd as attributeEvalCrash, VC as buildRepo, UC as buildRepoZip, fT as buildRunCostSnapshot, Gu as buildTestProgram, Ul as caseFamily, ef as classifyFailure, uT as comparativeCosts, aw as composeEncodePrompt, gT as counterfactualSubstrate, qd as crashRepairPrecondition, wl as draftCladePromotion, oT as estimateCost, Hl as extractDroppedCaseNames, pm as fetchCorpus, Kf as findPromptLineNumber, Tl as formatCladeCandidateMessage, ul as formatRepairOracleHint, dT as formatUsd, Sl as freeformPatternKey, Uf as hasAssertableStructure, Wd as isCrashClass, rT as isPrivateHost, ll as lookupRepairOracle, hd as makeEvalSuiteRunner, aT as matchPricing, Qf as mergeLessons, pl as nameTokenOverlap, Kd as normalizeCrashSignature, iT as normalizeModelId, ff as ownerFileForSymbol, Pf as parserGuidedImplRepair, lT as pickFamilyRefs, Ff as polishParseCrashContent, gd as probeModuleEval, yd as probeWholeArtifactEval, od as programParseErrorAsync, HC as repoToZip, um as runTier1Job, _T as runVanillaJob, qf as scanCapabilities, Kl as scanRecurringFailures, df as scanTopLevelDeclarations, id as setProgramParseProbe, Cl as shouldProposeCladePromotion, ml as signatureSimilarity, hT as specFromVanilla, pf as stripTopLevelDecl, ld as vetProgramParseAfterWriteAsync };
+//#region src/tier1/entry.ts
+var ST = globalThis;
+ST.Buffer === void 0 && (ST.Buffer = p.Buffer);
+//#endregion
+export { sT as COST_FAMILIES, dm as DEFAULT_CORPUS_BASE, $u as GATE_UNAVAILABLE, iw as HARNESS_CONTRACT_SYSTEM, Ww as LocalLlmClient, cl as REPAIR_ORACLE, vT as RUN_RECORD_MISSING, cm as TIER1_DEFAULT_GATES, bl as assembleSuperbuffer, hf as attemptMechanicalFix, Sd as attributeEvalCrash, VC as buildRepo, UC as buildRepoZip, fT as buildRunCostSnapshot, Gu as buildTestProgram, Ul as caseFamily, ef as classifyFailure, bT as cloneSafeForPersist, uT as comparativeCosts, aw as composeEncodePrompt, gT as counterfactualSubstrate, qd as crashRepairPrecondition, wl as draftCladePromotion, xT as emptyPipelineLogLabel, oT as estimateCost, Hl as extractDroppedCaseNames, pm as fetchCorpus, Kf as findPromptLineNumber, Tl as formatCladeCandidateMessage, yT as formatPersistFailed, ul as formatRepairOracleHint, dT as formatUsd, Sl as freeformPatternKey, Uf as hasAssertableStructure, Wd as isCrashClass, rT as isPrivateHost, ll as lookupRepairOracle, hd as makeEvalSuiteRunner, aT as matchPricing, Qf as mergeLessons, pl as nameTokenOverlap, Kd as normalizeCrashSignature, iT as normalizeModelId, ff as ownerFileForSymbol, Pf as parserGuidedImplRepair, lT as pickFamilyRefs, Ff as polishParseCrashContent, gd as probeModuleEval, yd as probeWholeArtifactEval, od as programParseErrorAsync, HC as repoToZip, um as runTier1Job, _T as runVanillaJob, qf as scanCapabilities, Kl as scanRecurringFailures, df as scanTopLevelDeclarations, id as setProgramParseProbe, Cl as shouldProposeCladePromotion, ml as signatureSimilarity, hT as specFromVanilla, pf as stripTopLevelDecl, ld as vetProgramParseAfterWriteAsync };

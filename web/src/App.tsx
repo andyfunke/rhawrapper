@@ -7,6 +7,7 @@ import {
   SEED_SOLUTION_STRATA,
 } from '../../src/tier1/reportEvidence';
 import { jobEventToneCss, t1EventToneCss } from '../../src/tier1/eventTone';
+import { emptyPipelineLogLabel, RUN_RECORD_MISSING } from '../../src/tier1/persistSafe';
 import { AdminView } from './AdminView';
 import { InstallStatsPanel } from './InstallStatsPanel';
 import { MetricsGridTable } from './MetricsGridTable';
@@ -707,6 +708,8 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   const logRef = useRef<HTMLDivElement | null>(null);
   const faviconFrameRef = useRef(0);
   const [priorEvents, setPriorEvents] = useState<Record<string, Tier1LogEvent[]>>({});
+  /** SET 41c — prior epochs whose tier1:record fetch failed (not merely empty). */
+  const [missingPriorRecords, setMissingPriorRecords] = useState<Record<string, true>>({});
   // SET 33b.2 — "this project" metrics scope needs the full stats-shape of
   // every prior epoch (metrics/cost/mode/problems), not just its events.
   const [priorRunRecords, setPriorRunRecords] = useState<Record<string, RunRecordLike>>({});
@@ -825,9 +828,17 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
           });
           if (cancelled) return;
           setPriorEvents(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: r.events ?? [] }));
+          setMissingPriorRecords(prev => {
+            if (!prev[ep.id]) return prev;
+            const next = { ...prev };
+            delete next[ep.id];
+            return next;
+          });
         } catch {
           if (cancelled) return;
+          // SET 41c — distinguish "record missing" from "empty events".
           setPriorEvents(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: [] }));
+          setMissingPriorRecords(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: true }));
         }
       }
     };
@@ -1166,13 +1177,34 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                     </span>
                   </div>
                 )) : (
-                  <div className="dim small" style={{ paddingLeft: 8 }}>
-                    {ep.isCurrent ? 'starting…' : 'no events saved for this epoch'}
+                  <div
+                    className={`small${
+                      (!ep.isCurrent && missingPriorRecords[ep.id]) || (ep.isCurrent && !t1?.running)
+                        ? ' bad'
+                        : ' dim'
+                    }`}
+                    style={{ paddingLeft: 8 }}
+                  >
+                    {emptyPipelineLogLabel({
+                      isCurrent: !!ep.isCurrent,
+                      running: !!t1?.running,
+                      recordMissing: !!missingPriorRecords[ep.id],
+                    })}
                   </div>
                 )}
               </div>
             );
-          }) : <div className="dim small">starting…</div>}
+          }) : (
+            <div
+              className={`small${t1?.id && !t1?.running ? ' bad' : ' dim'}`}
+              style={{ paddingLeft: 8 }}
+            >
+              {emptyPipelineLogLabel({
+                isCurrent: true,
+                running: !!t1?.running || !t1?.id,
+              })}
+            </div>
+          )}
         </div>
       </details>
 

@@ -53,6 +53,7 @@ describe('SET 37i eventTone map', () => {
     })).toBe('yellow');
     expect(eventTone({ message: 'case "x" dropped — unparseable: Unexpected token', phase: 'ir' })).toBe('red');
     expect(eventTone({ message: 'no-coverage — abandoned after metaloop 3', phase: 'ir' })).toBe('red');
+    expect(eventTone({ message: 'persist failed: Object could not be cloned.', phase: 'done' })).toBe('red');
     expect(eventTone({ message: 'feature deferred to end-of-phase retry (2 frozen exemplars, 3 sibling cases now available)', phase: 'ir' })).toBe('dim');
     expect(eventTone({ message: 'pass 2: no improvement — incumbent kept', phase: 'rha' })).toBe('dim');
     expect(eventTone({ message: 'substrate: assertion|eq → no-handler (0 tok)', phase: 'rha' })).toBe('dim');

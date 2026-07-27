@@ -105,6 +105,7 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'build-rejected': 'red',
   'build-failed': 'red',
   'provider-degraded': 'red',
+  'persist-failed': 'red',
 
   // DIM — deferrals / evidence / notify / honest substrate
   'deferral': 'dim',
@@ -237,6 +238,7 @@ export function classifyEventKind(input: {
   if (/^crash:|crash while |crashed/i.test(m)) return 'crash';
   if (/SEV1|algorithm breakdown/i.test(m)) return 'sev1';
   if (/run paused/i.test(m)) return 'provider-error';
+  if (/^persist failed:/i.test(m)) return 'persist-failed';
 
   // GREEN success predicates (message)
   if (/case ".+" filled by model|filled by model/.test(m)) return 'filled';

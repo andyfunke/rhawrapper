@@ -86,3 +86,9 @@ export {
   scanRecurringFailures,
 } from './clades';
 export type { RunFailureSnapshot } from './clades';
+export {
+  cloneSafeForPersist,
+  formatPersistFailed,
+  emptyPipelineLogLabel,
+  RUN_RECORD_MISSING,
+} from './persistSafe';

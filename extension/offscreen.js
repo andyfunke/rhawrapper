@@ -42,10 +42,30 @@ const tier1 = {
  * chrome.storage access (restricted API surface — discovered the hard way).
  * On completion the full record is handed to the SW; tier1:hydrate restores
  * a saved run into this document for viewing/export.
+ *
+ * SET 41 — never silently drop the run record. sendMessage uses structured
+ * clone; one Map/cycle/undefined-hostile field used to throw inside an empty
+ * catch and the log vanished. Always JSON-round-trip first; on failure emit
+ * a red `persist failed:` line + SW notify, then retry once.
  */
-async function saveRun() {
-  if (!tier1.id) return;
-  const record = {
+
+/** SET 41b — structured-clone-safe plain JSON (Maps/Sets/cycles/bigints). */
+function cloneSafeForPersist(value) {
+  const seen = new WeakSet();
+  return JSON.parse(JSON.stringify(value, (_key, v) => {
+    if (typeof v === 'bigint') return String(v);
+    if (v instanceof Map) return Object.fromEntries(v);
+    if (v instanceof Set) return [...v];
+    if (typeof v === 'object' && v !== null) {
+      if (seen.has(v)) return null;
+      seen.add(v);
+    }
+    return v;
+  }));
+}
+
+function buildRunRecord() {
+  return {
     id: tier1.id,
     ts: new Date().toISOString(),
     startedAt: tier1.startedAt,
@@ -67,7 +87,34 @@ async function saveRun() {
     counterfactual: tier1.counterfactual,
     result: tier1.result, // full artifact: spec, files, frozen suites
   };
-  await chrome.runtime.sendMessage({ action: 'tier1:persist', record });
+}
+
+async function saveRun() {
+  if (!tier1.id) return;
+  const record = cloneSafeForPersist(buildRunRecord());
+  const resp = await chrome.runtime.sendMessage({ action: 'tier1:persist', record });
+  if (resp?.error) throw new Error(resp.error);
+}
+
+/** SET 41a — loud persist: red log line + SW notify; retry once after sanitize. */
+async function persistRunLoud() {
+  if (!tier1.id) return;
+  try {
+    await saveRun();
+  } catch (e1) {
+    const reason1 = e1 instanceof Error ? e1.message : String(e1);
+    const line1 = `persist failed: ${reason1}`;
+    pushProviderEvent(line1);
+    notifyViaServiceWorker('Persist failed — run log may be lost', reason1.slice(0, 120));
+    try {
+      // Retry includes the failure event itself (still clone-sanitized).
+      await saveRun();
+    } catch (e2) {
+      const reason2 = e2 instanceof Error ? e2.message : String(e2);
+      pushProviderEvent(`persist failed: ${reason2}`);
+      notifyViaServiceWorker('Persist failed — run log may be lost', reason2.slice(0, 120));
+    }
+  }
 }
 
 /** SET 9 — attach cost estimate from OpenRouter feed (SW-cached). */
@@ -465,7 +512,7 @@ async function tier1Run(payload) {
         ? tier1.error.slice(0, 120)
         : `${tier1.result?.spec?.title ?? ''} — download or continue the project in the app.`,
     );
-    try { await saveRun(); } catch { /* persistence is best-effort */ }
+    await persistRunLoud();
   }
 }
 
