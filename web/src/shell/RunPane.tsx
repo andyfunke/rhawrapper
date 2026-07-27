@@ -105,16 +105,22 @@ export function RunPane() {
   const pinnedRef = useRef(true);
 
   const viewId = s.viewingId ?? (s.liveRunning ? s.liveId : (s.status?.id ?? null));
-  const isLiveView = viewId != null && viewId === s.liveId && s.liveRunning
-    ? true
-    : viewId != null && viewId === s.status?.id; // last live run, offscreen may still hold it
+  // SET 58c — source ladder: prefer tier1:status whenever it speaks for the
+  // viewed run AND is at least as fresh as the record; otherwise the record
+  // (which checkpoint-follow keeps refreshing while unfinalized).
   const record: ShellRecord | 'missing' | 'loading' | null =
-    viewId && viewId !== s.status?.id ? (s.records[viewId] ?? null) : null;
+    viewId ? (s.records[viewId] ?? null) : null;
+  const rec = record && record !== 'missing' && record !== 'loading' ? record : null;
+  const statusMatches = viewId != null && s.status?.id != null && String(s.status.id) === viewId;
+  const statusEvents = statusMatches ? (s.status?.events?.length ?? 0) : -1;
+  const recEvents = rec ? (rec.events?.length ?? 0) : -1;
   const source: ShellStatus | ShellRecord | null =
-    isLiveView && s.status ? s.status
-      : (record && record !== 'missing' && record !== 'loading' ? record : null);
+    statusMatches && s.status && statusEvents >= recEvents ? s.status : (rec ?? (statusMatches ? s.status : null));
   const events: ShellEvent[] = Array.isArray(source?.events) ? source!.events! : [];
-  const running = !!(viewId === s.liveId && s.liveRunning);
+  const running = !!(viewId === s.liveId && s.liveRunning)
+    || !!(rec && source === rec && (rec.running || rec.status === 'running'));
+  const checkpointFollowing = !!(rec && source === rec && !statusMatches
+    && (rec.running || rec.status === 'running' || rec.finalized !== true));
   const startTs = events[0]?.ts ?? new Date().toISOString();
 
   useEffect(() => {
@@ -161,6 +167,11 @@ export function RunPane() {
         marker="pipeline-log"
         summary={<><b>Pipeline log</b> — {events.length} event{events.length === 1 ? '' : 's'}</>}
       >
+        {checkpointFollowing && (
+          <div className="warn small" style={{ marginBottom: 6 }}>
+            live channel unavailable — following the checkpointed record (log advances every ~25 events / 30s)
+          </div>
+        )}
         {events.length > 0 && <StageStrip events={events} running={running} />}
         <div
           className="logbody sh-logbody"

@@ -28,8 +28,28 @@ const METRICS = {
 };
 
 let phase: 'live' | 'finished' | 'record-only' = 'live';
+/** SET 58c — dead-channel scenarios (Andy's machine). */
+let channelMode: 'normal' | 'live-dead' | 'both-dead' = 'normal';
+let checkpointEvents: typeof EVENTS = [];
 
 function scripted(msg: { action?: string }): unknown {
+  if (channelMode !== 'normal') {
+    switch (msg.action) {
+      case 'tier1:meta':
+        return { unlocked: true, running: false, vaultVersion: '1.7.38', active: { name: 'mock', type: 'local', model: 'mock-model', mode: 'chat' } };
+      case 'tier1:live':
+        return { liveId: null, running: false }; // the broken 56a channel
+      case 'tier1:status':
+        if (channelMode === 'both-dead') throw new Error('status channel dead');
+        return { id: 'X', running: true, prompt: 'demo prompt', model: 'mock-model', mode: 'rha', events: EVENTS, metrics: METRICS, cost: { usdTotal: 0.01 }, error: null };
+      case 'tier1:record':
+        return { id: 'X', ts: T0, model: 'mock-model', prompt: 'demo prompt', mode: 'rha', events: checkpointEvents, metrics: METRICS, status: 'running', running: true, finalized: false };
+      case 'tier1:runs':
+        return { runs: [{ id: 'X', ts: T0, prompt: 'demo prompt', model: 'mock-model', status: 'running' }] };
+      default:
+        return {};
+    }
+  }
   switch (msg.action) {
     case 'tier1:meta':
       return {
@@ -66,6 +86,8 @@ function scripted(msg: { action?: string }): unknown {
 beforeEach(() => {
   __resetStoreForTests();
   phase = 'live';
+  channelMode = 'normal';
+  checkpointEvents = [];
   (globalThis as Record<string, unknown>).fetch = async () => ({
     ok: true, status: 200, json: async () => ({}), text: async () => '{}',
   }) as unknown as Response;
@@ -151,6 +173,42 @@ describe('SET 58 — shell liveness', () => {
     await waitFor(() => {
       expect(container.textContent).not.toContain('extension not detected');
     }, { timeout: 5000 });
+  });
+
+  it("Andy's machine A: tier1:live dead — status override still auto-opens the live run", async () => {
+    channelMode = 'live-dead';
+    window.__RHA_EXT__ = { version: '9.9.9', extensionId: 'test-ext' };
+    const { container } = render(<Shell />);
+    await waitFor(() => {
+      const texts = [...container.querySelectorAll('.logrow')].map(r => r.textContent ?? '');
+      expect(texts.some(t => t.includes('built 1/1 owned files'))).toBe(true);
+      expect(container.querySelector('[data-rha-shell="run-report"]')?.textContent).toContain('IR CONTRACT');
+      expect(container.textContent).toContain('demo prompt');
+    }, { timeout: 6000 });
+  });
+
+  it("Andy's machine B: live AND status dead — checkpoint-follow renders and advances the log", async () => {
+    channelMode = 'both-dead';
+    checkpointEvents = EVENTS.slice(0, 1);
+    window.__RHA_EXT__ = { version: '9.9.9', extensionId: 'test-ext' };
+    const { container } = render(<Shell />);
+    // The runs list arrives via tier1:runs; select the running tile.
+    await waitFor(() => {
+      expect(container.querySelector('.sh-run')).toBeTruthy();
+    }, { timeout: 6000 });
+    (container.querySelector('.sh-run') as HTMLButtonElement).click();
+    // First checkpoint renders + the honest banner shows.
+    await waitFor(() => {
+      const texts = [...container.querySelectorAll('.logrow')].map(r => r.textContent ?? '');
+      expect(texts.some(t => t.includes('encoding prompt into feature-coded spec'))).toBe(true);
+      expect(container.textContent).toContain('following the checkpointed record');
+    }, { timeout: 6000 });
+    // The next checkpoint lands; the follower must pick it up.
+    checkpointEvents = EVENTS;
+    await waitFor(() => {
+      const texts = [...container.querySelectorAll('.logrow')].map(r => r.textContent ?? '');
+      expect(texts.some(t => t.includes('built 1/1 owned files'))).toBe(true);
+    }, { timeout: 9000 });
   });
 
   it('first law: a crash renders the crash card with the error text', () => {

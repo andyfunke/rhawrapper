@@ -106,13 +106,26 @@ function ext<T>(msg: Record<string, unknown>): Promise<T> {
   });
 }
 
-async function poll(channel: string, msg: Record<string, unknown>, apply: (r: unknown) => void): Promise<void> {
+/** Invalidates in-flight channel responses across stop/reset — a late resolve
+ * from a torn-down loop must never mutate the current state. */
+let generation = 0;
+
+async function poll(
+  channel: string,
+  msg: Record<string, unknown>,
+  apply: (r: unknown) => string | void,
+): Promise<boolean> {
+  const g = generation;
   try {
     const r = await ext<unknown>(msg);
-    apply(r);
-    noteDiag(channel, true, 'ok');
+    if (g !== generation) return false; // stale response — discard
+    const note = apply(r);
+    noteDiag(channel, true, note || 'ok');
+    return true;
   } catch (e) {
+    if (g !== generation) return false;
     noteDiag(channel, false, e instanceof Error ? e.message : String(e));
+    return false;
   }
 }
 
@@ -159,6 +172,8 @@ function onExtAnnounce(ev: MessageEvent): void {
   }
 }
 
+let statusFailStreak = 0;
+
 async function tick(): Promise<void> {
   detectExt();
   if (state.ext !== 'present') { publish(); return; }
@@ -167,11 +182,31 @@ async function tick(): Promise<void> {
     const v = r as { liveId?: string | null; running?: boolean };
     state.liveId = v?.liveId ?? null;
     state.liveRunning = !!v?.running;
-    // A live job always takes the screen unless the user pinned another run.
-    if (state.liveRunning && state.liveId && state.viewingId == null) state.viewingId = state.liveId;
+    return `liveId=${v?.liveId ?? '-'} running=${!!v?.running}`;
   });
-  // Status is only authoritative for the live (or last live) run.
-  await poll('tier1:status', { action: 'tier1:status' }, r => { state.status = r as ShellStatus; });
+  const okStatus = await poll('tier1:status', { action: 'tier1:status' }, r => {
+    const st = r as ShellStatus;
+    state.status = st;
+    return `id=${st?.id ?? '-'} running=${!!st?.running} events=${st?.events?.length ?? 0}`;
+  });
+  // SET 58c — resilience ladder: tier1:status is the battle-tested channel and
+  // OVERRIDES tier1:live whenever they disagree (56a was never
+  // browser-verified; a broken live channel must not blind the shell).
+  if (okStatus) {
+    statusFailStreak = 0;
+    const st = state.status;
+    if (st?.running && st.id) {
+      state.liveId = String(st.id);
+      state.liveRunning = true;
+    } else if (st && !st.running && state.liveRunning && String(st.id ?? '') === (state.liveId ?? '')) {
+      state.liveRunning = false;
+    }
+  } else {
+    statusFailStreak++;
+    if (statusFailStreak >= 3 && state.liveRunning) state.liveRunning = false;
+  }
+  // A live job takes the screen unless the user pinned another run.
+  if (state.liveRunning && state.liveId && state.viewingId == null) state.viewingId = state.liveId;
   publish();
 }
 
@@ -180,7 +215,21 @@ async function slowTick(): Promise<void> {
   await poll('tier1:runs', { action: 'tier1:runs' }, r => {
     const v = r as { runs?: ShellRunEntry[] };
     state.runs = Array.isArray(v?.runs) ? v.runs : [];
+    return `${state.runs.length} runs`;
   });
+  // SET 58c — checkpoint-follow: when the viewed run is still unfinalized and
+  // the live/status channels are not serving it, re-read its record so the
+  // log advances at checkpoint cadence even with both live channels dead.
+  const vid = state.viewingId;
+  if (vid && (state.status?.id !== vid || statusFailStreak > 0)) {
+    const rec = state.records[vid];
+    const unfinalized = rec && rec !== 'missing' && rec !== 'loading'
+      && (rec.running || rec.status === 'running' || rec.finalized !== true);
+    if (unfinalized || rec === 'missing') {
+      delete state.records[vid];
+      fetchRecord(vid);
+    }
+  }
   publish();
 }
 
@@ -194,6 +243,7 @@ export function startStore(): void {
 }
 
 export function stopStore(): void {
+  generation++;
   window.removeEventListener('message', onExtAnnounce);
   if (timer) { clearInterval(timer); timer = null; }
   if (slowTimer) { clearInterval(slowTimer); slowTimer = null; }
@@ -208,22 +258,28 @@ export function __resetStoreForTests(): void {
   publish();
 }
 
+function fetchRecord(id: string): void {
+  if (state.records[id]) return;
+  state.records[id] = 'loading';
+  const g = generation;
+  void ext<ShellRecord>({ action: 'tier1:record', runId: id })
+    .then(r => {
+      if (g !== generation) return; // stale — discard
+      state.records[id] = r && (r.events?.length || r.metrics || r.prompt) ? r : 'missing';
+      noteDiag('tier1:record', true, `${id}: ${(r?.events?.length ?? 0)} events`);
+      publish();
+    })
+    .catch(e => {
+      if (g !== generation) return;
+      state.records[id] = 'missing';
+      noteDiag('tier1:record', false, `${id}: ${e instanceof Error ? e.message : String(e)}`);
+      publish();
+    });
+}
+
 export function selectRun(id: string | null): void {
   state.viewingId = id;
-  if (id && id !== state.liveId && !state.records[id]) {
-    state.records[id] = 'loading';
-    void ext<ShellRecord>({ action: 'tier1:record', runId: id })
-      .then(r => {
-        state.records[id] = r && (r.events?.length || r.metrics || r.prompt) ? r : 'missing';
-        noteDiag('tier1:record', true, `${id}: ${(r?.events?.length ?? 0)} events`);
-        publish();
-      })
-      .catch(e => {
-        state.records[id] = 'missing';
-        noteDiag('tier1:record', false, `${id}: ${e instanceof Error ? e.message : String(e)}`);
-        publish();
-      });
-  }
+  if (id && id !== state.liveId) fetchRecord(id);
   publish();
 }
 
