@@ -98,6 +98,8 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'partial-passing': 'friction',
   'incumbent-kept': 'friction',
   'skip-no-track': 'friction',
+  // SET 64b — corpus fetch failed at run start; run fights substrate-starved.
+  'corpus-starved': 'friction',
 
   // RED — terminal failures / faults
   'crash': 'red',
@@ -289,6 +291,7 @@ export function classifyEventKind(input: {
   if (/^persist failed:/i.test(m)) return 'persist-failed';
 
   // FRICTION (before dim)
+  if (/corpus unavailable — substrate-starved/.test(m)) return 'corpus-starved';
   if (/no improvement — incumbent kept/.test(m)) return 'incumbent-kept';
   if (/retry skipped: no new track/.test(m)) return 'skip-no-track';
 

@@ -22478,10 +22478,10 @@ async function wh(e) {
 		onLesson: W
 	};
 	let G = async (n, r) => {
-		let s = null, c, l = /* @__PURE__ */ new Map(), u = /* @__PURE__ */ new Map(), f = /* @__PURE__ */ new Map(), m = uu(z, n), h = du(m, n);
-		m = h.plan, h.injected && L("ir", n.id, `plan: injected class-anchor case "${h.injected.name}" (from owned stub)`);
-		let g = [];
-		for (let e of m.cases) {
+		let a = null, s, c = /* @__PURE__ */ new Map(), l = /* @__PURE__ */ new Map(), u = /* @__PURE__ */ new Map(), f = uu(z, n), m = du(f, n);
+		f = m.plan, m.injected && L("ir", n.id, `plan: injected class-anchor case "${m.injected.name}" (from owned stub)`);
+		let h = [];
+		for (let e of f.cases) {
 			let t = sm(e.license).map((t) => {
 				let n = om(R, e.license), r = {
 					...t,
@@ -22495,23 +22495,23 @@ async function wh(e) {
 				continue;
 			}
 			for (let e of a) p.push(e), i.deferredTotal++, L("ir", n.id, `partially excluded: ${e.clause ?? e.item}${pe(e.line)}`);
-			g.push(e);
+			h.push(e);
 		}
-		if (m = {
-			...m,
-			cases: g
-		}, !m.cases.length) return B.push(`${n.id}: abandoned — all planned cases excluded`), L("ir", n.id, "abandoned — all planned cases excluded"), {
+		if (f = {
+			...f,
+			cases: h
+		}, !f.cases.length) return B.push(`${n.id}: abandoned — all planned cases excluded`), L("ir", n.id, "abandoned — all planned cases excluded"), {
 			status: "skipped",
 			reason: "all planned cases out-of-scope"
 		};
-		let _ = Im(m, n.edgeCases);
-		i.templatedCases += _.templated, L("ir", n.id, `plan: ${m.cases.length} cases (${_.templated} substrate-templated, ${_.holes.length} model draws)`);
-		for (let e of _.events) L("ir", n.id, e);
-		if (_.templated === 0) {
-			let e = Wu(m.cases, n.edgeCases);
+		let g = Im(f, n.edgeCases);
+		i.templatedCases += g.templated, L("ir", n.id, `plan: ${f.cases.length} cases (${g.templated} substrate-templated, ${g.holes.length} model draws)`);
+		for (let e of g.events) L("ir", n.id, e);
+		if (g.templated === 0) {
+			let e = Wu(f.cases, n.edgeCases);
 			e >= 1 && fe("ir", n.id, [Vu(e)]);
 		}
-		for (let t of m.cases) d.push({
+		for (let t of f.cases) d.push({
 			caseName: t.name,
 			kind: t.kind,
 			license: t.license,
@@ -22520,37 +22520,37 @@ async function wh(e) {
 			featureDescription: n.description,
 			prompt: e.prompt
 		});
-		let v = {
-			imports: m.imports.map((e) => ({
+		let _ = {
+			imports: f.imports.map((e) => ({
 				...e,
 				symbols: [...e.symbols]
 			})),
-			cases: _.cases.map((e) => ({ ...e }))
-		}, y = pu(m, n), b = Vm(n, me), x = 0;
-		for (; x < b;) {
-			if (x++, x > 1) {
-				let e = du(uu(z, n), n), t = e.plan.cases.filter((t) => g.some((e) => e.name === t.name) || t.name === e.injected?.name), r = {
+			cases: g.cases.map((e) => ({ ...e }))
+		}, v = pu(f, n), y = Vm(n, me), b = 0;
+		for (; b < y;) {
+			if (b++, b > 1) {
+				let e = du(uu(z, n), n), t = e.plan.cases.filter((t) => h.some((e) => e.name === t.name) || t.name === e.injected?.name), r = {
 					...e.plan,
 					cases: t
-				}, a = Im(r, n.edgeCases), o = Math.max(0, a.templated - _.templated);
-				i.templatedCases += o, m = r, _ = a, y = pu(m, n);
-				for (let e of a.cases) v.cases.some((t) => lm(t.name, e.name)) || v.cases.push({ ...e });
+				}, a = Im(r, n.edgeCases), o = Math.max(0, a.templated - g.templated);
+				i.templatedCases += o, f = r, g = a, v = pu(f, n);
+				for (let e of a.cases) _.cases.some((t) => lm(t.name, e.name)) || _.cases.push({ ...e });
 				L("ir", n.id, Um(r.cases.length, a.templated));
 			}
-			let t = _.holes.filter((e) => !v.cases.some((t) => lm(t.name, e.name))).sort((e, t) => !A.some((t) => lm(t, e.name)) - +!A.some((e) => lm(e, t.name)));
+			let t = g.holes.filter((e) => !_.cases.some((t) => lm(t.name, e.name))).sort((e, t) => !A.some((t) => lm(t, e.name)) - +!A.some((e) => lm(e, t.name)));
 			for (let r = 0; r < t.length; r += 3) {
 				ce();
-				let o = t.slice(r, r + 3);
-				for (let e of o) u.set(e.name, (u.get(e.name) ?? 0) + 1);
-				L("ir", n.id, Lm(o.map((e) => e.name)));
-				let s = "";
+				let a = t.slice(r, r + 3);
+				for (let e of a) l.set(e.name, (l.get(e.name) ?? 0) + 1);
+				L("ir", n.id, Lm(a.map((e) => e.name)));
+				let o = "";
 				{
-					let t = o.find((e) => !e.signature || e.kind === "edge");
+					let t = a.find((e) => !e.signature || e.kind === "edge");
 					if (t) {
 						let r = Dl({
 							spec: z,
 							feature: n,
-							parts: v,
+							parts: _,
 							stubs: n.stubs,
 							lessons: e.lessons ?? [],
 							siblingParts: ge,
@@ -22564,10 +22564,10 @@ async function wh(e) {
 								returnType: t.signature.returnType
 							} : null
 						});
-						L("ir", n.id, r.logLine), s = Ol(r), i.superbufferDraws++, r.templates.length;
+						L("ir", n.id, r.logLine), o = Ol(r), i.superbufferDraws++, r.templates.length;
 					}
 				}
-				let c = o.map((e) => ({
+				let s = a.map((e) => ({
 					name: e.name,
 					kind: e.kind,
 					errors: [
@@ -22575,7 +22575,7 @@ async function wh(e) {
 						e.symbol ? `Symbol under test: ${e.symbol}` : "",
 						e.signature ? `Signature: ${e.signature.name}(${e.signature.params.map((e) => `${e.name}: ${e.type}`).join(", ")}): ${e.signature.returnType}` : "",
 						e.source === "edge" ? `Edge text (license): ${e.license}` : "",
-						s,
+						o,
 						"Prior case bodies withheld. Assert behavior — no existence-only checks."
 					].filter(Boolean)
 				}));
@@ -22583,63 +22583,63 @@ async function wh(e) {
 					let t = [];
 					i.permBatches++;
 					for (let r = 0; r < Zm.length; r++) {
-						let a = Zm[r];
+						let o = Zm[r];
 						ce(), i.permutationDraws++, i.permCandidates++, i.candidatesDrawn++, i.fillCandidatesDrawn++, i.irGenAttempts++;
-						for (let e of o) l.set(e.name, (l.get(e.name) ?? 0) + 1);
-						let s = await e.llm.fixTestCases(z, n, c, [], v.imports, {
-							temperature: a,
+						for (let e of a) c.set(e.name, (c.get(e.name) ?? 0) + 1);
+						let l = await e.llm.fixTestCases(z, n, s, [], _.imports, {
+							temperature: o,
 							candidate: {
 								n: r + 1,
 								k: Zm.length
 							}
-						}), u = dm(o.map((e) => ({
+						}), u = dm(a.map((e) => ({
 							name: e.name,
 							kind: e.kind
-						})), s.cases);
+						})), l.cases);
 						i.mechanicalFixes += u.unwrapFixes;
 						let d = 0, f = 0, p = [];
 						for (let t = 0; t < u.cases.length; t++) {
-							let r = u.cases[t], a = o[t], s = r.body, c = Ad([{
-								name: a.name,
+							let r = u.cases[t], o = a[t], s = r.body, c = Ad([{
+								name: o.name,
 								body: s
 							}])[0];
 							if (c) {
 								let t = Gp(s, c.error);
-								t && (s = t.body, i.mechanicalFixes++, e.onLesson?.(hm(`ir-syntax|${t.token}`, c.error, `${t.via} repair of case body (${t.token})`)), L("ir", n.id, `case "${a.name}" healed via ${t.via} (${t.token}, 0 tok)`));
+								t && (s = t.body, i.mechanicalFixes++, e.onLesson?.(hm(`ir-syntax|${t.token}`, c.error, `${t.via} repair of case body (${t.token})`)), L("ir", n.id, `case "${o.name}" healed via ${t.via} (${t.token}, 0 tok)`));
 							}
-							if (fu(s, y).length || !Np(s)) {
+							if (fu(s, v).length || !Np(s)) {
 								f++;
 								continue;
 							}
 							d++, p.push({
-								name: a.name,
-								kind: a.kind,
+								name: o.name,
+								kind: o.kind,
 								body: s,
 								clade: Yl({
-									name: a.name,
-									kind: a.kind,
+									name: o.name,
+									kind: o.kind,
 									body: s
-								}, a.symbol)
+								}, o.symbol)
 							});
 						}
 						t.push({
 							value: p,
-							temp: a,
+							temp: o,
 							score: d,
 							findings: f,
-							label: `${d}/${o.length} passing`
+							label: `${d}/${a.length} passing`
 						});
 					}
 					if (t.length) {
 						let r = nh(t);
-						if (i.permutationWins++, r.picked.score > 0 && (i.permImproved++, i.candidatesAccepted++), s && r.picked.score > 0) {
+						if (i.permutationWins++, r.picked.score > 0 && (i.permImproved++, i.candidatesAccepted++), o && r.picked.score > 0) {
 							i.superbufferWins++;
-							let t = kl({ caseName: o[0]?.name }), a = (se.get(t) ?? 0) + 1;
-							if (se.set(t, a), Al(a)) {
+							let t = kl({ caseName: a[0]?.name }), o = (se.get(t) ?? 0) + 1;
+							if (se.set(t, o), Al(o)) {
 								let i = jl({
 									patternKey: t,
 									featureId: n.id,
-									wins: a,
+									wins: o,
 									stubSketch: n.stubs[0]?.content,
 									caseBody: r.picked.value[0]?.body,
 									source: "in-run-win"
@@ -22648,19 +22648,19 @@ async function wh(e) {
 							}
 						}
 						if (L("ir", n.id, rh(r)), r.picked.score > 0) {
-							for (let e of r.picked.value) v.cases.some((t) => lm(t.name, e.name)) || (v.cases.push(e), L("ir", n.id, `case "${e.name}" filled by model`));
+							for (let e of r.picked.value) _.cases.some((t) => lm(t.name, e.name)) || (_.cases.push(e), L("ir", n.id, `case "${e.name}" filled by model`));
 							{
 								let e = t.filter((e) => e !== r.picked).sort((e, t) => t.score - e.score || e.temp - t.temp);
-								for (let t of o) if (!v.cases.some((e) => lm(e.name, t.name))) for (let r of e) {
+								for (let t of a) if (!_.cases.some((e) => lm(e.name, t.name))) for (let r of e) {
 									let e = r.value.find((e) => lm(e.name, t.name));
 									if (e) {
-										v.cases.push(e), i.salvagedCases++, L("ir", n.id, `case "${t.name}" salvaged from candidate t=${r.temp} (cross-candidate, 0 extra tok)`);
+										_.cases.push(e), i.salvagedCases++, L("ir", n.id, `case "${t.name}" salvaged from candidate t=${r.temp} (cross-candidate, 0 extra tok)`);
 										break;
 									}
 								}
 							}
-							for (let e of o) {
-								if (v.cases.some((t) => lm(t.name, e.name))) continue;
+							for (let e of a) {
+								if (_.cases.some((t) => lm(t.name, e.name))) continue;
 								let t = Xl({
 									name: e.name,
 									kind: e.kind,
@@ -22671,8 +22671,8 @@ async function wh(e) {
 										body: ""
 									}, e.symbol)
 								});
-								if (t && Np(t) && !fu(t, y).length) {
-									v.cases.push({
+								if (t && Np(t) && !fu(t, v).length) {
+									_.cases.push({
 										name: e.name,
 										kind: e.kind,
 										body: t,
@@ -22684,92 +22684,146 @@ async function wh(e) {
 									}), i.mechanicalFixes++, L("ir", n.id, `case "${e.name}" rebound via clade (0 tok)`);
 									continue;
 								}
-								let r = Fu("unparseable", "");
-								a("parse"), B.push(`${n.id}: case "${e.name}" ${r} (coverage reduced)`), L("ir", n.id, `case "${e.name}" ${r} (coverage reduced)`);
+								L("ir", n.id, `case "${e.name}" empty in all candidates — queued for single-target rescue (0 tok)`);
 							}
 						}
 					}
 				} catch (e) {
-					L("ir", n.id, `per-case fill failed for [${o.map((e) => `"${e.name}"`).join(", ")}]: ${e instanceof Error ? e.message : String(e)}`);
+					L("ir", n.id, `per-case fill failed for [${a.map((e) => `"${e.name}"`).join(", ")}]: ${e instanceof Error ? e.message : String(e)}`);
 				}
 			}
-			if (v.cases.length > 0) break;
+			if (_.cases.length > 0) break;
 		}
-		let S = new Set(v.cases.map((e) => e.name)), w = m.cases.filter((e) => !S.has(e.name)), T = null;
-		if (w.length) {
-			L("ir", n.id, Lm(w.map((e) => e.name), "fallback")), o.add(n.id);
-			for (let e of w) f.set(e.name, (f.get(e.name) ?? 0) + 1);
+		let x = new Set(_.cases.map((e) => e.name)), S = f.cases.filter((e) => !x.has(e.name));
+		if (S.length) {
+			for (let t of S) {
+				ce();
+				let r = [{
+					name: t.name,
+					kind: t.kind,
+					errors: [
+						`Fill ONLY this ${t.kind} case.`,
+						"The previous batch returned this case EMPTY — produce the complete case body.",
+						"Prior case bodies withheld. Assert behavior — no existence-only checks."
+					]
+				}];
+				for (let a = 0; a < Zm.length; a++) {
+					let o = Zm[a];
+					i.permutationDraws++, i.permCandidates++, i.candidatesDrawn++, i.fillCandidatesDrawn++, c.set(t.name, (c.get(t.name) ?? 0) + 1);
+					let s = "";
+					try {
+						s = (await e.llm.fixTestCases(z, n, r, [], _.imports, {
+							temperature: o,
+							candidate: {
+								n: a + 1,
+								k: Zm.length
+							},
+							rescue: !0
+						})).cases[0]?.body ?? "";
+					} catch {
+						continue;
+					}
+					if (!s.trim()) continue;
+					let l = Ad([{
+						name: t.name,
+						body: s
+					}])[0];
+					if (l) {
+						let e = Gp(s, l.error);
+						e && (s = e.body, i.mechanicalFixes++);
+					}
+					if (!(!Np(s) || fu(s, v).length)) {
+						_.cases.push({
+							name: t.name,
+							kind: t.kind,
+							body: s,
+							clade: Yl({
+								name: t.name,
+								kind: t.kind,
+								body: s
+							})
+						}), x.add(t.name), L("ir", n.id, `case "${t.name}" filled by model (single-target rescue, candidate t=${o})`);
+						break;
+					}
+				}
+			}
+			S = f.cases.filter((e) => !x.has(e.name));
+		}
+		let w = null;
+		if (S.length) {
+			L("ir", n.id, Lm(S.map((e) => e.name), "fallback")), o.add(n.id);
+			for (let e of S) u.set(e.name, (u.get(e.name) ?? 0) + 1);
 			for (let r = 0; r < t.irAttempts; r++) {
 				ce(), r > 0 && i.irRedraws++;
-				for (let e of w) l.set(e.name, (l.get(e.name) ?? 0) + 1);
-				let t = await e.llm.generateTests(z, n, `Plan-bound fallback. Required cases: ${m.cases.map((e) => `${e.kind}:${e.name}`).join(", ")}`, { attempt: r + 1 });
+				for (let e of S) c.set(e.name, (c.get(e.name) ?? 0) + 1);
+				let t = await e.llm.generateTests(z, n, `Plan-bound fallback. Required cases: ${f.cases.map((e) => `${e.kind}:${e.name}`).join(", ")}`, { attempt: r + 1 });
 				if (t.parts?.cases.length) {
 					for (let e of t.parts.cases) {
-						let t = m.cases.find((t) => lm(t.name, e.name));
+						let t = f.cases.find((t) => lm(t.name, e.name));
 						if (!t) continue;
 						let r = e.body, a = um(r);
 						if (a.unwrapped && (r = a.body, i.mechanicalFixes++), !Np(r)) {
 							let e = Dd(r);
-							e && (B.push(`${n.id}: case "${t.name}" dropped — ${e} (coverage reduced)`), L("ir", n.id, `case "${t.name}" dropped — ${e} (coverage reduced)`), S.add(t.name));
+							e && (B.push(`${n.id}: case "${t.name}" dropped — ${e} (coverage reduced)`), L("ir", n.id, `case "${t.name}" dropped — ${e} (coverage reduced)`), x.add(t.name));
 							continue;
 						}
-						fu(r, y).length || S.has(t.name) || (v.cases.push({
+						fu(r, v).length || x.has(t.name) || (_.cases.push({
 							...e,
 							name: t.name,
 							kind: t.kind,
 							body: r
-						}), S.add(t.name));
+						}), x.add(t.name));
 					}
-					if (t.parts.imports.length && (v.imports = m.imports), !m.cases.some((e) => !S.has(e.name))) break;
+					if (t.parts.imports.length && (_.imports = f.imports), !f.cases.some((e) => !x.has(e.name))) break;
 				} else if (t.content && !C(t.content).length && !kd(t.content)) {
-					T = t.content;
+					w = t.content;
 					break;
 				}
-				if (!w.some((e) => !S.has(e.name))) break;
+				if (!S.some((e) => !x.has(e.name))) break;
 			}
 		}
-		if (T) {
+		if (w) {
 			if (e.runSuite) {
 				let t = Zd(await e.runSuite(Xd(z), {
 					path: n.testFile,
-					content: T
+					content: w
 				}));
 				if (L("ir", n.id, Qd(t)), !t.isRed) return L("ir", n.id, "born-red: all-vacuous fixture suite — freeze refused (assert observable behavior)"), {
 					status: "deferred",
 					reason: "born-red vacuous suite"
 				};
 			}
-			let t = Nf(T, n.testFile, z);
-			return T = t.content, t.injected.length && (L("ir", n.id, `suite scaffold-wire: injected ${t.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += t.injected.length, i.substrateFixes += t.injected.length), he.push({
+			let t = Nf(w, n.testFile, z);
+			return w = t.content, t.injected.length && (L("ir", n.id, `suite scaffold-wire: injected ${t.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += t.injected.length, i.substrateFixes += t.injected.length), he.push({
 				path: n.testFile,
-				content: T
-			}), V.set(n.id, T), (_e.get(n.id) ?? 1) <= 1 && !o.has(n.id) && i.featuresFrozenWithoutRedraw++, L("ir", n.id, `frozen suite ${n.testFile} (fixture fallback)`), { status: "frozen" };
+				content: w
+			}), V.set(n.id, w), (_e.get(n.id) ?? 1) <= 1 && !o.has(n.id) && i.featuresFrozenWithoutRedraw++, L("ir", n.id, `frozen suite ${n.testFile} (fixture fallback)`), { status: "frozen" };
 		}
-		let E = Ad(v.cases);
-		if (E.length) {
-			L("ir", n.id, `syntax — ${E.length} broken case(s) pinpointed`);
-			for (let t of E) {
-				let r = v.cases.findIndex((e) => lm(e.name, t.name));
+		let T = Ad(_.cases);
+		if (T.length) {
+			L("ir", n.id, `syntax — ${T.length} broken case(s) pinpointed`);
+			for (let t of T) {
+				let r = _.cases.findIndex((e) => lm(e.name, t.name));
 				if (r < 0) continue;
-				let a = Gp(v.cases[r].body, t.error);
-				a && (v.cases[r] = {
-					...v.cases[r],
+				let a = Gp(_.cases[r].body, t.error);
+				a && (_.cases[r] = {
+					..._.cases[r],
 					body: a.body
 				}, i.mechanicalFixes++, e.onLesson?.(hm(`ir-syntax|${a.token}`, t.error, `${a.via} repair of case body (${a.token})`)), L("ir", n.id, `case "${t.name}" healed via ${a.via} (${a.token}, 0 tok)`));
 			}
-			if (E = Ad(v.cases), E.length) {
-				for (let e of E) {
-					let t = v.cases.find((t) => lm(t.name, e.name))?.body ?? "";
+			if (T = Ad(_.cases), T.length) {
+				for (let e of T) {
+					let t = _.cases.find((t) => lm(t.name, e.name))?.body ?? "";
 					if (ip(e.error) || !t.trim()) {
 						if (Gl(e.name)) {
-							let t = Kl(e.name), r = v.cases.findIndex((t) => lm(t.name, e.name));
-							if (r >= 0 && Np(t) && !fu(t, y).length) {
-								v.cases[r] = {
-									...v.cases[r],
+							let t = Kl(e.name), r = _.cases.findIndex((t) => lm(t.name, e.name));
+							if (r >= 0 && Np(t) && !fu(t, v).length) {
+								_.cases[r] = {
+									..._.cases[r],
 									body: t,
 									clade: Yl({
 										name: e.name,
-										kind: v.cases[r].kind,
+										kind: _.cases[r].kind,
 										body: t
 									}, e.name)
 								}, i.templatedCases++, i.mechanicalFixes++, L("ir", n.id, `case "${e.name}" filled via ${Rl} (0 tok, empty-draw)`);
@@ -22806,7 +22860,7 @@ async function wh(e) {
 						let t = Dl({
 							spec: z,
 							feature: n,
-							parts: v,
+							parts: _,
 							stubs: n.stubs,
 							lessons: e.lessons ?? [],
 							siblingParts: ge,
@@ -22815,14 +22869,14 @@ async function wh(e) {
 							conceptText: k.get(n.id) ?? null,
 							findingEvidence: vh(r)
 						});
-						L("ir", n.id, t.logLine), l.set(r.caseName, (l.get(r.caseName) ?? 0) + 1);
-						let a = v.cases.find((e) => lm(e.name, r.caseName));
+						L("ir", n.id, t.logLine), c.set(r.caseName, (c.get(r.caseName) ?? 0) + 1);
+						let a = _.cases.find((e) => lm(e.name, r.caseName));
 						if (!a) continue;
 						let o = await e.llm.fixTestCases(z, n, [{
 							name: a.name,
 							kind: a.kind,
 							errors: [vh(r), Ol(t)]
-						}], [], v.imports, {
+						}], [], _.imports, {
 							temperature: Ch[Ch.length - 1],
 							attempt: r.instance
 						});
@@ -22832,30 +22886,30 @@ async function wh(e) {
 							kind: a.kind
 						}], o.cases);
 						i.mechanicalFixes += s.unwrapFixes;
-						let c = s.cases[0]?.body ?? "", u = Ad([{
+						let l = s.cases[0]?.body ?? "", u = Ad([{
 							name: a.name,
-							body: c
+							body: l
 						}])[0];
 						if (u) {
-							let e = Gp(c, u.error);
-							e && (c = e.body, i.mechanicalFixes++);
+							let e = Gp(l, u.error);
+							e && (l = e.body, i.mechanicalFixes++);
 						}
-						let d = v.cases.findIndex((e) => lm(e.name, r.caseName));
-						if (d >= 0 && Np(c) && !Ad([{
+						let d = _.cases.findIndex((e) => lm(e.name, r.caseName));
+						if (d >= 0 && Np(l) && !Ad([{
 							name: a.name,
-							body: c
-						}]).length && !fu(c, y).length) v.cases[d] = {
-							...v.cases[d],
-							body: c
+							body: l
+						}]).length && !fu(l, v).length) _.cases[d] = {
+							..._.cases[d],
+							body: l
 						}, L("ir", n.id, `case "${r.caseName}" warm-repaired from failure stack`);
 						else {
 							let e = _h({
 								oraclePass: !0,
 								warmRedraw: !0
 							});
-							B.push(`${n.id}: case "${r.caseName}" ${e} (coverage reduced)`), L("ir", n.id, `case "${r.caseName}" ${e} (coverage reduced)`), v = {
-								...v,
-								cases: v.cases.filter((e) => !lm(e.name, r.caseName))
+							B.push(`${n.id}: case "${r.caseName}" ${e} (coverage reduced)`), L("ir", n.id, `case "${r.caseName}" ${e} (coverage reduced)`), _ = {
+								..._,
+								cases: _.cases.filter((e) => !lm(e.name, r.caseName))
 							};
 						}
 					} catch {
@@ -22863,26 +22917,26 @@ async function wh(e) {
 							oraclePass: !0,
 							warmRedraw: !0
 						});
-						B.push(`${n.id}: case "${r.caseName}" ${e} (coverage reduced)`), L("ir", n.id, `case "${r.caseName}" ${e} (coverage reduced)`), v = {
-							...v,
-							cases: v.cases.filter((e) => !lm(e.name, r.caseName))
+						B.push(`${n.id}: case "${r.caseName}" ${e} (coverage reduced)`), L("ir", n.id, `case "${r.caseName}" ${e} (coverage reduced)`), _ = {
+							..._,
+							cases: _.cases.filter((e) => !lm(e.name, r.caseName))
 						};
 					}
 				}
-				if (E = Ad(v.cases), E.length) {
-					let e = new Set(E.map((e) => e.name));
-					v = {
-						...v,
-						cases: v.cases.filter((t) => !e.has(t.name) && Np(t.body))
+				if (T = Ad(_.cases), T.length) {
+					let e = new Set(T.map((e) => e.name));
+					_ = {
+						..._,
+						cases: _.cases.filter((t) => !e.has(t.name) && Np(t.body))
 					};
 				}
 			}
 		}
-		for (let e of m.cases.filter((e) => !v.cases.some((t) => t.name === e.name))) {
-			let t = Rm(e.name, l.get(e.name) ?? 0, u.get(e.name) ?? 0, f.get(e.name) ?? 0);
+		for (let e of f.cases.filter((e) => !_.cases.some((t) => t.name === e.name))) {
+			let t = Rm(e.name, c.get(e.name) ?? 0, l.get(e.name) ?? 0, u.get(e.name) ?? 0);
 			B.push(`${n.id}: ${t}`), L("ir", n.id, t);
 		}
-		if (!v.cases.length) {
+		if (!_.cases.length) {
 			let e = zm({
 				frozenByFeature: V,
 				lessonKeys: H,
@@ -22893,34 +22947,34 @@ async function wh(e) {
 				siblingCaseCount: e.siblingCaseCount
 			})), {
 				status: "deferred",
-				reason: `fill exhaustion (cycles=${x}, floor=${b}, metaloop=${r})`
+				reason: `fill exhaustion (cycles=${b}, floor=${y}, metaloop=${r})`
 			};
 		}
-		let D = ne(n, v.imports, v.cases), te = C(D), j = te.length ? null : kd(D);
-		if (!te.length && !j) {
-			let e = v.cases.filter((e) => Dd(e.body));
+		let E = ne(n, _.imports, _.cases), D = C(E), te = D.length ? null : kd(E);
+		if (!D.length && !te) {
+			let e = _.cases.filter((e) => Dd(e.body));
 			if (e.length) {
 				for (let t of e) {
 					let e = Dd(t.body);
 					B.push(`${n.id}: case "${t.name}" dropped — ${e} (coverage reduced)`), L("ir", n.id, `case "${t.name}" dropped — ${e} (coverage reduced)`);
 				}
-				v = {
-					imports: v.imports,
-					cases: v.cases.filter((e) => !Dd(e.body))
-				}, D = ne(n, v.imports, v.cases), v.cases.length || (j = "dynamic-eval: all cases rejected (runtime code synthesis)");
+				_ = {
+					imports: _.imports,
+					cases: _.cases.filter((e) => !Dd(e.body))
+				}, E = ne(n, _.imports, _.cases), _.cases.length || (te = "dynamic-eval: all cases rejected (runtime code synthesis)");
 			}
 		}
-		if (!te.length && j) {
-			let e = km(D, j);
-			e && !kd(e.content) && (D = e.content, j = null, i.mechanicalFixes++, L("ir", n.id, `pre-freeze delimiter oracle heal (${e.classKey}, ${e.edits} edit${e.edits === 1 ? "" : "s"}, 0 tok)`));
+		if (!D.length && te) {
+			let e = km(E, te);
+			e && !kd(e.content) && (E = e.content, te = null, i.mechanicalFixes++, L("ir", n.id, `pre-freeze delimiter oracle heal (${e.classKey}, ${e.edits} edit${e.edits === 1 ? "" : "s"}, 0 tok)`));
 		}
-		if (te.length || j) {
+		if (D.length || te) {
 			let e = zm({
 				frozenByFeature: V,
 				lessonKeys: H,
 				irPartsByFeature: ge
 			});
-			return L("ir", n.id, `IR suite invalid (${te.length || 1} shape/syntax finding) — ${Hm({
+			return L("ir", n.id, `IR suite invalid (${D.length || 1} shape/syntax finding) — ${Hm({
 				frozenCount: e.frozenCount,
 				siblingCaseCount: e.siblingCaseCount
 			})}`), {
@@ -22928,19 +22982,19 @@ async function wh(e) {
 				reason: "suite failed validation"
 			};
 		}
-		if (s = D, c = {
-			...v,
-			cases: v.cases.map((e) => ({
+		if (a = E, s = {
+			..._,
+			cases: _.cases.map((e) => ({
 				...e,
 				clade: e.clade ?? Yl(e)
 			}))
-		}, e.runSuite && c.cases.length > 0) {
+		}, e.runSuite && s.cases.length > 0) {
 			let t = Xd(z), r = await e.runSuite(t, {
 				path: n.testFile,
-				content: s
-			}), a = Zd(r);
-			if (!a.isRed) {
-				let o = new Set(c.cases.filter((e) => !r.failures.some((t) => t.name.includes(e.name))).map((e) => e.name)), l = c.cases.filter((e) => o.has(e.name)).map((e) => ({
+				content: a
+			}), o = Zd(r);
+			if (!o.isRed) {
+				let c = new Set(s.cases.filter((e) => !r.failures.some((t) => t.name.includes(e.name))).map((e) => e.name)), l = s.cases.filter((e) => c.has(e.name)).map((e) => ({
 					name: e.name,
 					kind: e.kind,
 					errors: [$d]
@@ -22948,42 +23002,42 @@ async function wh(e) {
 				if (l.length) {
 					L("ir", n.id, `born-red: ${l.length} vacuous case(s) → surgery (${$d})`);
 					try {
-						let o = dm(l, (await e.llm.fixTestCases(z, n, l, [], c.imports, { purpose: `born-red surgery: ${n.id}` })).cases);
-						i.mechanicalFixes += o.unwrapFixes;
-						let u = c.cases.map((e) => {
+						let c = dm(l, (await e.llm.fixTestCases(z, n, l, [], s.imports, { purpose: `born-red surgery: ${n.id}` })).cases);
+						i.mechanicalFixes += c.unwrapFixes;
+						let u = s.cases.map((e) => {
 							let t = l.findIndex((t) => lm(t.name, e.name));
-							return t >= 0 && o.cases[t] ? {
+							return t >= 0 && c.cases[t] ? {
 								...e,
-								...o.cases[t],
+								...c.cases[t],
 								name: l[t].name,
 								kind: l[t].kind,
 								clade: e.clade
 							} : e;
-						}), d = ne(n, c.imports, u);
-						!C(d).length && !kd(d) && (c = {
-							imports: c.imports,
+						}), d = ne(n, s.imports, u);
+						!C(d).length && !kd(d) && (s = {
+							imports: s.imports,
 							cases: u
-						}, s = d, D = d, i.irSurgeries++, r = await e.runSuite(t, {
+						}, a = d, E = d, i.irSurgeries++, r = await e.runSuite(t, {
 							path: n.testFile,
-							content: s
-						}), a = Zd(r));
+							content: a
+						}), o = Zd(r));
 					} catch (e) {
 						L("ir", n.id, `born-red surgery failed: ${e instanceof Error ? e.message : String(e)}`);
 					}
 				}
 			}
-			if (L("ir", n.id, Qd(a)), !a.isRed) return L("ir", n.id, "born-red: suite still vacuous after surgery — freeze refused"), {
+			if (L("ir", n.id, Qd(o)), !o.isRed) return L("ir", n.id, "born-red: suite still vacuous after surgery — freeze refused"), {
 				status: "deferred",
 				reason: "born-red vacuous suite"
 			};
 		}
-		let re = Zl(c.cases);
-		oe += re.schemad, M += re.freeform, i.cladeRatio = `${oe}:${M}`;
-		let ie = Nf(s, n.testFile, z);
-		return s = ie.content, ie.injected.length && (L("ir", n.id, `suite scaffold-wire: injected ${ie.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += ie.injected.length, i.substrateFixes += ie.injected.length), he.push({
+		let j = Zl(s.cases);
+		oe += j.schemad, M += j.freeform, i.cladeRatio = `${oe}:${M}`;
+		let re = Nf(a, n.testFile, z);
+		return a = re.content, re.injected.length && (L("ir", n.id, `suite scaffold-wire: injected ${re.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += re.injected.length, i.substrateFixes += re.injected.length), he.push({
 			path: n.testFile,
-			content: s
-		}), V.set(n.id, s), c && ge.set(n.id, c), (_e.get(n.id) ?? 1) <= 1 && !o.has(n.id) && i.featuresFrozenWithoutRedraw++, L("ir", n.id, `frozen suite ${n.testFile} (clades ${re.schemad}:${re.freeform}; aggregate ${i.cladeRatio})`), { status: "frozen" };
+			content: a
+		}), V.set(n.id, a), s && ge.set(n.id, s), (_e.get(n.id) ?? 1) <= 1 && !o.has(n.id) && i.featuresFrozenWithoutRedraw++, L("ir", n.id, `frozen suite ${n.testFile} (clades ${j.schemad}:${j.freeform}; aggregate ${i.cladeRatio})`), { status: "frozen" };
 	}, _e = /* @__PURE__ */ new Map(), ve = /* @__PURE__ */ new Map(), ye = (e) => {
 		let t = (_e.get(e) ?? 0) + 1;
 		return _e.set(e, t), t;

@@ -667,6 +667,12 @@ async function tier1Run(payload) {
         };
       } catch (e) {
         tier1.corpus = { offline: true, error: e.message };
+        // SET 64b — starvation must be LOUD: a corpus-less run fights without
+        // templates or lessons, and the operator deserves to know at second 0.
+        tier1.events.push({
+          ts: new Date().toISOString(), phase: 'encode', featureId: null,
+          message: `corpus unavailable — substrate-starved run (templates/lessons absent): ${e.message}`,
+        });
       }
       try {
         const local = await chrome.runtime.sendMessage({ action: 'lessons:all' });

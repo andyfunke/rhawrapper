@@ -969,11 +969,11 @@ export async function runTier1Job(opts: {
                 emit('ir', feature.id, `case "${h.name}" rebound via clade (0 tok)`);
                 continue;
               }
-              // SET 34b — drop carries first parse-error line + ≤80 snippet.
-              const dropReason = formatUnparseableDropReason('unparseable', '');
-              noteRunError('parse');
-              problems.push(`${feature.id}: case "${h.name}" ${dropReason} (coverage reduced)`);
-              emit('ir', feature.id, `case "${h.name}" ${dropReason} (coverage reduced)`);
+              // SET 64a — no verdict here: an all-candidates-empty case queues
+              // for single-target rescue; only the END of the fill ladder
+              // (post-rescue, post-fallback) may pronounce a drop.
+              emit('ir', feature.id,
+                `case "${h.name}" empty in all candidates — queued for single-target rescue (0 tok)`);
             }
           }
         }
@@ -989,7 +989,58 @@ export async function runTier1Job(opts: {
 
     // Binding reject: missing planned cases that still have no body.
     const have = new Set(trialParts.cases.map(c => c.name));
-    const missing = plan.cases.filter(p => !have.has(p.name));
+    let missing = plan.cases.filter(p => !have.has(p.name));
+
+    // SET 64a — empty-tail rescue. A case that EVERY candidate left empty is a
+    // deterministic condition (output-budget truncation), not a drop: single-
+    // target candidate batches — the highest-success draw shape on record —
+    // run BEFORE the weaker whole-suite fallback ever fires.
+    if (missing.length) {
+      for (const p of missing) {
+        bail();
+        const req = [{
+          name: p.name,
+          kind: p.kind,
+          errors: [
+            `Fill ONLY this ${p.kind} case.`,
+            'The previous batch returned this case EMPTY — produce the complete case body.',
+            'Prior case bodies withheld. Assert behavior — no existence-only checks.',
+          ],
+        }];
+        for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
+          const temp = PERMUTATION_TEMPS[ci]!;
+          metrics.permutationDraws++;
+          metrics.permCandidates++;
+          metrics.candidatesDrawn++;
+          metrics.fillCandidatesDrawn++;
+          fillDraws.set(p.name, (fillDraws.get(p.name) ?? 0) + 1);
+          let body = '';
+          try {
+            const fixed = await opts.llm.fixTestCases(
+              spec, feature, req, [], trialParts.imports,
+              { temperature: temp, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length }, rescue: true },
+            );
+            body = fixed.cases[0]?.body ?? '';
+          } catch { continue; }
+          if (!body.trim()) continue;
+          const syn = caseSyntaxErrors([{ name: p.name, body }])[0];
+          if (syn) {
+            const healedBody = healCaseBody(body, syn.error);
+            if (healedBody) { body = healedBody.body; metrics.mechanicalFixes++; }
+          }
+          if (!acceptCaseBody(body) || surfaceConformanceErrors(body, allowed).length) continue;
+          trialParts.cases.push({
+            name: p.name, kind: p.kind, body,
+            clade: classifyCaseClade({ name: p.name, kind: p.kind, body }),
+          });
+          have.add(p.name);
+          emit('ir', feature.id,
+            `case "${p.name}" filled by model (single-target rescue, candidate t=${temp})`);
+          break;
+        }
+      }
+      missing = plan.cases.filter(p => !have.has(p.name));
+    }
 
     // SET 2 — generateTests only as structural fallback.
     // Prefer plan-bound parts; content-only fixtures (MockLlm) freeze as-is

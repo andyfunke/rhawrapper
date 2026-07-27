@@ -177,8 +177,10 @@ describe('SET 32b fill-loop audit — batch structure unchanged (parity with 1.7
     // K-draw batches → 6 draws. There may be additional fallback/redraw
     // batches after the K-draw cycle exhausts; parity means the K-draw
     // structure itself is fixed at 3 × ceil(N/3).
+    // SET 64a — single-target rescue draws are tagged and excluded: the
+    // K-draw BATCH structure parity is what this audit pins.
     const kDrawCalls = calls.filter(c =>
-      c.method === 'fixTestCases' && c.opts?.candidate?.k === 3);
+      c.method === 'fixTestCases' && c.opts?.candidate?.k === 3 && !c.opts?.rescue);
     // Effort floor of a leaf is 2 (base) — 2 cycles × ceil(4/3)=2 batches
     // × K=3 = 12 draws total.
     expect(kDrawCalls.length).toBe(12);
@@ -520,7 +522,9 @@ describe('SET 32h end-of-phase retry queue', () => {
     const spec: FeatureSpec = { title: 'S', prompt: 'p', features: [f1, f2] };
     let f1Calls = 0;
     const { llm } = makeMockLlm(spec, {
-      async fixTestCases(_s, feature, broken) {
+      async fixTestCases(_s, feature, broken, _imp, _cur, opts) {
+        // SET 64a — rescue draws don't advance this scenario's M1/M2 script.
+        if (opts?.rescue) return { cases: [] };
         if (feature.id === 'F1') {
           f1Calls++;
           // Leaf floor = 2 cycles × K=3 = 6 draws in M1; stay empty for

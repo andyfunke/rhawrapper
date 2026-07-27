@@ -91,7 +91,7 @@ New `tests/set57-liveness.test.tsx` using jsdom + @testing-library/react (add as
 
 ---
 
-## THE 4-LAYER PROGRAM — SETs 61/62/64/65 (Andy-approved doctrine, 2026-07-27; SETs 60/63 shipped in 1.7.40)
+## THE 4-LAYER PROGRAM (Andy-approved doctrine, 2026-07-27) — 60/63 SHIPPED in 1.7.40; 61/62 SHIPPED in 1.7.41 (member-conformance shims + ESM-interop `(0 , fn)` classifier; flywheel mines surgery/reset diffs — fixture-proven: 3 reset heals → handler-candidate support=3). REMAINING: SETs 64/65 below.
 
 **Binding doctrine additions:** (1) four repair layers — L1 mechanical substrate → L2 schema-guided interpretation → L3 free permutation → L4 entropy reset; every finding enters at L1, categorization floor 95% (currently ~100% via error catalog); (2) supercache (per-run) + metasupercache (cross-run) inform LLM draws AND deterministic rules AND grammar gates; (3) rejects are fuel: salvage (shipped), corpse detection, flywheel; (4) tests get a full synthesis grammar; implementations get a locked shell with free bodies; (5) IR never feeds from generation output (no supergit→IR — provenance).
 

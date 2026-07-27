@@ -437,6 +437,9 @@ export interface DrawOpts {
   purpose?: string;
   /** SET 28a — K-of-N position within a permutation-select batch. */
   candidate?: { n: number; k: number };
+  /** SET 64a — single-target empty-tail rescue draw (distinct from K-draw
+   * batch structure for audits and metering). */
+  rescue?: boolean;
   /** SET 28a — attempt/pass counter for redraw ladders. */
   attempt?: number;
   /** Label for the attempt bracket segment (default 'attempt'). */
