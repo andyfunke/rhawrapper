@@ -15,7 +15,7 @@ import { stageProgress } from '../stagePipeline';
 import { formatRelOffset } from '../exportRunLog';
 import { RunReport } from '../RunReport';
 import {
-  cancelRun, exportRun, getSnapshot, refreshRecord, subscribe,
+  cancelRun, exportRun, getSnapshot, refreshRecord, resumeRun, subscribe,
   type ShellEvent, type ShellRecord, type ShellStatus,
 } from './store';
 
@@ -160,6 +160,26 @@ export function RunPane() {
           </button>
         </span>
       </div>
+
+      {statusMatches && s.status?.paused && (
+        <div className="sh-gate card" data-rha-shell="gate">
+          <b>
+            {s.status.pausedGate === 'ir-contract'
+              ? '⏸ IR contract frozen — awaiting your approval before build'
+              : '⏸ Build complete — approve to authenticate & repair'}
+          </b>
+          <span className="dim small">
+            Review the pipeline log below; nothing spends tokens until you approve.
+          </span>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => void resumeRun().catch(() => {})}
+          >
+            Approve &amp; continue
+          </button>
+        </div>
+      )}
 
       <Section
         storageKey={COLLAPSE_LOG}

@@ -20,6 +20,7 @@ export type ShellEvent = { ts: string; phase: string; featureId: string | null; 
 
 export type ShellStatus = {
   id?: string | null; running?: boolean; hasResult?: boolean;
+  paused?: boolean; pausedGate?: string | null;
   prompt?: string | null; model?: string | null; mode?: string;
   events?: ShellEvent[]; metrics?: Record<string, unknown> | null;
   cost?: { usdTotal?: number | null } | null; error?: string | null;
@@ -288,10 +289,14 @@ export function refreshRecord(id: string): void {
   selectRun(id);
 }
 
-export async function compile(prompt: string, mode: 'rha' | 'vanilla'): Promise<void> {
-  await ext({ action: 'tier1:run', payload: { prompt, mode } });
+export async function compile(prompt: string, mode: 'rha' | 'vanilla', supervised: boolean): Promise<void> {
+  await ext({ action: 'tier1:run', payload: { prompt, mode, supervised } });
   state.viewingId = null; // follow live via status until liveId arrives
   publish();
+}
+
+export function resumeRun(): Promise<unknown> {
+  return ext({ action: 'tier1:resume' });
 }
 
 export async function continueProject(prompt: string, fromId: string, mode: 'rha' | 'vanilla'): Promise<void> {

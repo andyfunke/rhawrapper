@@ -66,3 +66,9 @@
   background: var(--panel); border-radius: 6px; padding: 10px; overflow: auto; max-height: 40vh;
 }
 .sh-crash-actions { display: flex; gap: 8px; }
+.sh-gate {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  border-color: var(--warn); margin-bottom: 14px; padding: 12px 14px;
+}
+.sh-gate b { color: var(--warn); }
+.sh-gate .primary { margin-left: auto; padding: 8px 16px; border-radius: 8px; }

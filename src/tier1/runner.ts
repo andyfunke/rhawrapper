@@ -349,6 +349,10 @@ export async function runTier1Job(opts: {
    * LLM call completes, then the run stops with a "cancelled" error.
    */
   isCancelled?: () => boolean;
+  /** SET 59b — HIL approval gates: awaited after the IR contract freezes
+   * (before any build) and after build (before authenticate/RHA). The host
+   * decides whether to pause; omitted = straight through (prior behavior). */
+  onPhaseGate?: (gate: 'ir-contract' | 'build') => Promise<void> | void;
   /** Substrate lessons (corpus + local) matched into repair prompts by classKey. */
   lessons?: Tier1Lesson[];
   /** Live metrics snapshot after every event — powers mid-run dashboards. */
@@ -1459,6 +1463,11 @@ export async function runTier1Job(opts: {
     }
   }
 
+  // SET 59b — IR-contract gate: every suite that will ever freeze has frozen;
+  // the host may pause here for approval before a single line of impl exists.
+  await opts.onPhaseGate?.('ir-contract');
+  bail();
+
   // Phase C: build per feature in dependency order, boundary-enforced.
   const built = new Map<string, GeneratedFile>();
   for (const feature of ordered) {
@@ -1977,6 +1986,10 @@ export async function runTier1Job(opts: {
         await runScopeDiagnosis(s, ids);
       }
     };
+
+    // SET 59b — build gate: implementations written, nothing executed yet.
+    await opts.onPhaseGate?.('build');
+    bail();
 
     await detectAndQuarantine();
 

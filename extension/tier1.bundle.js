@@ -22944,6 +22944,7 @@ async function Sh(e) {
 			B.some((e) => e === n) || B.push(n), L("ir", t.id, `uses ${e} — dependency uncovered`);
 		}
 	}
+	await e.onPhaseGate?.("ir-contract"), ce();
 	let Ce = /* @__PURE__ */ new Map();
 	for (let t of me) {
 		ce();
@@ -23225,7 +23226,7 @@ async function Sh(e) {
 			}
 			for (let [e, n] of t) n.length < 2 || (a("crash"), L("rha", null, `crash quarantine: ${e} across ${n.length} features — ladders frozen`), await m(e, n));
 		};
-		await h();
+		await e.onPhaseGate?.("build"), ce(), await h();
 		let v = async () => {
 			for (let [t] of [...n]) {
 				let r = me.find((e) => e.id === t), i = r ? V.get(t) : void 0;

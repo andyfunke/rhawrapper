@@ -116,7 +116,19 @@ function buildRunRecord(opts = {}) {
     events: tier1.events,
     corpus: tier1.corpus,
     contractVersion: tier1.contractVersion || tier1.result?.contractVersion || null,
-    metrics: tier1.metrics,
+    // SET 59a — checkpoints carry LIVE metrics (same merge as tier1:status);
+    // final records keep the finished runner metrics. Without this, a viewer
+    // following checkpoints sees "no metrics captured" until the very end.
+    metrics: (status === 'running')
+      ? applyMonotonic({
+        ...(tier1.liveMetrics ?? {}),
+        ...aggregateUsage(tier1.usage ?? []),
+        model: tier1.model,
+        mode: tier1.mode,
+        startedAt: tier1.startedAt,
+        live: true,
+      })
+      : tier1.metrics,
     cost: tier1.cost,
     counterfactual: tier1.counterfactual,
     status,
@@ -513,6 +525,9 @@ async function tier1Run(payload) {
     priorDroppedCaseNames, priorParsePoisonIncidents,
   } = payload;
   const mode = payload.mode === 'vanilla' || payload.mode === 'referee' ? payload.mode : 'rha';
+  // SET 59b — HIL approval gates (site-initiated runs opt in explicitly;
+  // popup runs stay straight-through so an unattended run can never hang).
+  const supervised = payload.supervised === true;
   tier1.running = true;
   tier1.id = crypto.randomUUID().slice(0, 8);
   tier1.startedAt = new Date().toISOString();
@@ -536,6 +551,7 @@ async function tier1Run(payload) {
   tier1.error = null;
   tier1.cancelRequested = false;
   tier1.paused = false;
+  tier1.pausedGate = null;
   tier1.pauseWaiters = [];
   persistCtl.lastAckAt = 0;
   persistCtl.lastAckEventCount = -1;
@@ -671,6 +687,25 @@ async function tier1Run(payload) {
         gates,
         runSuite: async (files, test) => sandboxRun(mod.buildTestProgram(files, test)),
         isCancelled: () => !!tier1.cancelRequested,
+        // SET 59b — approval gates: pause + notify, resume via tier1:resume.
+        onPhaseGate: async (gate) => {
+          if (!supervised || tier1.cancelRequested) return;
+          const label = gate === 'ir-contract'
+            ? 'IR contract frozen — awaiting your approval before build'
+            : 'Build complete — approve to authenticate & repair';
+          tier1.paused = true;
+          tier1.pausedGate = gate;
+          tier1.events.push({
+            ts: new Date().toISOString(),
+            phase: gate === 'ir-contract' ? 'ir' : 'build',
+            featureId: null,
+            message: `gate: ${label}`,
+          });
+          notifyViaServiceWorker('Approval required', label);
+          maybeCheckpoint();
+          await awaitTier1Resume();
+          tier1.pausedGate = null;
+        },
         onMetrics: (m) => { tier1.liveMetrics = m; },
         lessons,
         // SET 37g / 38c — continue-project lineage from SW.
@@ -787,6 +822,7 @@ async function tier1Handle(msg) {
       if (!tier1.running) return { error: 'No job is running' };
       if (!tier1.paused) return { ok: true, paused: false };
       tier1.paused = false;
+      tier1.pausedGate = null;
       const waiters = tier1.pauseWaiters.splice(0);
       for (const w of waiters) w();
       tier1.events.push({
@@ -842,6 +878,7 @@ async function tier1Handle(msg) {
       return {
         running: tier1.running,
         paused: !!tier1.paused,
+        pausedGate: tier1.pausedGate || null,
         id: tier1.id,
         startedAt: tier1.startedAt,
         prompt: tier1.prompt,
@@ -855,7 +892,12 @@ async function tier1Handle(msg) {
         corpus: tier1.corpus,
         contractVersion: tier1.contractVersion || tier1.result?.contractVersion || null,
         // SET 47d — running vault version from the extension that owns this doc.
-        vaultVersion: chrome.runtime.getManifest().version,
+        // SET 59a — getManifest is NOT a function in every Chromium fork's
+        // offscreen context (Comet). One unguarded call here killed the whole
+        // status response — and tier1:live with it — on every poll.
+        vaultVersion: (typeof chrome?.runtime?.getManifest === 'function'
+          ? chrome.runtime.getManifest().version
+          : null),
         // Full history — the log is the audit trail; never window it.
         events: tier1.events,
         totalEvents: tier1.events.length,

@@ -14,6 +14,7 @@ export function Sidebar() {
   const s = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const [prompt, setPrompt] = useState('');
   const [mode, setMode] = useState<'rha' | 'vanilla'>('rha');
+  const [unsupervised, setUnsupervised] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const locked = s.liveRunning;
   const model = s.meta?.active?.model ?? null;
@@ -57,6 +58,14 @@ export function Sidebar() {
           onChange={e => setMode(e.target.checked ? 'vanilla' : 'rha')}
         /> vanilla run (no RHA — baseline for comparison)
       </label>
+      <label className="small dim sh-mode">
+        <input
+          type="checkbox"
+          checked={unsupervised}
+          disabled={locked}
+          onChange={e => setUnsupervised(e.target.checked)}
+        /> ⚡ Unsupervised E2E — no approval gates
+      </label>
       <button
         type="button"
         className="primary sh-compile"
@@ -65,7 +74,7 @@ export function Sidebar() {
         title={locked ? 'A process is underway — new submissions unlock when it finishes' : undefined}
         onClick={() => {
           setSendError(null);
-          compile(prompt.trim(), mode)
+          compile(prompt.trim(), mode, !unsupervised)
             .then(() => setPrompt(''))
             .catch(e => setSendError(e instanceof Error ? e.message : String(e)));
         }}
