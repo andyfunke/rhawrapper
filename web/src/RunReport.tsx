@@ -1,0 +1,190 @@
+/**
+ * SET 57b — the Run Report: 3-function scorecard + six category groups.
+ *
+ * Pure props in. THIS-RUN scope only — install-wide and site-wide aggregates
+ * are Admin-page material and must never render here.
+ * Every ratio is a deterministic counter quotient (SET 57a); a 0/0 renders
+ * as an em dash, never NaN.
+ */
+
+import type { ReactNode } from 'react';
+import { reportScoresFromMetrics } from '../../src/tier1/statsAggregate';
+
+/** Rating bands — ≥ok green, ≥warn yellow, ≥friction dark orange, else red. */
+export const SCORE_BANDS = { ok: 0.85, warn: 0.6, friction: 0.35 } as const;
+
+export interface RunReportMetrics {
+  featuresTotal?: number;
+  featuresFrozenWithoutRedraw?: number;
+  irRedraws?: number;
+  nodesTotal?: number;
+  nodesBuiltCleanFirstPass?: number;
+  boundedLoopNodes?: number;
+  boundedLoopIterations?: number;
+  candidatesDrawn?: number;
+  candidatesAccepted?: number;
+  errorsTotal?: number;
+  errorsParse?: number;
+  errorsConformance?: number;
+  errorsExecution?: number;
+  errorsCrash?: number;
+  deferredTotal?: number;
+  deferredRelitigated?: number;
+  deferredResolvedAfterRelitigation?: number;
+  deferredPermanent?: number;
+  nodesHealed?: number;
+  fixesUnsuccessful?: number;
+  fixesUnparseable?: number;
+  substrateAttempts?: number;
+  substrateFixes?: number;
+  substrateRefusals?: number;
+  substrateNoHandler?: number;
+  tokensIn?: number;
+  tokensOut?: number;
+  avgIn?: number;
+  avgOut?: number;
+  minIn?: number;
+  minOut?: number;
+  maxIn?: number;
+  maxOut?: number;
+}
+
+export function ratioOf(num: number | undefined, den: number | undefined): number | null {
+  if (den == null || den <= 0) return null;
+  return Math.max(0, Math.min(1, (num ?? 0) / den));
+}
+
+export function scoreTone(r: number | null): 'ok' | 'warn' | 'friction' | 'bad' | 'dim' {
+  if (r == null) return 'dim';
+  if (r >= SCORE_BANDS.ok) return 'ok';
+  if (r >= SCORE_BANDS.warn) return 'warn';
+  if (r >= SCORE_BANDS.friction) return 'friction';
+  return 'bad';
+}
+
+export function pct(r: number | null): string {
+  return r == null ? '—' : `${Math.round(r * 100)}%`;
+}
+
+function nz(n: number | undefined): number {
+  return typeof n === 'number' && Number.isFinite(n) ? n : 0;
+}
+
+function fmt(n: number | undefined): string {
+  return n == null ? '—' : String(n);
+}
+
+/** The three function ratings — delegated to statsAggregate so the tiles,
+ * the Admin mirror, and the export share ONE formula. */
+export function functionScores(m: RunReportMetrics): {
+  ir: number | null; build: number | null; rha: number | null;
+} {
+  const s = reportScoresFromMetrics(m as Record<string, unknown>);
+  return { ir: s.scoreIr, build: s.scoreBuild, rha: s.scoreRha };
+}
+
+function ScoreTile({ label, r, sub }: { label: string; r: number | null; sub: string }) {
+  const tone = scoreTone(r);
+  return (
+    <div className={`scoretile score-${tone}`}>
+      <div className="scoretile-label">{label}</div>
+      <div className="scoretile-pct">{pct(r)}</div>
+      <div className="scoretile-sub dim small">{sub}</div>
+    </div>
+  );
+}
+
+function Row({ label, value, tone }: { label: string; value: string; tone?: string }) {
+  return (
+    <div className="report-row">
+      <span className="report-label dim">{label}</span>
+      <span className={`report-value${tone ? ` ${tone}` : ''}`}>{value}</span>
+    </div>
+  );
+}
+
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="report-group">
+      <div className="report-group-title">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+export function RunReport({ metrics, costUsd }: {
+  metrics: RunReportMetrics;
+  costUsd?: number | null;
+}) {
+  const m = metrics;
+  const s = functionScores(m);
+  const substrateHitRate = ratioOf(m.substrateFixes, m.substrateAttempts);
+  const acceptance = ratioOf(m.candidatesAccepted, m.candidatesDrawn);
+  const healRate = ratioOf(m.nodesHealed, m.boundedLoopNodes);
+  const avgIterations = nz(m.boundedLoopNodes) > 0
+    ? (nz(m.boundedLoopIterations) / nz(m.boundedLoopNodes)).toFixed(1)
+    : '—';
+  return (
+    <div data-rha-report="run">
+      <div className="scorecard">
+        <ScoreTile
+          label="IR CONTRACT"
+          r={s.ir}
+          sub={`${fmt(m.featuresFrozenWithoutRedraw)}/${fmt(m.featuresTotal)} frozen clean · ${fmt(m.irRedraws)} redraws`}
+        />
+        <ScoreTile
+          label="BUILD"
+          r={s.build}
+          sub={`${fmt(m.nodesBuiltCleanFirstPass)}/${fmt(m.nodesTotal)} clean first pass`}
+        />
+        <ScoreTile
+          label="RHA"
+          r={s.rha}
+          sub={`${fmt(m.nodesHealed)} healed · ${fmt(m.fixesUnsuccessful)} unsuccessful · ${fmt(m.fixesUnparseable)} unparseable`}
+        />
+      </div>
+      <div className="report-groups">
+        <Group title="SUBSTRATE">
+          <Row label="attempts" value={fmt(m.substrateAttempts)} />
+          <Row label="deterministic fixes" value={fmt(m.substrateFixes)} tone="ok" />
+          <Row label="refusals" value={fmt(m.substrateRefusals)} />
+          <Row label="no-handler candidates" value={fmt(m.substrateNoHandler)} />
+          <Row label="hit-rate (0 tok)" value={pct(substrateHitRate)} />
+        </Group>
+        <Group title="BOUNDED LOOPS">
+          <Row label="nodes entered" value={fmt(m.boundedLoopNodes)} />
+          <Row label="iterations" value={fmt(m.boundedLoopIterations)} />
+          <Row label="candidates drawn" value={fmt(m.candidatesDrawn)} />
+          <Row label="accepted as fills" value={fmt(m.candidatesAccepted)} tone="ok" />
+          <Row label="acceptance" value={pct(acceptance)} />
+          <Row label="avg iterations / node" value={avgIterations} />
+        </Group>
+        <Group title="TOKENS">
+          <Row label="sent avg / min / max" value={`${fmt(m.avgIn)} / ${fmt(m.minIn)} / ${fmt(m.maxIn)}`} />
+          <Row label="received avg / min / max" value={`${fmt(m.avgOut)} / ${fmt(m.minOut)} / ${fmt(m.maxOut)}`} />
+          <Row label="totals in / out" value={`${fmt(m.tokensIn)} / ${fmt(m.tokensOut)}`} />
+          {costUsd != null && <Row label="est. cost" value={`$${costUsd.toFixed(4)}`} />}
+        </Group>
+        <Group title="ERRORS">
+          <Row label="total" value={fmt(m.errorsTotal)} tone={nz(m.errorsTotal) > 0 ? 'bad' : undefined} />
+          <Row label="parse" value={fmt(m.errorsParse)} />
+          <Row label="conformance" value={fmt(m.errorsConformance)} />
+          <Row label="execution" value={fmt(m.errorsExecution)} />
+          <Row label="crash-quarantined" value={fmt(m.errorsCrash)} />
+        </Group>
+        <Group title="DEFERRED">
+          <Row label="total" value={fmt(m.deferredTotal)} />
+          <Row label="relitigated" value={fmt(m.deferredRelitigated)} />
+          <Row label="resolved after relitigation" value={fmt(m.deferredResolvedAfterRelitigation)} tone="ok" />
+          <Row label="permanent" value={fmt(m.deferredPermanent)} />
+        </Group>
+        <Group title="RHA EFFICACY">
+          <Row label="nodes healed" value={fmt(m.nodesHealed)} tone="ok" />
+          <Row label="unsuccessful fixes" value={fmt(m.fixesUnsuccessful)} />
+          <Row label="unparseable fixes" value={fmt(m.fixesUnparseable)} />
+          <Row label="heal rate" value={pct(healRate)} />
+        </Group>
+      </div>
+    </div>
+  );
+}

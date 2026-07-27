@@ -348,6 +348,27 @@ function contributeRunToTotals(totals, rec) {
     t.costMax = Math.max(t.costMax, cost);
     t.costMin = t.costMin == null ? cost : Math.min(t.costMin, cost);
   }
+  // SET 57d — run-report counter buckets (records without SET 57 counters
+  // simply do not contribute).
+  if (REPORT_COUNTER_KEYS.some(k => m[k] != null)) {
+    const rep = (t.report = t.report || {});
+    const bump = (key, v) => {
+      if (v == null || !Number.isFinite(v)) return;
+      const b = rep[key] || (rep[key] = { sum: 0, max: 0, min: null, runsWith: 0 });
+      b.sum += v;
+      b.max = Math.max(b.max, v);
+      b.min = statsBumpMin(b.min, v);
+      b.runsWith += 1;
+    };
+    for (const k of REPORT_COUNTER_KEYS) {
+      const v = m[k] != null && Number.isFinite(Number(m[k])) ? Number(m[k]) : null;
+      bump(k, v);
+    }
+    const scores = reportScoresJs(m);
+    bump('scoreIr', scores.scoreIr);
+    bump('scoreBuild', scores.scoreBuild);
+    bump('scoreRha', scores.scoreRha);
+  }
   return t;
 }
 
@@ -598,6 +619,27 @@ function facetCell(latest, avg, min, max, lifetime) {
   return { latest, avg, min, max, lifetime };
 }
 
+// SET 57d — run-report facet keys + score formulas (mirror of
+// src/tier1/statsAggregate.ts REPORT_COUNTER_KEYS / reportScoresFromMetrics).
+const REPORT_COUNTER_KEYS = [
+  'featuresTotal', 'featuresFrozenWithoutRedraw', 'irRedraws',
+  'nodesTotal', 'nodesBuiltCleanFirstPass',
+  'boundedLoopNodes', 'boundedLoopIterations',
+  'candidatesDrawn', 'candidatesAccepted',
+  'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
+  'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
+  'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
+];
+const REPORT_SCORE_KEYS = ['scoreIr', 'scoreBuild', 'scoreRha'];
+function reportScoresJs(m) {
+  const ratio = (n, d) => (d > 0 ? Math.max(0, Math.min(1, n / d)) : null);
+  return {
+    scoreIr: ratio(statsNum(m.featuresFrozenWithoutRedraw), statsNum(m.featuresTotal)),
+    scoreBuild: ratio(statsNum(m.nodesBuiltCleanFirstPass), statsNum(m.nodesTotal)),
+    scoreRha: ratio(statsNum(m.nodesHealed), statsNum(m.boundedLoopNodes)),
+  };
+}
+
 function pickLatestRun(records) {
   let best = null;
   let bestTs = -Infinity;
@@ -649,6 +691,9 @@ function runSnap(rec) {
     surgeryCrash: nOr(m.crashSurgeries),
     durationMs: nOr(m.elapsedMs),
     costUsd: cost,
+    // SET 57d — run-report counters + function scores.
+    ...Object.fromEntries(REPORT_COUNTER_KEYS.map(k => [k, nOr(m[k])])),
+    ...reportScoresJs(m),
   };
 }
 
@@ -710,6 +755,31 @@ function summarizeTotals(totals, records, pricing) {
     latestVsAvgPct = ((latestCost - avgCost) / avgCost) * 100;
   }
   facets.latestVsAvgPct = facetCell(latestVsAvgPct, null, null, null, null);
+
+  // SET 57d — run-report facets (counter history summed; scores avg/min/max).
+  {
+    const rep = t.report || {};
+    for (const k of REPORT_COUNTER_KEYS) {
+      const b = rep[k];
+      facets[k] = facetCell(
+        snap?.[k] ?? null,
+        b ? avg(b.sum, b.runsWith) : null,
+        b?.min ?? null,
+        b ? b.max : null,
+        b ? b.sum : null,
+      );
+    }
+    for (const k of REPORT_SCORE_KEYS) {
+      const b = rep[k];
+      facets[k] = facetCell(
+        snap?.[k] ?? null,
+        b ? avg(b.sum, b.runsWith) : null,
+        b?.min ?? null,
+        b ? b.max : null,
+        null,
+      );
+    }
+  }
 
   // Comparative pricing on lifetime tokens — thin family roster (mirrors pricing.ts).
   const comparativeLifetime = [];

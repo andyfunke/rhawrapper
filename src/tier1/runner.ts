@@ -246,6 +246,30 @@ export interface Tier1Metrics {
   artifactFaultsRemaining: number;
   /** SET 31c — total feature count affected across all artifact faults. */
   artifactFaultsAffectedFeatures: number;
+  /** SET 57a — run-report counters. Incremented at event-emission sites, never
+   * derived by re-parsing log text. Candidate granularity = one model draw;
+   * accepted = the drawn candidate won selection and improved the incumbent. */
+  featuresTotal: number;
+  featuresFrozenWithoutRedraw: number;
+  irRedraws: number;
+  nodesTotal: number;
+  nodesBuiltCleanFirstPass: number;
+  boundedLoopNodes: number;
+  boundedLoopIterations: number;
+  candidatesDrawn: number;
+  candidatesAccepted: number;
+  errorsTotal: number;
+  errorsParse: number;
+  errorsConformance: number;
+  errorsExecution: number;
+  errorsCrash: number;
+  deferredTotal: number;
+  deferredRelitigated: number;
+  deferredResolvedAfterRelitigation: number;
+  deferredPermanent: number;
+  nodesHealed: number;
+  fixesUnsuccessful: number;
+  fixesUnparseable: number;
 }
 
 /** SET 3c — intent provenance chain per planned case. */
@@ -373,6 +397,35 @@ export async function runTier1Job(opts: {
     conceptDraws: 0, parsePoisonIncidents: 0,
     bugsObserved: 0, bugsPatched: 0, bugsRemaining: 0,
     artifactFaults: 0, artifactFaultsRemaining: 0, artifactFaultsAffectedFeatures: 0,
+    featuresTotal: 0, featuresFrozenWithoutRedraw: 0, irRedraws: 0,
+    nodesTotal: 0, nodesBuiltCleanFirstPass: 0,
+    boundedLoopNodes: 0, boundedLoopIterations: 0,
+    candidatesDrawn: 0, candidatesAccepted: 0,
+    errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
+    deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
+    deferredPermanent: 0,
+    nodesHealed: 0, fixesUnsuccessful: 0, fixesUnparseable: 0,
+  };
+  // SET 57a — run-report error accounting + per-feature trackers.
+  const noteRunError = (cls: 'parse' | 'conformance' | 'execution' | 'crash'): void => {
+    metrics.errorsTotal++;
+    if (cls === 'parse') metrics.errorsParse++;
+    else if (cls === 'conformance') metrics.errorsConformance++;
+    else if (cls === 'execution') metrics.errorsExecution++;
+    else metrics.errorsCrash++;
+  };
+  /** SET 57a — features whose fill used the generateTests fallback path. */
+  const usedFallbackFill = new Set<string>();
+  /** SET 57a — features that entered the bounded repair loop. */
+  const boundedNodeIds = new Set<string>();
+  /** SET 57a — deferred features re-prosecuted in metaloop 2/3 (counted once). */
+  const relitigatedIds = new Set<string>();
+  /** SET 57a — bounded-loop nodes already counted healed (dedupe main/relay). */
+  const healedNodeIds = new Set<string>();
+  const noteNodeHealed = (fid: string): void => {
+    if (!boundedNodeIds.has(fid) || healedNodeIds.has(fid)) return;
+    healedNodeIds.add(fid);
+    metrics.nodesHealed++;
   };
   const provenance: CaseProvenance[] = [];
   const log: Tier1Event[] = [];
@@ -517,6 +570,7 @@ export async function runTier1Job(opts: {
   const fmtLine = (line?: number) => (line != null ? ` (line ${line})` : '');
   for (const hit of scanCapabilities(scanText)) {
     deferred.push(hit);
+    metrics.deferredTotal++;
     if (hit.partial) {
       emit('encode', null,
         `partially excluded: ${hit.clause ?? hit.item}${fmtLine(hit.line)} — ${hit.capability} (0 tok)`);
@@ -564,6 +618,7 @@ export async function runTier1Job(opts: {
   }
 
   const ordered = topoOrder(spec.features);
+  metrics.featuresTotal = ordered.length;
 
   // Phase B: frozen IR per feature, before any implementation exists.
   const frozenTests: GeneratedFile[] = [];
@@ -635,6 +690,7 @@ export async function runTier1Job(opts: {
       if (full.length) {
         for (const hit of full) {
           deferred.push(hit);
+          metrics.deferredTotal++;
           emit('ir', feature.id,
             `excluded: "${hit.item}" — requires ${hit.capability}; not testable in this runtime${fmtLine(hit.line)}`);
         }
@@ -645,6 +701,7 @@ export async function runTier1Job(opts: {
       }
       for (const hit of partial) {
         deferred.push(hit);
+        metrics.deferredTotal++;
         emit('ir', feature.id,
           `partially excluded: ${hit.clause ?? hit.item}${fmtLine(hit.line)}`);
       }
@@ -786,6 +843,7 @@ export async function runTier1Job(opts: {
           bail();
           metrics.permutationDraws++;
           metrics.permCandidates++;
+          metrics.candidatesDrawn++;
           metrics.irGenAttempts++;
           for (const h of batch) fillDraws.set(h.name, (fillDraws.get(h.name) ?? 0) + 1);
           const fixed = await opts.llm.fixTestCases(
@@ -835,7 +893,7 @@ export async function runTier1Job(opts: {
         if (cands.length) {
           const pick = selectPermutation(cands);
           metrics.permutationWins++;
-          if (pick.picked.score > 0) metrics.permImproved++;
+          if (pick.picked.score > 0) { metrics.permImproved++; metrics.candidatesAccepted++; }
           if (irSuperbuffer && pick.picked.score > 0) {
             metrics.superbufferWins++;
             const pk = freeformPatternKey({ caseName: batch[0]?.name });
@@ -879,6 +937,7 @@ export async function runTier1Job(opts: {
               }
               // SET 34b — drop carries first parse-error line + ≤80 snippet.
               const dropReason = formatUnparseableDropReason('unparseable', '');
+              noteRunError('parse');
               problems.push(`${feature.id}: case "${h.name}" ${dropReason} (coverage reduced)`);
               emit('ir', feature.id, `case "${h.name}" ${dropReason} (coverage reduced)`);
             }
@@ -904,9 +963,11 @@ export async function runTier1Job(opts: {
     let fixtureContent: string | null = null;
     if (missing.length) {
       emit('ir', feature.id, formatFillBatchTargets(missing.map(p => p.name), 'fallback'));
+      usedFallbackFill.add(feature.id);
       for (const p of missing) fillFallBatch.set(p.name, (fillFallBatch.get(p.name) ?? 0) + 1);
       for (let attempt = 0; attempt < gates.irAttempts; attempt++) {
         bail();
+        if (attempt > 0) metrics.irRedraws++;
         for (const p of missing) fillDraws.set(p.name, (fillDraws.get(p.name) ?? 0) + 1);
         const out = await opts.llm.generateTests(spec, feature,
           `Plan-bound fallback. Required cases: ${plan.cases.map(c => `${c.kind}:${c.name}`).join(', ')}`,
@@ -973,6 +1034,9 @@ export async function runTier1Job(opts: {
       }
       frozenTests.push({ path: feature.testFile, content: fixtureContent });
       frozenByFeature.set(feature.id, fixtureContent);
+      if ((metaloopCount.get(feature.id) ?? 1) <= 1 && !usedFallbackFill.has(feature.id)) {
+        metrics.featuresFrozenWithoutRedraw++;
+      }
       emit('ir', feature.id, `frozen suite ${feature.testFile} (fixture fallback)`);
       return { status: 'frozen' };
     }
@@ -1279,6 +1343,9 @@ export async function runTier1Job(opts: {
     frozenTests.push({ path: feature.testFile, content });
     frozenByFeature.set(feature.id, content);
     if (parts) irPartsByFeature.set(feature.id, parts);
+    if ((metaloopCount.get(feature.id) ?? 1) <= 1 && !usedFallbackFill.has(feature.id)) {
+      metrics.featuresFrozenWithoutRedraw++;
+    }
     emit('ir', feature.id,
       `frozen suite ${feature.testFile} (clades ${ratio.schemad}:${ratio.freeform}; aggregate ${metrics.cladeRatio})`);
     return { status: 'frozen' };
@@ -1318,7 +1385,10 @@ export async function runTier1Job(opts: {
     bumpMetaloop(feature.id);
     captureWorld(feature.id);
     const outcome = await fillOneFeature(feature, 1);
-    if (outcome.status === 'deferred') deferredFromM1.push(feature.id);
+    if (outcome.status === 'deferred') {
+      deferredFromM1.push(feature.id);
+      metrics.deferredTotal++;
+    }
   }
 
   // Metaloop 2: deferred features retry at end-of-phase against the warmer
@@ -1341,8 +1411,10 @@ export async function runTier1Job(opts: {
       }
       bumpMetaloop(fid);
       captureWorld(fid);
+      if (!relitigatedIds.has(fid)) { relitigatedIds.add(fid); metrics.deferredRelitigated++; }
       const outcome = await fillOneFeature(feature, 2);
-      if (outcome.status !== 'frozen') failedAfterM2.push(fid);
+      if (outcome.status === 'frozen') metrics.deferredResolvedAfterRelitigation++;
+      else failedAfterM2.push(fid);
     }
   }
 
@@ -1364,8 +1436,10 @@ export async function runTier1Job(opts: {
       }
       bumpMetaloop(fid);
       captureWorld(fid);
+      if (!relitigatedIds.has(fid)) { relitigatedIds.add(fid); metrics.deferredRelitigated++; }
       const outcome = await fillOneFeature(feature, 3);
-      if (outcome.status !== 'frozen') abandonedIds.push(fid);
+      if (outcome.status === 'frozen') metrics.deferredResolvedAfterRelitigation++;
+      else abandonedIds.push(fid);
     }
   }
 
@@ -1448,6 +1522,7 @@ export async function runTier1Job(opts: {
     const vetted = await vetArtifactWritesAsync(owned, baseArt, 'build');
     if (vetted.gateUnavailable) noteModuleProbeUnavailable('build', feature.id);
     for (const r of vetted.rejected) {
+      noteRunError('conformance');
       emit('build', feature.id, `build draw rejected: ${r.reason} in ${r.path}`);
     }
     for (const f of vetted.ok) {
@@ -1456,6 +1531,7 @@ export async function runTier1Job(opts: {
       if (prog.ok && prog.gateUnavailable) noteParseGateUnavailable('build', feature.id);
       if (!prog.ok) {
         metrics.parsePoisonIncidents++;
+        noteRunError('parse');
         emit('build', feature.id, prog.event);
         opts.onLesson?.(distillLesson(
           distillProgramParseLessonKey(f.path, prog.message),
@@ -1896,6 +1972,7 @@ export async function runTier1Job(opts: {
       }
       for (const [s, ids] of bySig) {
         if (ids.length < 2) continue;
+        noteRunError('crash');
         emit('rha', null, `crash quarantine: ${s} across ${ids.length} features — ladders frozen`);
         await runScopeDiagnosis(s, ids);
       }
@@ -1922,6 +1999,7 @@ export async function runTier1Job(opts: {
       if (parked.has(feature.id)) continue;
       // SET 40f — no ladder against pure stubs when this feature's builds failed.
       if (buildFailedIds.has(feature.id)) continue;
+      metrics.nodesTotal++;
       let parts = irPartsByFeature.get(feature.id) ?? null;
       const tabu = new Set<string>();
       const failStreak = new Map<string, number>();
@@ -1943,10 +2021,12 @@ export async function runTier1Job(opts: {
         lastTotal = pre.total;
         if (!pre.crashed && pre.failures.length === 0) {
           metrics.passesPerFeature[feature.id] = 0;
+          metrics.nodesBuiltCleanFirstPass++;
           emit('auth', feature.id, 'converged in 0 passes');
           continue;
         }
         if (pre.crashed) {
+          noteRunError('execution');
           const preErrs = classifyMeasure(feature, pre, frozen);
           const c0 = preErrs[0]?.cls;
           if (c0 && isCrashClass(c0.kind)) {
@@ -2084,6 +2164,7 @@ export async function runTier1Job(opts: {
           if (prog.ok && prog.gateUnavailable) noteParseGateUnavailable('rha', feature.id);
           if (!prog.ok) {
             metrics.parsePoisonIncidents++;
+            noteRunError('parse');
             emit('rha', feature.id, prog.event);
             opts.onLesson?.(distillLesson(
               distillProgramParseLessonKey(f.path, prog.message),
@@ -2616,6 +2697,11 @@ export async function runTier1Job(opts: {
             rhaSbHadTemplates = assembly.templates.length > 0;
             rhaSbHadSubstratePage = !!assembly.pages.substrate;
           }
+          if (!boundedNodeIds.has(feature.id)) {
+            boundedNodeIds.add(feature.id);
+            metrics.boundedLoopNodes++;
+          }
+          metrics.boundedLoopIterations++;
           lastAction = `LLM repair pass ${pass} (permutation) on ${focus[0]?.classKey ?? 'all'}`;
           emit('rha', feature.id,
             `repair pass ${pass}: ${focusErrs.length}/${errs.length} findings`
@@ -2661,6 +2747,7 @@ export async function runTier1Job(opts: {
               restoreOwned();
               metrics.permutationDraws++;
               metrics.permCandidates++;
+              metrics.candidatesDrawn++;
               metrics.repairDraws++;
               let fresh = await opts.llm.repair(input, {
                 temperature: t,
@@ -2691,6 +2778,11 @@ export async function runTier1Job(opts: {
                     emit('rha', feature.id, `substrate: polished permutation candidate t=${t} (0 tok)`);
                   }
                 }
+                // SET 57a — candidate remained parse-crashed after polish attempt.
+                if (r.crashed && /transpile |Invalid or unexpected token|Unexpected token|Invalid regular expression/i.test(r.crashed)) {
+                  metrics.fixesUnparseable++;
+                  noteRunError('parse');
+                }
               }
               const findings = r.crashed ? 1 : r.failures.length;
               const score = r.crashed ? 0 : Math.max(0, r.total - r.failures.length);
@@ -2718,6 +2810,7 @@ export async function runTier1Job(opts: {
               // SET 35c — replace incumbent ONLY on strictly better fitness.
               if (!isStrictImprovement(pick.picked.score, preScore)) {
                 restoreOwned();
+                metrics.fixesUnsuccessful++;
                 emit('rha', feature.id, permutationEvent(pick));
                 emit('rha', feature.id, incumbentKeptEvent(pass));
                 if (rhaSbHadTemplates != null) noteSbEfficacy(rhaSbHadTemplates, false);
@@ -2729,6 +2822,7 @@ export async function runTier1Job(opts: {
                 else { lastFocusKey = focusKey; noImproveStreak = 1; }
               } else {
                 metrics.permImproved++;
+                metrics.candidatesAccepted++;
                 emit('rha', feature.id, permutationEvent(pick));
                 restoreOwned();
                 // SET 36c — permanent winner write is vetted.
@@ -2765,6 +2859,7 @@ export async function runTier1Job(opts: {
             }
           } catch (e) {
             restoreOwned();
+            metrics.fixesUnsuccessful++;
             emit('rha', feature.id, `repair draw failed: ${e instanceof Error ? e.message : String(e)}`);
           }
         },
@@ -2873,6 +2968,7 @@ export async function runTier1Job(opts: {
           failureStack = pushed.state;
         }
       } else {
+        noteNodeHealed(feature.id);
         emit('auth', feature.id, `converged in ${outcome.passes} pass${outcome.passes === 1 ? '' : 'es'}`);
       }
       await remeasureParked();
@@ -2929,6 +3025,7 @@ export async function runTier1Job(opts: {
                 problems.splice(i, 1);
               }
             }
+            noteNodeHealed(fid);
             emit('auth', fid, `relay converged (instance ${instance})`);
             continue;
           }
@@ -2959,6 +3056,7 @@ export async function runTier1Job(opts: {
                 problems.splice(i, 1);
               }
             }
+            noteNodeHealed(fid);
             emit('auth', fid, `relay converged after mechanical (instance ${instance})`);
           }
         }
@@ -3045,6 +3143,9 @@ export async function runTier1Job(opts: {
       formatSubstratePageEfficacy(sbPageEff.withPage, sbPageEff.withoutPage),
     ]);
   }
+  // SET 57a — permanent deferrals: capability exclusions never re-prosecuted
+  // plus features abandoned after metaloop 3.
+  metrics.deferredPermanent = deferred.length + abandonedIds.length;
   emit('done', null,
     `${built.size} files built, ${frozenTests.length} suites frozen, ${problems.length} problems — `
     + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched${faultSuffix}${uncoveredSuffix}, `

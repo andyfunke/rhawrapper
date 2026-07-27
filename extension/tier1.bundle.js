@@ -229,7 +229,7 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 			case "latin1":
 			case "binary": return n;
 			case "utf8":
-			case "utf-8": return pe(e).length;
+			case "utf-8": return me(e).length;
 			case "ucs2":
 			case "ucs-2":
 			case "utf16le":
@@ -237,7 +237,7 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 			case "hex": return n >>> 1;
 			case "base64": return ge(e).length;
 			default:
-				if (i) return r ? -1 : pe(e).length;
+				if (i) return r ? -1 : me(e).length;
 				t = ("" + t).toLowerCase(), i = !0;
 		}
 	}
@@ -363,16 +363,16 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 		return o;
 	}
 	function ee(e, t, n, r) {
-		return H(pe(t, e.length - n), e, n, r);
+		return H(me(t, e.length - n), e, n, r);
 	}
 	function D(e, t, n, r) {
-		return H(me(t), e, n, r);
+		return H(he(t), e, n, r);
 	}
 	function te(e, t, n, r) {
 		return H(ge(t), e, n, r);
 	}
 	function O(e, t, n, r) {
-		return H(he(t, e.length - n), e, n, r);
+		return H(V(t, e.length - n), e, n, r);
 	}
 	s.prototype.write = function(e, t, n, r) {
 		if (t === void 0) r = "utf8", n = this.length, t = 0;
@@ -495,15 +495,15 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 	}, s.prototype.readUint32BE = s.prototype.readUInt32BE = function(e, t) {
 		return e >>>= 0, t || M(e, 4, this.length), this[e] * 16777216 + (this[e + 1] << 16 | this[e + 2] << 8 | this[e + 3]);
 	}, s.prototype.readBigUInt64LE = _e(function(e) {
-		e >>>= 0, z(e, "offset");
+		e >>>= 0, R(e, "offset");
 		let t = this[e], n = this[e + 7];
-		(t === void 0 || n === void 0) && fe(e, this.length - 8);
+		(t === void 0 || n === void 0) && pe(e, this.length - 8);
 		let r = t + this[++e] * 2 ** 8 + this[++e] * 2 ** 16 + this[++e] * 2 ** 24, i = this[++e] + this[++e] * 2 ** 8 + this[++e] * 2 ** 16 + n * 2 ** 24;
 		return BigInt(r) + (BigInt(i) << BigInt(32));
 	}), s.prototype.readBigUInt64BE = _e(function(e) {
-		e >>>= 0, z(e, "offset");
+		e >>>= 0, R(e, "offset");
 		let t = this[e], n = this[e + 7];
-		(t === void 0 || n === void 0) && fe(e, this.length - 8);
+		(t === void 0 || n === void 0) && pe(e, this.length - 8);
 		let r = t * 2 ** 24 + this[++e] * 2 ** 16 + this[++e] * 2 ** 8 + this[++e], i = this[++e] * 2 ** 24 + this[++e] * 2 ** 16 + this[++e] * 2 ** 8 + n;
 		return (BigInt(r) << BigInt(32)) + BigInt(i);
 	}), s.prototype.readIntLE = function(e, t, n) {
@@ -531,15 +531,15 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 	}, s.prototype.readInt32BE = function(e, t) {
 		return e >>>= 0, t || M(e, 4, this.length), this[e] << 24 | this[e + 1] << 16 | this[e + 2] << 8 | this[e + 3];
 	}, s.prototype.readBigInt64LE = _e(function(e) {
-		e >>>= 0, z(e, "offset");
+		e >>>= 0, R(e, "offset");
 		let t = this[e], n = this[e + 7];
-		(t === void 0 || n === void 0) && fe(e, this.length - 8);
+		(t === void 0 || n === void 0) && pe(e, this.length - 8);
 		let r = this[e + 4] + this[e + 5] * 2 ** 8 + this[e + 6] * 2 ** 16 + (n << 24);
 		return (BigInt(r) << BigInt(32)) + BigInt(t + this[++e] * 2 ** 8 + this[++e] * 2 ** 16 + this[++e] * 2 ** 24);
 	}), s.prototype.readBigInt64BE = _e(function(e) {
-		e >>>= 0, z(e, "offset");
+		e >>>= 0, R(e, "offset");
 		let t = this[e], n = this[e + 7];
-		(t === void 0 || n === void 0) && fe(e, this.length - 8);
+		(t === void 0 || n === void 0) && pe(e, this.length - 8);
 		let r = (t << 24) + this[++e] * 2 ** 16 + this[++e] * 2 ** 8 + this[++e];
 		return (BigInt(r) << BigInt(32)) + BigInt(this[++e] * 2 ** 24 + this[++e] * 2 ** 16 + this[++e] * 2 ** 8 + n);
 	}), s.prototype.readFloatLE = function(e, t) {
@@ -551,7 +551,7 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 	}, s.prototype.readDoubleBE = function(e, t) {
 		return e >>>= 0, t || M(e, 8, this.length), n.read(this, e, !1, 52, 8);
 	};
-	function N(e, t, n, r, i, a) {
+	function se(e, t, n, r, i, a) {
 		if (!s.isBuffer(e)) throw TypeError("\"buffer\" argument must be a Buffer instance");
 		if (t > i || t < a) throw RangeError("\"value\" argument is out of bounds");
 		if (n + r > e.length) throw RangeError("Index out of range");
@@ -559,7 +559,7 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 	s.prototype.writeUintLE = s.prototype.writeUIntLE = function(e, t, n, r) {
 		if (e = +e, t >>>= 0, n >>>= 0, !r) {
 			let r = 2 ** (8 * n) - 1;
-			N(this, e, t, n, r, 0);
+			se(this, e, t, n, r, 0);
 		}
 		let i = 1, a = 0;
 		for (this[t] = e & 255; ++a < n && (i *= 256);) this[t + a] = e / i & 255;
@@ -567,44 +567,44 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 	}, s.prototype.writeUintBE = s.prototype.writeUIntBE = function(e, t, n, r) {
 		if (e = +e, t >>>= 0, n >>>= 0, !r) {
 			let r = 2 ** (8 * n) - 1;
-			N(this, e, t, n, r, 0);
+			se(this, e, t, n, r, 0);
 		}
 		let i = n - 1, a = 1;
 		for (this[t + i] = e & 255; --i >= 0 && (a *= 256);) this[t + i] = e / a & 255;
 		return t + n;
 	}, s.prototype.writeUint8 = s.prototype.writeUInt8 = function(e, t, n) {
-		return e = +e, t >>>= 0, n || N(this, e, t, 1, 255, 0), this[t] = e & 255, t + 1;
+		return e = +e, t >>>= 0, n || se(this, e, t, 1, 255, 0), this[t] = e & 255, t + 1;
 	}, s.prototype.writeUint16LE = s.prototype.writeUInt16LE = function(e, t, n) {
-		return e = +e, t >>>= 0, n || N(this, e, t, 2, 65535, 0), this[t] = e & 255, this[t + 1] = e >>> 8, t + 2;
+		return e = +e, t >>>= 0, n || se(this, e, t, 2, 65535, 0), this[t] = e & 255, this[t + 1] = e >>> 8, t + 2;
 	}, s.prototype.writeUint16BE = s.prototype.writeUInt16BE = function(e, t, n) {
-		return e = +e, t >>>= 0, n || N(this, e, t, 2, 65535, 0), this[t] = e >>> 8, this[t + 1] = e & 255, t + 2;
+		return e = +e, t >>>= 0, n || se(this, e, t, 2, 65535, 0), this[t] = e >>> 8, this[t + 1] = e & 255, t + 2;
 	}, s.prototype.writeUint32LE = s.prototype.writeUInt32LE = function(e, t, n) {
-		return e = +e, t >>>= 0, n || N(this, e, t, 4, 4294967295, 0), this[t + 3] = e >>> 24, this[t + 2] = e >>> 16, this[t + 1] = e >>> 8, this[t] = e & 255, t + 4;
+		return e = +e, t >>>= 0, n || se(this, e, t, 4, 4294967295, 0), this[t + 3] = e >>> 24, this[t + 2] = e >>> 16, this[t + 1] = e >>> 8, this[t] = e & 255, t + 4;
 	}, s.prototype.writeUint32BE = s.prototype.writeUInt32BE = function(e, t, n) {
-		return e = +e, t >>>= 0, n || N(this, e, t, 4, 4294967295, 0), this[t] = e >>> 24, this[t + 1] = e >>> 16, this[t + 2] = e >>> 8, this[t + 3] = e & 255, t + 4;
+		return e = +e, t >>>= 0, n || se(this, e, t, 4, 4294967295, 0), this[t] = e >>> 24, this[t + 1] = e >>> 16, this[t + 2] = e >>> 8, this[t + 3] = e & 255, t + 4;
 	};
-	function P(e, t, n, r, i) {
-		de(t, r, i, e, n, 7);
+	function N(e, t, n, r, i) {
+		fe(t, r, i, e, n, 7);
 		let a = Number(t & BigInt(4294967295));
 		e[n++] = a, a >>= 8, e[n++] = a, a >>= 8, e[n++] = a, a >>= 8, e[n++] = a;
 		let o = Number(t >> BigInt(32) & BigInt(4294967295));
 		return e[n++] = o, o >>= 8, e[n++] = o, o >>= 8, e[n++] = o, o >>= 8, e[n++] = o, n;
 	}
-	function F(e, t, n, r, i) {
-		de(t, r, i, e, n, 7);
+	function P(e, t, n, r, i) {
+		fe(t, r, i, e, n, 7);
 		let a = Number(t & BigInt(4294967295));
 		e[n + 7] = a, a >>= 8, e[n + 6] = a, a >>= 8, e[n + 5] = a, a >>= 8, e[n + 4] = a;
 		let o = Number(t >> BigInt(32) & BigInt(4294967295));
 		return e[n + 3] = o, o >>= 8, e[n + 2] = o, o >>= 8, e[n + 1] = o, o >>= 8, e[n] = o, n + 8;
 	}
 	s.prototype.writeBigUInt64LE = _e(function(e, t = 0) {
-		return P(this, e, t, BigInt(0), BigInt("0xffffffffffffffff"));
+		return N(this, e, t, BigInt(0), BigInt("0xffffffffffffffff"));
 	}), s.prototype.writeBigUInt64BE = _e(function(e, t = 0) {
-		return F(this, e, t, BigInt(0), BigInt("0xffffffffffffffff"));
+		return P(this, e, t, BigInt(0), BigInt("0xffffffffffffffff"));
 	}), s.prototype.writeIntLE = function(e, t, n, r) {
 		if (e = +e, t >>>= 0, !r) {
 			let r = 2 ** (8 * n - 1);
-			N(this, e, t, n, r - 1, -r);
+			se(this, e, t, n, r - 1, -r);
 		}
 		let i = 0, a = 1, o = 0;
 		for (this[t] = e & 255; ++i < n && (a *= 256);) e < 0 && o === 0 && this[t + i - 1] !== 0 && (o = 1), this[t + i] = (e / a >> 0) - o & 255;
@@ -612,44 +612,44 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 	}, s.prototype.writeIntBE = function(e, t, n, r) {
 		if (e = +e, t >>>= 0, !r) {
 			let r = 2 ** (8 * n - 1);
-			N(this, e, t, n, r - 1, -r);
+			se(this, e, t, n, r - 1, -r);
 		}
 		let i = n - 1, a = 1, o = 0;
 		for (this[t + i] = e & 255; --i >= 0 && (a *= 256);) e < 0 && o === 0 && this[t + i + 1] !== 0 && (o = 1), this[t + i] = (e / a >> 0) - o & 255;
 		return t + n;
 	}, s.prototype.writeInt8 = function(e, t, n) {
-		return e = +e, t >>>= 0, n || N(this, e, t, 1, 127, -128), e < 0 && (e = 255 + e + 1), this[t] = e & 255, t + 1;
+		return e = +e, t >>>= 0, n || se(this, e, t, 1, 127, -128), e < 0 && (e = 255 + e + 1), this[t] = e & 255, t + 1;
 	}, s.prototype.writeInt16LE = function(e, t, n) {
-		return e = +e, t >>>= 0, n || N(this, e, t, 2, 32767, -32768), this[t] = e & 255, this[t + 1] = e >>> 8, t + 2;
+		return e = +e, t >>>= 0, n || se(this, e, t, 2, 32767, -32768), this[t] = e & 255, this[t + 1] = e >>> 8, t + 2;
 	}, s.prototype.writeInt16BE = function(e, t, n) {
-		return e = +e, t >>>= 0, n || N(this, e, t, 2, 32767, -32768), this[t] = e >>> 8, this[t + 1] = e & 255, t + 2;
+		return e = +e, t >>>= 0, n || se(this, e, t, 2, 32767, -32768), this[t] = e >>> 8, this[t + 1] = e & 255, t + 2;
 	}, s.prototype.writeInt32LE = function(e, t, n) {
-		return e = +e, t >>>= 0, n || N(this, e, t, 4, 2147483647, -2147483648), this[t] = e & 255, this[t + 1] = e >>> 8, this[t + 2] = e >>> 16, this[t + 3] = e >>> 24, t + 4;
+		return e = +e, t >>>= 0, n || se(this, e, t, 4, 2147483647, -2147483648), this[t] = e & 255, this[t + 1] = e >>> 8, this[t + 2] = e >>> 16, this[t + 3] = e >>> 24, t + 4;
 	}, s.prototype.writeInt32BE = function(e, t, n) {
-		return e = +e, t >>>= 0, n || N(this, e, t, 4, 2147483647, -2147483648), e < 0 && (e = 4294967295 + e + 1), this[t] = e >>> 24, this[t + 1] = e >>> 16, this[t + 2] = e >>> 8, this[t + 3] = e & 255, t + 4;
+		return e = +e, t >>>= 0, n || se(this, e, t, 4, 2147483647, -2147483648), e < 0 && (e = 4294967295 + e + 1), this[t] = e >>> 24, this[t + 1] = e >>> 16, this[t + 2] = e >>> 8, this[t + 3] = e & 255, t + 4;
 	}, s.prototype.writeBigInt64LE = _e(function(e, t = 0) {
-		return P(this, e, t, -BigInt("0x8000000000000000"), BigInt("0x7fffffffffffffff"));
+		return N(this, e, t, -BigInt("0x8000000000000000"), BigInt("0x7fffffffffffffff"));
 	}), s.prototype.writeBigInt64BE = _e(function(e, t = 0) {
-		return F(this, e, t, -BigInt("0x8000000000000000"), BigInt("0x7fffffffffffffff"));
+		return P(this, e, t, -BigInt("0x8000000000000000"), BigInt("0x7fffffffffffffff"));
 	});
-	function I(e, t, n, r, i, a) {
+	function F(e, t, n, r, i, a) {
 		if (n + r > e.length || n < 0) throw RangeError("Index out of range");
 	}
-	function L(e, t, r, i, a) {
-		return t = +t, r >>>= 0, a || I(e, t, r, 4, 34028234663852886e22, -34028234663852886e22), n.write(e, t, r, i, 23, 4), r + 4;
+	function I(e, t, r, i, a) {
+		return t = +t, r >>>= 0, a || F(e, t, r, 4, 34028234663852886e22, -34028234663852886e22), n.write(e, t, r, i, 23, 4), r + 4;
 	}
 	s.prototype.writeFloatLE = function(e, t, n) {
-		return L(this, e, t, !0, n);
+		return I(this, e, t, !0, n);
 	}, s.prototype.writeFloatBE = function(e, t, n) {
-		return L(this, e, t, !1, n);
+		return I(this, e, t, !1, n);
 	};
-	function se(e, t, r, i, a) {
-		return t = +t, r >>>= 0, a || I(e, t, r, 8, 17976931348623157e292, -17976931348623157e292), n.write(e, t, r, i, 52, 8), r + 8;
+	function ce(e, t, r, i, a) {
+		return t = +t, r >>>= 0, a || F(e, t, r, 8, 17976931348623157e292, -17976931348623157e292), n.write(e, t, r, i, 52, 8), r + 8;
 	}
 	s.prototype.writeDoubleLE = function(e, t, n) {
-		return se(this, e, t, !0, n);
+		return ce(this, e, t, !0, n);
 	}, s.prototype.writeDoubleBE = function(e, t, n) {
-		return se(this, e, t, !1, n);
+		return ce(this, e, t, !1, n);
 	}, s.prototype.copy = function(e, t, n, r) {
 		if (!s.isBuffer(e)) throw TypeError("argument should be a Buffer");
 		if (n ||= 0, !r && r !== 0 && (r = this.length), t >= e.length && (t = e.length), t ||= 0, r > 0 && r < n && (r = n), r === n || e.length === 0 || this.length === 0) return 0;
@@ -680,9 +680,9 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 		}
 		return this;
 	};
-	var ce = {};
+	var L = {};
 	function le(e, t, n) {
-		ce[e] = class extends n {
+		L[e] = class extends n {
 			constructor() {
 				super(), Object.defineProperty(this, "message", {
 					value: t.apply(this, arguments),
@@ -712,36 +712,36 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 		return `The "${e}" argument must be of type number. Received type ${typeof t}`;
 	}, TypeError), le("ERR_OUT_OF_RANGE", function(e, t, n) {
 		let r = `The value of "${e}" is out of range.`, i = n;
-		return Number.isInteger(n) && Math.abs(n) > 2 ** 32 ? i = R(String(n)) : typeof n == "bigint" && (i = String(n), (n > BigInt(2) ** BigInt(32) || n < -(BigInt(2) ** BigInt(32))) && (i = R(i)), i += "n"), r += ` It must be ${t}. Received ${i}`, r;
+		return Number.isInteger(n) && Math.abs(n) > 2 ** 32 ? i = ue(String(n)) : typeof n == "bigint" && (i = String(n), (n > BigInt(2) ** BigInt(32) || n < -(BigInt(2) ** BigInt(32))) && (i = ue(i)), i += "n"), r += ` It must be ${t}. Received ${i}`, r;
 	}, RangeError);
-	function R(e) {
+	function ue(e) {
 		let t = "", n = e.length, r = +(e[0] === "-");
 		for (; n >= r + 4; n -= 3) t = `_${e.slice(n - 3, n)}${t}`;
 		return `${e.slice(0, n)}${t}`;
 	}
-	function ue(e, t, n) {
-		z(t, "offset"), (e[t] === void 0 || e[t + n] === void 0) && fe(t, e.length - (n + 1));
+	function de(e, t, n) {
+		R(t, "offset"), (e[t] === void 0 || e[t + n] === void 0) && pe(t, e.length - (n + 1));
 	}
-	function de(e, t, n, r, i, a) {
+	function fe(e, t, n, r, i, a) {
 		if (e > n || e < t) {
 			let r = typeof t == "bigint" ? "n" : "", i;
-			throw i = a > 3 ? t === 0 || t === BigInt(0) ? `>= 0${r} and < 2${r} ** ${(a + 1) * 8}${r}` : `>= -(2${r} ** ${(a + 1) * 8 - 1}${r}) and < 2 ** ${(a + 1) * 8 - 1}${r}` : `>= ${t}${r} and <= ${n}${r}`, new ce.ERR_OUT_OF_RANGE("value", i, e);
+			throw i = a > 3 ? t === 0 || t === BigInt(0) ? `>= 0${r} and < 2${r} ** ${(a + 1) * 8}${r}` : `>= -(2${r} ** ${(a + 1) * 8 - 1}${r}) and < 2 ** ${(a + 1) * 8 - 1}${r}` : `>= ${t}${r} and <= ${n}${r}`, new L.ERR_OUT_OF_RANGE("value", i, e);
 		}
-		ue(r, i, a);
+		de(r, i, a);
 	}
-	function z(e, t) {
-		if (typeof e != "number") throw new ce.ERR_INVALID_ARG_TYPE(t, "number", e);
+	function R(e, t) {
+		if (typeof e != "number") throw new L.ERR_INVALID_ARG_TYPE(t, "number", e);
 	}
-	function fe(e, t, n) {
-		throw Math.floor(e) === e ? t < 0 ? new ce.ERR_BUFFER_OUT_OF_BOUNDS() : new ce.ERR_OUT_OF_RANGE(n || "offset", `>= ${+!!n} and <= ${t}`, e) : (z(e, n), new ce.ERR_OUT_OF_RANGE(n || "offset", "an integer", e));
+	function pe(e, t, n) {
+		throw Math.floor(e) === e ? t < 0 ? new L.ERR_BUFFER_OUT_OF_BOUNDS() : new L.ERR_OUT_OF_RANGE(n || "offset", `>= ${+!!n} and <= ${t}`, e) : (R(e, n), new L.ERR_OUT_OF_RANGE(n || "offset", "an integer", e));
 	}
-	var B = /[^+/0-9A-Za-z-_]/g;
-	function V(e) {
-		if (e = e.split("=")[0], e = e.trim().replace(B, ""), e.length < 2) return "";
+	var z = /[^+/0-9A-Za-z-_]/g;
+	function B(e) {
+		if (e = e.split("=")[0], e = e.trim().replace(z, ""), e.length < 2) return "";
 		for (; e.length % 4 != 0;) e += "=";
 		return e;
 	}
-	function pe(e, t) {
+	function me(e, t) {
 		t ||= Infinity;
 		let n, r = e.length, i = null, a = [];
 		for (let o = 0; o < r; ++o) {
@@ -779,18 +779,18 @@ var e = Object.create, t = Object.defineProperty, n = Object.getOwnPropertyDescr
 		}
 		return a;
 	}
-	function me(e) {
+	function he(e) {
 		let t = [];
 		for (let n = 0; n < e.length; ++n) t.push(e.charCodeAt(n) & 255);
 		return t;
 	}
-	function he(e, t) {
+	function V(e, t) {
 		let n, r, i, a = [];
 		for (let o = 0; o < e.length && !((t -= 2) < 0); ++o) n = e.charCodeAt(o), r = n >> 8, i = n % 256, a.push(i), a.push(r);
 		return a;
 	}
 	function ge(e) {
-		return t.toByteArray(V(e));
+		return t.toByteArray(B(e));
 	}
 	function H(e, t, n, r) {
 		let i;
@@ -1259,66 +1259,66 @@ var ie = class {
 })(M ||= {});
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/traverser/base.js
-var N, P, F, I, L, se;
-function ce() {
-	return se++;
+var se, N, P, F, I, ce;
+function L() {
+	return ce++;
 }
 function le(e) {
 	if ("pos" in e) {
-		let t = ue(e.pos);
+		let t = de(e.pos);
 		e.message += ` (${t.line}:${t.column})`, e.loc = t;
 	}
 	return e;
 }
-var R = class {
+var ue = class {
 	constructor(e, t) {
 		this.line = e, this.column = t;
 	}
 };
-function ue(e) {
+function de(e) {
 	let t = 1, n = 1;
-	for (let r = 0; r < e; r++) L.charCodeAt(r) === M.lineFeed ? (t++, n = 1) : n++;
-	return new R(t, n);
+	for (let r = 0; r < e; r++) I.charCodeAt(r) === M.lineFeed ? (t++, n = 1) : n++;
+	return new ue(t, n);
 }
-function de(e, t, n, r) {
-	L = e, I = new oe(), se = 1, N = t, P = n, F = r;
+function fe(e, t, n, r) {
+	I = e, F = new oe(), ce = 1, se = t, N = n, P = r;
 }
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/traverser/util.js
-function z(e) {
-	return I.contextualKeyword === e;
+function R(e) {
+	return F.contextualKeyword === e;
 }
-function fe(e) {
+function pe(e) {
 	let t = Re();
 	return t.type === j.name && t.contextualKeyword === e;
 }
+function z(e) {
+	return F.contextualKeyword === e && Y(j.name);
+}
 function B(e) {
-	return I.contextualKeyword === e && Y(j.name);
-}
-function V(e) {
-	B(e) || W();
-}
-function pe() {
-	return X(j.eof) || X(j.braceR) || me();
+	z(e) || W();
 }
 function me() {
-	let e = I.tokens[I.tokens.length - 1], t = e ? e.end : 0;
-	for (let e = t; e < I.start; e++) {
-		let t = L.charCodeAt(e);
+	return X(j.eof) || X(j.braceR) || he();
+}
+function he() {
+	let e = F.tokens[F.tokens.length - 1], t = e ? e.end : 0;
+	for (let e = t; e < F.start; e++) {
+		let t = I.charCodeAt(e);
 		if (t === M.lineFeed || t === M.carriageReturn || t === 8232 || t === 8233) return !0;
 	}
 	return !1;
 }
-function he() {
+function V() {
 	let e = ze();
-	for (let t = I.end; t < e; t++) {
-		let e = L.charCodeAt(t);
+	for (let t = F.end; t < e; t++) {
+		let e = I.charCodeAt(t);
 		if (e === M.lineFeed || e === M.carriageReturn || e === 8232 || e === 8233) return !0;
 	}
 	return !1;
 }
 function ge() {
-	return Y(j.semi) || pe();
+	return Y(j.semi) || me();
 }
 function H() {
 	ge() || W("Unexpected token, expected \";\"");
@@ -1326,10 +1326,10 @@ function H() {
 function U(e) {
 	Y(e) || W(`Unexpected token, expected "${re(e)}"`);
 }
-function W(e = "Unexpected token", t = I.start) {
-	if (I.error) return;
+function W(e = "Unexpected token", t = F.start) {
+	if (F.error) return;
 	let n = SyntaxError(e);
-	n.pos = t, I.error = n, I.pos = L.length, qe(j.eof);
+	n.pos = t, F.error = n, F.pos = I.length, qe(j.eof);
 }
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/util/whitespace.js
@@ -10347,29 +10347,29 @@ var xe = new Int32Array([
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/tokenizer/readWord.js
 function Se() {
-	let e = 0, t = 0, n = I.pos;
-	for (; n < L.length && (t = L.charCodeAt(n), !(t < M.lowercaseA || t > M.lowercaseZ));) {
+	let e = 0, t = 0, n = F.pos;
+	for (; n < I.length && (t = I.charCodeAt(n), !(t < M.lowercaseA || t > M.lowercaseZ));) {
 		let r = xe[e + (t - M.lowercaseA) + 1];
 		if (r === -1) break;
 		e = r, n++;
 	}
 	let r = xe[e];
 	if (r > -1 && !be[t]) {
-		I.pos = n, r & 1 ? qe(r >>> 1) : qe(j.name, r >>> 1);
+		F.pos = n, r & 1 ? qe(r >>> 1) : qe(j.name, r >>> 1);
 		return;
 	}
-	for (; n < L.length;) {
-		let e = L.charCodeAt(n);
+	for (; n < I.length;) {
+		let e = I.charCodeAt(n);
 		if (be[e]) n++;
 		else if (e === M.backslash) {
-			if (n += 2, L.charCodeAt(n) === M.leftCurlyBrace) {
-				for (; n < L.length && L.charCodeAt(n) !== M.rightCurlyBrace;) n++;
+			if (n += 2, I.charCodeAt(n) === M.leftCurlyBrace) {
+				for (; n < I.length && I.charCodeAt(n) !== M.rightCurlyBrace;) n++;
 				n++;
 			}
-		} else if (e === M.atSign && L.charCodeAt(n + 1) === M.atSign) n += 2;
+		} else if (e === M.atSign && I.charCodeAt(n + 1) === M.atSign) n += 2;
 		else break;
 	}
-	I.pos = n, qe(j.name);
+	F.pos = n, qe(j.name);
 }
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/tokenizer/index.js
@@ -10406,41 +10406,41 @@ function ke(e) {
 }
 var Ae = class {
 	constructor() {
-		this.type = I.type, this.contextualKeyword = I.contextualKeyword, this.start = I.start, this.end = I.end, this.scopeDepth = I.scopeDepth, this.isType = I.isType, this.identifierRole = null, this.jsxRole = null, this.shadowsGlobal = !1, this.isAsyncOperation = !1, this.contextId = null, this.rhsEndIndex = null, this.isExpression = !1, this.numNullishCoalesceStarts = 0, this.numNullishCoalesceEnds = 0, this.isOptionalChainStart = !1, this.isOptionalChainEnd = !1, this.subscriptStartIndex = null, this.nullishStartIndex = null;
+		this.type = F.type, this.contextualKeyword = F.contextualKeyword, this.start = F.start, this.end = F.end, this.scopeDepth = F.scopeDepth, this.isType = F.isType, this.identifierRole = null, this.jsxRole = null, this.shadowsGlobal = !1, this.isAsyncOperation = !1, this.contextId = null, this.rhsEndIndex = null, this.isExpression = !1, this.numNullishCoalesceStarts = 0, this.numNullishCoalesceEnds = 0, this.isOptionalChainStart = !1, this.isOptionalChainEnd = !1, this.subscriptStartIndex = null, this.nullishStartIndex = null;
 	}
 };
 function J() {
-	I.tokens.push(new Ae()), He();
+	F.tokens.push(new Ae()), He();
 }
 function je() {
-	I.tokens.push(new Ae()), I.start = I.pos, ft();
+	F.tokens.push(new Ae()), F.start = F.pos, ft();
 }
 function Me() {
-	I.type === j.assign && --I.pos, st();
+	F.type === j.assign && --F.pos, st();
 }
 function Ne(e) {
-	for (let t = I.tokens.length - e; t < I.tokens.length; t++) I.tokens[t].isType = !0;
-	let t = I.isType;
-	return I.isType = !0, t;
+	for (let t = F.tokens.length - e; t < F.tokens.length; t++) F.tokens[t].isType = !0;
+	let t = F.isType;
+	return F.isType = !0, t;
 }
 function Pe(e) {
-	I.isType = e;
+	F.isType = e;
 }
 function Y(e) {
 	return X(e) ? (J(), !0) : !1;
 }
 function Fe(e) {
-	let t = I.isType;
-	I.isType = !0, Y(e), I.isType = t;
+	let t = F.isType;
+	F.isType = !0, Y(e), F.isType = t;
 }
 function X(e) {
-	return I.type === e;
+	return F.type === e;
 }
 function Ie() {
-	let e = I.snapshot();
+	let e = F.snapshot();
 	J();
-	let t = I.type;
-	return I.restoreFromSnapshot(e), t;
+	let t = F.type;
+	return F.restoreFromSnapshot(e), t;
 }
 var Le = class {
 	constructor(e, t) {
@@ -10448,56 +10448,56 @@ var Le = class {
 	}
 };
 function Re() {
-	let e = I.snapshot();
+	let e = F.snapshot();
 	J();
-	let t = I.type, n = I.contextualKeyword;
-	return I.restoreFromSnapshot(e), new Le(t, n);
+	let t = F.type, n = F.contextualKeyword;
+	return F.restoreFromSnapshot(e), new Le(t, n);
 }
 function ze() {
-	return Be(I.pos);
+	return Be(F.pos);
 }
 function Be(e) {
-	return _e.lastIndex = e, e + _e.exec(L)[0].length;
+	return _e.lastIndex = e, e + _e.exec(I)[0].length;
 }
 function Ve() {
-	return L.charCodeAt(ze());
+	return I.charCodeAt(ze());
 }
 function He() {
-	if (Ke(), I.start = I.pos, I.pos >= L.length) {
-		let e = I.tokens;
-		e.length >= 2 && e[e.length - 1].start >= L.length && e[e.length - 2].start >= L.length && W("Unexpectedly reached the end of input."), qe(j.eof);
+	if (Ke(), F.start = F.pos, F.pos >= I.length) {
+		let e = F.tokens;
+		e.length >= 2 && e[e.length - 1].start >= I.length && e[e.length - 2].start >= I.length && W("Unexpectedly reached the end of input."), qe(j.eof);
 		return;
 	}
-	Ue(L.charCodeAt(I.pos));
+	Ue(I.charCodeAt(F.pos));
 }
 function Ue(e) {
-	K[e] || e === M.backslash || e === M.atSign && L.charCodeAt(I.pos + 1) === M.atSign ? Se() : at(e);
+	K[e] || e === M.backslash || e === M.atSign && I.charCodeAt(F.pos + 1) === M.atSign ? Se() : at(e);
 }
 function We() {
-	for (; L.charCodeAt(I.pos) !== M.asterisk || L.charCodeAt(I.pos + 1) !== M.slash;) if (I.pos++, I.pos > L.length) {
-		W("Unterminated comment", I.pos - 2);
+	for (; I.charCodeAt(F.pos) !== M.asterisk || I.charCodeAt(F.pos + 1) !== M.slash;) if (F.pos++, F.pos > I.length) {
+		W("Unterminated comment", F.pos - 2);
 		return;
 	}
-	I.pos += 2;
+	F.pos += 2;
 }
 function Ge(e) {
-	let t = L.charCodeAt(I.pos += e);
-	if (I.pos < L.length) for (; t !== M.lineFeed && t !== M.carriageReturn && t !== M.lineSeparator && t !== M.paragraphSeparator && ++I.pos < L.length;) t = L.charCodeAt(I.pos);
+	let t = I.charCodeAt(F.pos += e);
+	if (F.pos < I.length) for (; t !== M.lineFeed && t !== M.carriageReturn && t !== M.lineSeparator && t !== M.paragraphSeparator && ++F.pos < I.length;) t = I.charCodeAt(F.pos);
 }
 function Ke() {
-	for (; I.pos < L.length;) {
-		let e = L.charCodeAt(I.pos);
+	for (; F.pos < I.length;) {
+		let e = I.charCodeAt(F.pos);
 		switch (e) {
-			case M.carriageReturn: L.charCodeAt(I.pos + 1) === M.lineFeed && ++I.pos;
+			case M.carriageReturn: I.charCodeAt(F.pos + 1) === M.lineFeed && ++F.pos;
 			case M.lineFeed:
 			case M.lineSeparator:
 			case M.paragraphSeparator:
-				++I.pos;
+				++F.pos;
 				break;
 			case M.slash:
-				switch (L.charCodeAt(I.pos + 1)) {
+				switch (I.charCodeAt(F.pos + 1)) {
 					case M.asterisk:
-						I.pos += 2, We();
+						F.pos += 2, We();
 						break;
 					case M.slash:
 						Ge(2);
@@ -10505,40 +10505,40 @@ function Ke() {
 					default: return;
 				}
 				break;
-			default: if (ve[e]) ++I.pos;
+			default: if (ve[e]) ++F.pos;
 			else return;
 		}
 	}
 }
 function qe(e, t = A.NONE) {
-	I.end = I.pos, I.type = e, I.contextualKeyword = t;
+	F.end = F.pos, F.type = e, F.contextualKeyword = t;
 }
 function Je() {
-	let e = L.charCodeAt(I.pos + 1);
+	let e = I.charCodeAt(F.pos + 1);
 	if (e >= M.digit0 && e <= M.digit9) {
 		ut(!0);
 		return;
 	}
-	e === M.dot && L.charCodeAt(I.pos + 2) === M.dot ? (I.pos += 3, qe(j.ellipsis)) : (++I.pos, qe(j.dot));
+	e === M.dot && I.charCodeAt(F.pos + 2) === M.dot ? (F.pos += 3, qe(j.ellipsis)) : (++F.pos, qe(j.dot));
 }
 function Ye() {
-	L.charCodeAt(I.pos + 1) === M.equalsTo ? ot(j.assign, 2) : ot(j.slash, 1);
+	I.charCodeAt(F.pos + 1) === M.equalsTo ? ot(j.assign, 2) : ot(j.slash, 1);
 }
 function Xe(e) {
-	let t = e === M.asterisk ? j.star : j.modulo, n = 1, r = L.charCodeAt(I.pos + 1);
-	e === M.asterisk && r === M.asterisk && (n++, r = L.charCodeAt(I.pos + 2), t = j.exponent), r === M.equalsTo && L.charCodeAt(I.pos + 2) !== M.greaterThan && (n++, t = j.assign), ot(t, n);
+	let t = e === M.asterisk ? j.star : j.modulo, n = 1, r = I.charCodeAt(F.pos + 1);
+	e === M.asterisk && r === M.asterisk && (n++, r = I.charCodeAt(F.pos + 2), t = j.exponent), r === M.equalsTo && I.charCodeAt(F.pos + 2) !== M.greaterThan && (n++, t = j.assign), ot(t, n);
 }
 function Ze(e) {
-	let t = L.charCodeAt(I.pos + 1);
+	let t = I.charCodeAt(F.pos + 1);
 	if (t === e) {
-		L.charCodeAt(I.pos + 2) === M.equalsTo ? ot(j.assign, 3) : ot(e === M.verticalBar ? j.logicalOR : j.logicalAND, 2);
+		I.charCodeAt(F.pos + 2) === M.equalsTo ? ot(j.assign, 3) : ot(e === M.verticalBar ? j.logicalOR : j.logicalAND, 2);
 		return;
 	}
 	if (e === M.verticalBar) {
 		if (t === M.greaterThan) {
 			ot(j.pipeline, 2);
 			return;
-		} else if (t === M.rightCurlyBrace && F) {
+		} else if (t === M.rightCurlyBrace && P) {
 			ot(j.braceBarR, 2);
 			return;
 		}
@@ -10550,10 +10550,10 @@ function Ze(e) {
 	ot(e === M.verticalBar ? j.bitwiseOR : j.bitwiseAND, 1);
 }
 function Qe() {
-	L.charCodeAt(I.pos + 1) === M.equalsTo ? ot(j.assign, 2) : ot(j.bitwiseXOR, 1);
+	I.charCodeAt(F.pos + 1) === M.equalsTo ? ot(j.assign, 2) : ot(j.bitwiseXOR, 1);
 }
 function $e(e) {
-	let t = L.charCodeAt(I.pos + 1);
+	let t = I.charCodeAt(F.pos + 1);
 	if (t === e) {
 		ot(j.preIncDec, 2);
 		return;
@@ -10561,26 +10561,26 @@ function $e(e) {
 	t === M.equalsTo ? ot(j.assign, 2) : e === M.plusSign ? ot(j.plus, 1) : ot(j.minus, 1);
 }
 function et() {
-	let e = L.charCodeAt(I.pos + 1);
+	let e = I.charCodeAt(F.pos + 1);
 	if (e === M.lessThan) {
-		if (L.charCodeAt(I.pos + 2) === M.equalsTo) {
+		if (I.charCodeAt(F.pos + 2) === M.equalsTo) {
 			ot(j.assign, 3);
 			return;
 		}
-		I.isType ? ot(j.lessThan, 1) : ot(j.bitShiftL, 2);
+		F.isType ? ot(j.lessThan, 1) : ot(j.bitShiftL, 2);
 		return;
 	}
 	e === M.equalsTo ? ot(j.relationalOrEqual, 2) : ot(j.lessThan, 1);
 }
 function tt() {
-	if (I.isType) {
+	if (F.isType) {
 		ot(j.greaterThan, 1);
 		return;
 	}
-	let e = L.charCodeAt(I.pos + 1);
+	let e = I.charCodeAt(F.pos + 1);
 	if (e === M.greaterThan) {
-		let e = L.charCodeAt(I.pos + 2) === M.greaterThan ? 3 : 2;
-		if (L.charCodeAt(I.pos + e) === M.equalsTo) {
+		let e = I.charCodeAt(F.pos + 2) === M.greaterThan ? 3 : 2;
+		if (I.charCodeAt(F.pos + e) === M.equalsTo) {
 			ot(j.assign, e + 1);
 			return;
 		}
@@ -10590,70 +10590,70 @@ function tt() {
 	e === M.equalsTo ? ot(j.relationalOrEqual, 2) : ot(j.greaterThan, 1);
 }
 function nt() {
-	I.type === j.greaterThan && (--I.pos, tt());
+	F.type === j.greaterThan && (--F.pos, tt());
 }
 function rt(e) {
-	let t = L.charCodeAt(I.pos + 1);
+	let t = I.charCodeAt(F.pos + 1);
 	if (t === M.equalsTo) {
-		ot(j.equality, L.charCodeAt(I.pos + 2) === M.equalsTo ? 3 : 2);
+		ot(j.equality, I.charCodeAt(F.pos + 2) === M.equalsTo ? 3 : 2);
 		return;
 	}
 	if (e === M.equalsTo && t === M.greaterThan) {
-		I.pos += 2, qe(j.arrow);
+		F.pos += 2, qe(j.arrow);
 		return;
 	}
 	ot(e === M.equalsTo ? j.eq : j.bang, 1);
 }
 function it() {
-	let e = L.charCodeAt(I.pos + 1), t = L.charCodeAt(I.pos + 2);
-	e === M.questionMark && !(F && I.isType) ? t === M.equalsTo ? ot(j.assign, 3) : ot(j.nullishCoalescing, 2) : e === M.dot && !(t >= M.digit0 && t <= M.digit9) ? (I.pos += 2, qe(j.questionDot)) : (++I.pos, qe(j.question));
+	let e = I.charCodeAt(F.pos + 1), t = I.charCodeAt(F.pos + 2);
+	e === M.questionMark && !(P && F.isType) ? t === M.equalsTo ? ot(j.assign, 3) : ot(j.nullishCoalescing, 2) : e === M.dot && !(t >= M.digit0 && t <= M.digit9) ? (F.pos += 2, qe(j.questionDot)) : (++F.pos, qe(j.question));
 }
 function at(e) {
 	switch (e) {
 		case M.numberSign:
-			++I.pos, qe(j.hash);
+			++F.pos, qe(j.hash);
 			return;
 		case M.dot:
 			Je();
 			return;
 		case M.leftParenthesis:
-			++I.pos, qe(j.parenL);
+			++F.pos, qe(j.parenL);
 			return;
 		case M.rightParenthesis:
-			++I.pos, qe(j.parenR);
+			++F.pos, qe(j.parenR);
 			return;
 		case M.semicolon:
-			++I.pos, qe(j.semi);
+			++F.pos, qe(j.semi);
 			return;
 		case M.comma:
-			++I.pos, qe(j.comma);
+			++F.pos, qe(j.comma);
 			return;
 		case M.leftSquareBracket:
-			++I.pos, qe(j.bracketL);
+			++F.pos, qe(j.bracketL);
 			return;
 		case M.rightSquareBracket:
-			++I.pos, qe(j.bracketR);
+			++F.pos, qe(j.bracketR);
 			return;
 		case M.leftCurlyBrace:
-			F && L.charCodeAt(I.pos + 1) === M.verticalBar ? ot(j.braceBarL, 2) : (++I.pos, qe(j.braceL));
+			P && I.charCodeAt(F.pos + 1) === M.verticalBar ? ot(j.braceBarL, 2) : (++F.pos, qe(j.braceL));
 			return;
 		case M.rightCurlyBrace:
-			++I.pos, qe(j.braceR);
+			++F.pos, qe(j.braceR);
 			return;
 		case M.colon:
-			L.charCodeAt(I.pos + 1) === M.colon ? ot(j.doubleColon, 2) : (++I.pos, qe(j.colon));
+			I.charCodeAt(F.pos + 1) === M.colon ? ot(j.doubleColon, 2) : (++F.pos, qe(j.colon));
 			return;
 		case M.questionMark:
 			it();
 			return;
 		case M.atSign:
-			++I.pos, qe(j.at);
+			++F.pos, qe(j.at);
 			return;
 		case M.graveAccent:
-			++I.pos, qe(j.backQuote);
+			++F.pos, qe(j.backQuote);
 			return;
 		case M.digit0: {
-			let e = L.charCodeAt(I.pos + 1);
+			let e = I.charCodeAt(F.pos + 1);
 			if (e === M.lowercaseX || e === M.uppercaseX || e === M.lowercaseO || e === M.uppercaseO || e === M.lowercaseB || e === M.uppercaseB) {
 				lt();
 				return;
@@ -10707,19 +10707,19 @@ function at(e) {
 			return;
 		default: break;
 	}
-	W(`Unexpected character '${String.fromCharCode(e)}'`, I.pos);
+	W(`Unexpected character '${String.fromCharCode(e)}'`, F.pos);
 }
 function ot(e, t) {
-	I.pos += t, qe(e);
+	F.pos += t, qe(e);
 }
 function st() {
-	let e = I.pos, t = !1, n = !1;
+	let e = F.pos, t = !1, n = !1;
 	for (;;) {
-		if (I.pos >= L.length) {
+		if (F.pos >= I.length) {
 			W("Unterminated regular expression", e);
 			return;
 		}
-		let r = L.charCodeAt(I.pos);
+		let r = I.charCodeAt(F.pos);
 		if (t) t = !1;
 		else {
 			if (r === M.leftSquareBracket) n = !0;
@@ -10727,30 +10727,30 @@ function st() {
 			else if (r === M.slash && !n) break;
 			t = r === M.backslash;
 		}
-		++I.pos;
+		++F.pos;
 	}
-	++I.pos, pt(), qe(j.regexp);
+	++F.pos, pt(), qe(j.regexp);
 }
 function ct() {
 	for (;;) {
-		let e = L.charCodeAt(I.pos);
-		if (e >= M.digit0 && e <= M.digit9 || e === M.underscore) I.pos++;
+		let e = I.charCodeAt(F.pos);
+		if (e >= M.digit0 && e <= M.digit9 || e === M.underscore) F.pos++;
 		else break;
 	}
 }
 function lt() {
-	for (I.pos += 2;;) {
-		let e = L.charCodeAt(I.pos);
-		if (e >= M.digit0 && e <= M.digit9 || e >= M.lowercaseA && e <= M.lowercaseF || e >= M.uppercaseA && e <= M.uppercaseF || e === M.underscore) I.pos++;
+	for (F.pos += 2;;) {
+		let e = I.charCodeAt(F.pos);
+		if (e >= M.digit0 && e <= M.digit9 || e >= M.lowercaseA && e <= M.lowercaseF || e >= M.uppercaseA && e <= M.uppercaseF || e === M.underscore) F.pos++;
 		else break;
 	}
-	L.charCodeAt(I.pos) === M.lowercaseN ? (++I.pos, qe(j.bigint)) : qe(j.num);
+	I.charCodeAt(F.pos) === M.lowercaseN ? (++F.pos, qe(j.bigint)) : qe(j.num);
 }
 function ut(e) {
 	let t = !1, n = !1;
 	e || ct();
-	let r = L.charCodeAt(I.pos);
-	if (r === M.dot && (++I.pos, ct(), r = L.charCodeAt(I.pos)), (r === M.uppercaseE || r === M.lowercaseE) && (r = L.charCodeAt(++I.pos), (r === M.plusSign || r === M.dash) && ++I.pos, ct(), r = L.charCodeAt(I.pos)), r === M.lowercaseN ? (++I.pos, t = !0) : r === M.lowercaseM && (++I.pos, n = !0), t) {
+	let r = I.charCodeAt(F.pos);
+	if (r === M.dot && (++F.pos, ct(), r = I.charCodeAt(F.pos)), (r === M.uppercaseE || r === M.lowercaseE) && (r = I.charCodeAt(++F.pos), (r === M.plusSign || r === M.dash) && ++F.pos, ct(), r = I.charCodeAt(F.pos)), r === M.lowercaseN ? (++F.pos, t = !0) : r === M.lowercaseM && (++F.pos, n = !0), t) {
 		qe(j.bigint);
 		return;
 	}
@@ -10761,47 +10761,47 @@ function ut(e) {
 	qe(j.num);
 }
 function dt(e) {
-	for (I.pos++;;) {
-		if (I.pos >= L.length) {
+	for (F.pos++;;) {
+		if (F.pos >= I.length) {
 			W("Unterminated string constant");
 			return;
 		}
-		let t = L.charCodeAt(I.pos);
-		if (t === M.backslash) I.pos++;
+		let t = I.charCodeAt(F.pos);
+		if (t === M.backslash) F.pos++;
 		else if (t === e) break;
-		I.pos++;
+		F.pos++;
 	}
-	I.pos++, qe(j.string);
+	F.pos++, qe(j.string);
 }
 function ft() {
 	for (;;) {
-		if (I.pos >= L.length) {
+		if (F.pos >= I.length) {
 			W("Unterminated template");
 			return;
 		}
-		let e = L.charCodeAt(I.pos);
-		if (e === M.graveAccent || e === M.dollarSign && L.charCodeAt(I.pos + 1) === M.leftCurlyBrace) {
-			if (I.pos === I.start && X(j.template)) if (e === M.dollarSign) {
-				I.pos += 2, qe(j.dollarBraceL);
+		let e = I.charCodeAt(F.pos);
+		if (e === M.graveAccent || e === M.dollarSign && I.charCodeAt(F.pos + 1) === M.leftCurlyBrace) {
+			if (F.pos === F.start && X(j.template)) if (e === M.dollarSign) {
+				F.pos += 2, qe(j.dollarBraceL);
 				return;
 			} else {
-				++I.pos, qe(j.backQuote);
+				++F.pos, qe(j.backQuote);
 				return;
 			}
 			qe(j.template);
 			return;
 		}
-		e === M.backslash && I.pos++, I.pos++;
+		e === M.backslash && F.pos++, F.pos++;
 	}
 }
 function pt() {
-	for (; I.pos < L.length;) {
-		let e = L.charCodeAt(I.pos);
-		if (be[e]) I.pos++;
+	for (; F.pos < I.length;) {
+		let e = I.charCodeAt(F.pos);
+		if (be[e]) F.pos++;
 		else if (e === M.backslash) {
-			if (I.pos += 2, L.charCodeAt(I.pos) === M.leftCurlyBrace) {
-				for (; I.pos < L.length && L.charCodeAt(I.pos) !== M.rightCurlyBrace;) I.pos++;
-				I.pos++;
+			if (F.pos += 2, I.charCodeAt(F.pos) === M.leftCurlyBrace) {
+				for (; F.pos < I.length && I.charCodeAt(F.pos) !== M.rightCurlyBrace;) F.pos++;
+				F.pos++;
 			}
 		} else break;
 	}
@@ -12411,8 +12411,8 @@ var vn = class e {
 		Float64Array,
 		ArrayBuffer
 	]; oe < M.length; oe++) {
-		var N = M[oe];
-		ae(N);
+		var se = M[oe];
+		ae(se);
 	}
 })), xn = /* @__PURE__ */ l((/* @__PURE__ */ o(((e) => {
 	var t = e && e.__spreadArrays || function() {
@@ -12670,14 +12670,14 @@ function Dn(e) {
 	ja(), kn(e);
 }
 function On() {
-	ja(), I.tokens[I.tokens.length - 1].identifierRole = q.ImportDeclaration;
+	ja(), F.tokens[F.tokens.length - 1].identifierRole = q.ImportDeclaration;
 }
 function kn(e) {
 	let t;
-	t = I.scopeDepth === 0 ? q.TopLevelDeclaration : e ? q.BlockScopedDeclaration : q.FunctionScopedDeclaration, I.tokens[I.tokens.length - 1].identifierRole = t;
+	t = F.scopeDepth === 0 ? q.TopLevelDeclaration : e ? q.BlockScopedDeclaration : q.FunctionScopedDeclaration, F.tokens[F.tokens.length - 1].identifierRole = t;
 }
 function An(e) {
-	switch (I.type) {
+	switch (F.type) {
 		case j._this: {
 			let e = Ne(0);
 			J(), Pe(e);
@@ -12685,7 +12685,7 @@ function An(e) {
 		}
 		case j._yield:
 		case j.name:
-			I.type = j.name, Dn(e);
+			F.type = j.name, Dn(e);
 			return;
 		case j.bracketL:
 			J(), jn(j.bracketR, e, !0);
@@ -12697,8 +12697,8 @@ function An(e) {
 	}
 }
 function jn(e, t, n = !1, r = !1, i = 0) {
-	let a = !0, o = !1, s = I.tokens.length;
-	for (; !Y(e) && !I.error;) if (a ? a = !1 : (U(j.comma), I.tokens[I.tokens.length - 1].contextId = i, !o && I.tokens[s].isType && (I.tokens[I.tokens.length - 1].isType = !0, o = !0)), !(n && X(j.comma))) {
+	let a = !0, o = !1, s = F.tokens.length;
+	for (; !Y(e) && !F.error;) if (a ? a = !1 : (U(j.comma), F.tokens[F.tokens.length - 1].contextId = i, !o && F.tokens[s].isType && (F.tokens[F.tokens.length - 1].isType = !0, o = !0)), !(n && X(j.comma))) {
 		if (Y(e)) break;
 		if (X(j.ellipsis)) {
 			En(t), Nn(), Y(j.comma), U(e);
@@ -12716,12 +12716,12 @@ function Mn(e, t) {
 	]), Pn(t), Nn(), Pn(t, !0);
 }
 function Nn() {
-	F ? Uo() : P && Ci();
+	P ? Uo() : N && Ci();
 }
 function Pn(e, t = !1) {
 	if (t || An(e), !Y(j.eq)) return;
-	let n = I.tokens.length - 1;
-	Ui(), I.tokens[n].rhsEndIndex = I.tokens.length;
+	let n = F.tokens.length - 1;
+	Ui(), F.tokens[n].rhsEndIndex = F.tokens.length;
 }
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/plugins/typescript.js
@@ -12729,43 +12729,43 @@ function Fn() {
 	return X(j.name);
 }
 function In() {
-	return X(j.name) || !!(I.type & j.IS_KEYWORD) || X(j.string) || X(j.num) || X(j.bigint) || X(j.decimal);
+	return X(j.name) || !!(F.type & j.IS_KEYWORD) || X(j.string) || X(j.num) || X(j.bigint) || X(j.decimal);
 }
 function Ln() {
-	let e = I.snapshot();
-	return J(), (X(j.bracketL) || X(j.braceL) || X(j.star) || X(j.ellipsis) || X(j.hash) || In()) && !me() ? !0 : (I.restoreFromSnapshot(e), !1);
+	let e = F.snapshot();
+	return J(), (X(j.bracketL) || X(j.braceL) || X(j.star) || X(j.ellipsis) || X(j.hash) || In()) && !he() ? !0 : (F.restoreFromSnapshot(e), !1);
 }
 function Rn(e) {
 	for (; zn(e) !== null;);
 }
 function zn(e) {
 	if (!X(j.name)) return null;
-	let t = I.contextualKeyword;
+	let t = F.contextualKeyword;
 	if (e.indexOf(t) !== -1 && Ln()) {
 		switch (t) {
 			case A._readonly:
-				I.tokens[I.tokens.length - 1].type = j._readonly;
+				F.tokens[F.tokens.length - 1].type = j._readonly;
 				break;
 			case A._abstract:
-				I.tokens[I.tokens.length - 1].type = j._abstract;
+				F.tokens[F.tokens.length - 1].type = j._abstract;
 				break;
 			case A._static:
-				I.tokens[I.tokens.length - 1].type = j._static;
+				F.tokens[F.tokens.length - 1].type = j._static;
 				break;
 			case A._public:
-				I.tokens[I.tokens.length - 1].type = j._public;
+				F.tokens[F.tokens.length - 1].type = j._public;
 				break;
 			case A._private:
-				I.tokens[I.tokens.length - 1].type = j._private;
+				F.tokens[F.tokens.length - 1].type = j._private;
 				break;
 			case A._protected:
-				I.tokens[I.tokens.length - 1].type = j._protected;
+				F.tokens[F.tokens.length - 1].type = j._protected;
 				break;
 			case A._override:
-				I.tokens[I.tokens.length - 1].type = j._override;
+				F.tokens[F.tokens.length - 1].type = j._override;
 				break;
 			case A._declare:
-				I.tokens[I.tokens.length - 1].type = j._declare;
+				F.tokens[F.tokens.length - 1].type = j._declare;
 				break;
 			default: break;
 		}
@@ -12777,7 +12777,7 @@ function Bn() {
 	for (ja(); Y(j.dot);) ja();
 }
 function Vn() {
-	Bn(), !me() && X(j.lessThan) && ni();
+	Bn(), !he() && X(j.lessThan) && ni();
 }
 function Hn() {
 	J(), Ar();
@@ -12786,27 +12786,27 @@ function Un() {
 	J();
 }
 function Wn() {
-	U(j._typeof), X(j._import) ? Gn() : Bn(), !me() && X(j.lessThan) && ni();
+	U(j._typeof), X(j._import) ? Gn() : Bn(), !he() && X(j.lessThan) && ni();
 }
 function Gn() {
 	U(j._import), U(j.parenL), U(j.string), U(j.parenR), Y(j.dot) && Bn(), X(j.lessThan) && ni();
 }
 function Kn() {
 	Y(j._const);
-	let e = Y(j._in), t = B(A._out);
-	Y(j._const), (e || t) && !X(j.name) ? I.tokens[I.tokens.length - 1].type = j.name : ja(), Y(j._extends) && jr(), Y(j.eq) && jr();
+	let e = Y(j._in), t = z(A._out);
+	Y(j._const), (e || t) && !X(j.name) ? F.tokens[F.tokens.length - 1].type = j.name : ja(), Y(j._extends) && jr(), Y(j.eq) && jr();
 }
 function qn() {
 	X(j.lessThan) && Jn();
 }
 function Jn() {
 	let e = Ne(0);
-	for (X(j.lessThan) || X(j.typeParameterStart) ? J() : W(); !Y(j.greaterThan) && !I.error;) Kn(), Y(j.comma);
+	for (X(j.lessThan) || X(j.typeParameterStart) ? J() : W(); !Y(j.greaterThan) && !F.error;) Kn(), Y(j.comma);
 	Pe(e);
 }
 function Yn(e) {
 	let t = e === j.arrow;
-	qn(), U(j.parenL), I.scopeDepth++, Xn(!1), I.scopeDepth--, (t || X(e)) && Tr(e);
+	qn(), U(j.parenL), F.scopeDepth++, Xn(!1), F.scopeDepth--, (t || X(e)) && Tr(e);
 }
 function Xn(e) {
 	jn(j.parenR, e);
@@ -12818,10 +12818,10 @@ function Qn() {
 	Yn(j.colon), Zn();
 }
 function $n() {
-	let e = I.snapshot();
+	let e = F.snapshot();
 	J();
 	let t = Y(j.name) && X(j.colon);
-	return I.restoreFromSnapshot(e), t;
+	return F.restoreFromSnapshot(e), t;
 }
 function er() {
 	if (!(X(j.bracketL) && $n())) return !1;
@@ -12841,29 +12841,29 @@ function nr() {
 		return;
 	}
 	let e = !!zn([A._readonly]);
-	er() || ((z(A._get) || z(A._set)) && Ln(), wa(-1), tr(e));
+	er() || ((R(A._get) || R(A._set)) && Ln(), wa(-1), tr(e));
 }
 function rr() {
 	ir();
 }
 function ir() {
-	for (U(j.braceL); !Y(j.braceR) && !I.error;) nr();
+	for (U(j.braceL); !Y(j.braceR) && !F.error;) nr();
 }
 function ar() {
-	let e = I.snapshot(), t = or();
-	return I.restoreFromSnapshot(e), t;
+	let e = F.snapshot(), t = or();
+	return F.restoreFromSnapshot(e), t;
 }
 function or() {
-	return J(), Y(j.plus) || Y(j.minus) ? z(A._readonly) : (z(A._readonly) && J(), !X(j.bracketL) || (J(), !Fn()) ? !1 : (J(), X(j._in)));
+	return J(), Y(j.plus) || Y(j.minus) ? R(A._readonly) : (R(A._readonly) && J(), !X(j.bracketL) || (J(), !Fn()) ? !1 : (J(), X(j._in)));
 }
 function sr() {
 	ja(), U(j._in), jr();
 }
 function cr() {
-	U(j.braceL), X(j.plus) || X(j.minus) ? (J(), V(A._readonly)) : B(A._readonly), U(j.bracketL), sr(), B(A._as) && jr(), U(j.bracketR), X(j.plus) || X(j.minus) ? (J(), U(j.question)) : Y(j.question), Or(), H(), U(j.braceR);
+	U(j.braceL), X(j.plus) || X(j.minus) ? (J(), B(A._readonly)) : z(A._readonly), U(j.bracketL), sr(), z(A._as) && jr(), U(j.bracketR), X(j.plus) || X(j.minus) ? (J(), U(j.question)) : Y(j.question), Or(), H(), U(j.braceR);
 }
 function lr() {
-	for (U(j.bracketL); !Y(j.bracketR) && !I.error;) ur(), Y(j.comma);
+	for (U(j.bracketL); !Y(j.bracketR) && !F.error;) ur(), Y(j.comma);
 }
 function ur() {
 	Y(j.ellipsis) ? jr() : (jr(), Y(j.question)), Y(j.colon) && jr();
@@ -12872,7 +12872,7 @@ function dr() {
 	U(j.parenL), jr(), U(j.parenR);
 }
 function fr() {
-	for (je(), je(); !X(j.backQuote) && !I.error;) U(j.dollarBraceL), jr(), je(), je();
+	for (je(), je(); !X(j.backQuote) && !F.error;) U(j.dollarBraceL), jr(), je(), je();
 	J();
 }
 var pr;
@@ -12880,12 +12880,12 @@ var pr;
 	e[e.TSFunctionType = 0] = "TSFunctionType", e[e.TSConstructorType = 1] = "TSConstructorType", e[e.TSAbstractConstructorType = 2] = "TSAbstractConstructorType";
 })(pr ||= {});
 function mr(e) {
-	e === pr.TSAbstractConstructorType && V(A._abstract), (e === pr.TSConstructorType || e === pr.TSAbstractConstructorType) && U(j._new);
-	let t = I.inDisallowConditionalTypesContext;
-	I.inDisallowConditionalTypesContext = !1, Yn(j.arrow), I.inDisallowConditionalTypesContext = t;
+	e === pr.TSAbstractConstructorType && B(A._abstract), (e === pr.TSConstructorType || e === pr.TSAbstractConstructorType) && U(j._new);
+	let t = F.inDisallowConditionalTypesContext;
+	F.inDisallowConditionalTypesContext = !1, Yn(j.arrow), F.inDisallowConditionalTypesContext = t;
 }
 function hr() {
-	switch (I.type) {
+	switch (F.type) {
 		case j.name:
 			Vn();
 			return;
@@ -12905,7 +12905,7 @@ function hr() {
 			J(), ua();
 			return;
 		case j._this:
-			Un(), z(A._is) && !me() && Hn();
+			Un(), R(A._is) && !he() && Hn();
 			return;
 		case j._typeof:
 			Wn();
@@ -12926,8 +12926,8 @@ function hr() {
 			fr();
 			return;
 		default:
-			if (I.type & j.IS_KEYWORD) {
-				J(), I.tokens[I.tokens.length - 1].type = j.name;
+			if (F.type & j.IS_KEYWORD) {
+				J(), F.tokens[F.tokens.length - 1].type = j.name;
 				return;
 			}
 			break;
@@ -12935,22 +12935,22 @@ function hr() {
 	W();
 }
 function gr() {
-	for (hr(); !me() && Y(j.bracketL);) Y(j.bracketR) || (jr(), U(j.bracketR));
+	for (hr(); !he() && Y(j.bracketL);) Y(j.bracketR) || (jr(), U(j.bracketR));
 }
 function _r() {
-	if (V(A._infer), ja(), X(j._extends)) {
-		let e = I.snapshot();
+	if (B(A._infer), ja(), X(j._extends)) {
+		let e = F.snapshot();
 		U(j._extends);
-		let t = I.inDisallowConditionalTypesContext;
-		I.inDisallowConditionalTypesContext = !0, jr(), I.inDisallowConditionalTypesContext = t, (I.error || !I.inDisallowConditionalTypesContext && X(j.question)) && I.restoreFromSnapshot(e);
+		let t = F.inDisallowConditionalTypesContext;
+		F.inDisallowConditionalTypesContext = !0, jr(), F.inDisallowConditionalTypesContext = t, (F.error || !F.inDisallowConditionalTypesContext && X(j.question)) && F.restoreFromSnapshot(e);
 	}
 }
 function vr() {
-	if (z(A._keyof) || z(A._unique) || z(A._readonly)) J(), vr();
-	else if (z(A._infer)) _r();
+	if (R(A._keyof) || R(A._unique) || R(A._readonly)) J(), vr();
+	else if (R(A._infer)) _r();
 	else {
-		let e = I.inDisallowConditionalTypesContext;
-		I.inDisallowConditionalTypesContext = !1, gr(), I.inDisallowConditionalTypesContext = e;
+		let e = F.inDisallowConditionalTypesContext;
+		F.inDisallowConditionalTypesContext = !1, gr(), F.inDisallowConditionalTypesContext = e;
 	}
 }
 function yr() {
@@ -12966,14 +12966,14 @@ function Sr() {
 	if (X(j.name) || X(j._this)) return J(), !0;
 	if (X(j.braceL) || X(j.bracketL)) {
 		let e = 1;
-		for (J(); e > 0 && !I.error;) X(j.braceL) || X(j.bracketL) ? e++ : (X(j.braceR) || X(j.bracketR)) && e--, J();
+		for (J(); e > 0 && !F.error;) X(j.braceL) || X(j.bracketL) ? e++ : (X(j.braceR) || X(j.bracketR)) && e--, J();
 		return !0;
 	}
 	return !1;
 }
 function Cr() {
-	let e = I.snapshot(), t = wr();
-	return I.restoreFromSnapshot(e), t;
+	let e = F.snapshot(), t = wr();
+	return F.restoreFromSnapshot(e), t;
 }
 function wr() {
 	return J(), !!(X(j.parenR) || X(j.ellipsis) || Sr() && (X(j.colon) || X(j.comma) || X(j.question) || X(j.eq) || X(j.parenR) && (J(), X(j.arrow))));
@@ -12992,20 +12992,20 @@ function Or() {
 	Y(j.colon) && jr();
 }
 function kr() {
-	let e = I.snapshot();
-	return z(A._asserts) ? (J(), B(A._is) ? (jr(), !0) : Fn() || X(j._this) ? (J(), B(A._is) && jr(), !0) : (I.restoreFromSnapshot(e), !1)) : Fn() || X(j._this) ? (J(), z(A._is) && !me() ? (J(), jr(), !0) : (I.restoreFromSnapshot(e), !1)) : !1;
+	let e = F.snapshot();
+	return R(A._asserts) ? (J(), z(A._is) ? (jr(), !0) : Fn() || X(j._this) ? (J(), z(A._is) && jr(), !0) : (F.restoreFromSnapshot(e), !1)) : Fn() || X(j._this) ? (J(), R(A._is) && !he() ? (J(), jr(), !0) : (F.restoreFromSnapshot(e), !1)) : !1;
 }
 function Ar() {
 	let e = Ne(0);
 	U(j.colon), jr(), Pe(e);
 }
 function jr() {
-	if (Nr(), I.inDisallowConditionalTypesContext || me() || !Y(j._extends)) return;
-	let e = I.inDisallowConditionalTypesContext;
-	I.inDisallowConditionalTypesContext = !0, Nr(), I.inDisallowConditionalTypesContext = e, U(j.question), jr(), U(j.colon), jr();
+	if (Nr(), F.inDisallowConditionalTypesContext || he() || !Y(j._extends)) return;
+	let e = F.inDisallowConditionalTypesContext;
+	F.inDisallowConditionalTypesContext = !0, Nr(), F.inDisallowConditionalTypesContext = e, U(j.question), jr(), U(j.colon), jr();
 }
 function Mr() {
-	return z(A._abstract) && Ie() === j._new;
+	return R(A._abstract) && Ie() === j._new;
 }
 function Nr() {
 	if (xr()) {
@@ -13027,14 +13027,14 @@ function Pr() {
 }
 function Fr() {
 	if (Y(j.jsxTagStart)) {
-		I.tokens[I.tokens.length - 1].type = j.typeParameterStart;
+		F.tokens[F.tokens.length - 1].type = j.typeParameterStart;
 		let e = Ne(1);
-		for (; !X(j.greaterThan) && !I.error;) jr(), Y(j.comma);
+		for (; !X(j.greaterThan) && !F.error;) jr(), Y(j.comma);
 		Li(), Pe(e);
 	}
 }
 function Ir() {
-	for (; !X(j.braceL) && !I.error;) Lr(), Y(j.comma);
+	for (; !X(j.braceL) && !F.error;) Lr(), Y(j.comma);
 }
 function Lr() {
 	Bn(), X(j.lessThan) && ni();
@@ -13047,12 +13047,12 @@ function zr() {
 }
 function Br() {
 	if (X(j.string) ? ua() : ja(), Y(j.eq)) {
-		let e = I.tokens.length - 1;
-		Ui(), I.tokens[e].rhsEndIndex = I.tokens.length;
+		let e = F.tokens.length - 1;
+		Ui(), F.tokens[e].rhsEndIndex = F.tokens.length;
 	}
 }
 function Vr() {
-	for (Dn(!1), U(j.braceL); !Y(j.braceR) && !I.error;) Br(), Y(j.comma);
+	for (Dn(!1), U(j.braceL); !Y(j.braceR) && !F.error;) Br(), Y(j.comma);
 }
 function Hr() {
 	U(j.braceL), As(j.braceR);
@@ -13061,57 +13061,57 @@ function Ur() {
 	Dn(!1), Y(j.dot) ? Ur() : Hr();
 }
 function Wr() {
-	z(A._global) ? ja() : X(j.string) ? sa() : W(), X(j.braceL) ? Hr() : H();
+	R(A._global) ? ja() : X(j.string) ? sa() : W(), X(j.braceL) ? Hr() : H();
 }
 function Gr() {
 	On(), U(j.eq), qr(), H();
 }
 function Kr() {
-	return z(A._require) && Ie() === j.parenL;
+	return R(A._require) && Ie() === j.parenL;
 }
 function qr() {
 	Kr() ? Jr() : Bn();
 }
 function Jr() {
-	V(A._require), U(j.parenL), X(j.string) || W(), ua(), U(j.parenR);
+	B(A._require), U(j.parenL), X(j.string) || W(), ua(), U(j.parenR);
 }
 function Yr() {
 	if (ge()) return !1;
-	switch (I.type) {
+	switch (F.type) {
 		case j._function: {
 			let e = Ne(1);
 			J();
-			let t = I.start;
+			let t = F.start;
 			return Fs(t, !0), Pe(e), !0;
 		}
 		case j._class: {
 			let e = Ne(1);
 			return Ls(!0, !1), Pe(e), !0;
 		}
-		case j._const: if (X(j._const) && fe(A._enum)) {
+		case j._const: if (X(j._const) && pe(A._enum)) {
 			let e = Ne(1);
-			return U(j._const), V(A._enum), I.tokens[I.tokens.length - 1].type = j._enum, Vr(), Pe(e), !0;
+			return U(j._const), B(A._enum), F.tokens[F.tokens.length - 1].type = j._enum, Vr(), Pe(e), !0;
 		}
 		case j._var:
 		case j._let: {
 			let e = Ne(1);
-			return ws(I.type !== j._var), Pe(e), !0;
+			return ws(F.type !== j._var), Pe(e), !0;
 		}
 		case j.name: {
-			let e = Ne(1), t = I.contextualKeyword, n = !1;
+			let e = Ne(1), t = F.contextualKeyword, n = !1;
 			return t === A._global ? (Wr(), n = !0) : n = Qr(t, !0), Pe(e), n;
 		}
 		default: return !1;
 	}
 }
 function Xr() {
-	return Qr(I.contextualKeyword, !0);
+	return Qr(F.contextualKeyword, !0);
 }
 function Zr(e) {
 	switch (e) {
 		case A._declare: {
-			let e = I.tokens.length - 1;
-			if (Yr()) return I.tokens[e].type = j._declare, !0;
+			let e = F.tokens.length - 1;
+			if (Yr()) return F.tokens[e].type = j._declare, !0;
 			break;
 		}
 		case A._global:
@@ -13124,10 +13124,10 @@ function Zr(e) {
 function Qr(e, t) {
 	switch (e) {
 		case A._abstract:
-			if ($r(t) && X(j._class)) return I.tokens[I.tokens.length - 1].type = j._abstract, Ls(!0, !1), !0;
+			if ($r(t) && X(j._class)) return F.tokens[F.tokens.length - 1].type = j._abstract, Ls(!0, !1), !0;
 			break;
 		case A._enum:
-			if ($r(t) && X(j.name)) return I.tokens[I.tokens.length - 1].type = j._enum, Vr(), !0;
+			if ($r(t) && X(j.name)) return F.tokens[F.tokens.length - 1].type = j._enum, Vr(), !0;
 			break;
 		case A._interface:
 			if ($r(t) && X(j.name)) {
@@ -13166,19 +13166,19 @@ function $r(e) {
 	return e ? (J(), !0) : !ge();
 }
 function ei() {
-	let e = I.snapshot();
-	return Jn(), Is(), Er(), U(j.arrow), I.error ? (I.restoreFromSnapshot(e), !1) : (Oa(!0), !0);
+	let e = F.snapshot();
+	return Jn(), Is(), Er(), U(j.arrow), F.error ? (F.restoreFromSnapshot(e), !1) : (Oa(!0), !0);
 }
 function ti() {
-	I.type === j.bitShiftL && (--I.pos, qe(j.lessThan)), ni();
+	F.type === j.bitShiftL && (--F.pos, qe(j.lessThan)), ni();
 }
 function ni() {
 	let e = Ne(0);
-	for (U(j.lessThan); !X(j.greaterThan) && !I.error;) jr(), Y(j.comma);
-	e ? (U(j.greaterThan), Pe(e)) : (Pe(e), nt(), U(j.greaterThan), I.tokens[I.tokens.length - 1].isType = !0);
+	for (U(j.lessThan); !X(j.greaterThan) && !F.error;) jr(), Y(j.comma);
+	e ? (U(j.greaterThan), Pe(e)) : (Pe(e), nt(), U(j.greaterThan), F.tokens[F.tokens.length - 1].isType = !0);
 }
 function ri() {
-	if (X(j.name)) switch (I.contextualKeyword) {
+	if (X(j.name)) switch (F.contextualKeyword) {
 		case A._abstract:
 		case A._declare:
 		case A._enum:
@@ -13192,30 +13192,30 @@ function ri() {
 }
 function ii(e, t) {
 	if (X(j.colon) && Tr(j.colon), !X(j.braceL) && ge()) {
-		let t = I.tokens.length - 1;
-		for (; t >= 0 && (I.tokens[t].start >= e || I.tokens[t].type === j._default || I.tokens[t].type === j._export);) I.tokens[t].isType = !0, t--;
+		let t = F.tokens.length - 1;
+		for (; t >= 0 && (F.tokens[t].start >= e || F.tokens[t].type === j._default || F.tokens[t].type === j._export);) F.tokens[t].isType = !0, t--;
 		return;
 	}
 	Oa(!1, t);
 }
 function ai(e, t, n) {
-	if (!me() && Y(j.bang)) {
-		I.tokens[I.tokens.length - 1].type = j.nonNullAssertion;
+	if (!he() && Y(j.bang)) {
+		F.tokens[F.tokens.length - 1].type = j.nonNullAssertion;
 		return;
 	}
 	if (X(j.lessThan) || X(j.bitShiftL)) {
-		let n = I.snapshot();
+		let n = F.snapshot();
 		if (!t && na() && ei()) return;
-		if (ti(), !t && Y(j.parenL) ? (I.tokens[I.tokens.length - 1].subscriptStartIndex = e, ra()) : X(j.backQuote) ? va() : (I.type === j.greaterThan || I.type !== j.parenL && I.type & j.IS_EXPRESSION_START && !me()) && W(), I.error) I.restoreFromSnapshot(n);
+		if (ti(), !t && Y(j.parenL) ? (F.tokens[F.tokens.length - 1].subscriptStartIndex = e, ra()) : X(j.backQuote) ? va() : (F.type === j.greaterThan || F.type !== j.parenL && F.type & j.IS_EXPRESSION_START && !he()) && W(), F.error) F.restoreFromSnapshot(n);
 		else return;
-	} else !t && X(j.questionDot) && Ie() === j.lessThan && (J(), I.tokens[e].isOptionalChainStart = !0, I.tokens[I.tokens.length - 1].subscriptStartIndex = e, ni(), U(j.parenL), ra());
+	} else !t && X(j.questionDot) && Ie() === j.lessThan && (J(), F.tokens[e].isOptionalChainStart = !0, F.tokens[F.tokens.length - 1].subscriptStartIndex = e, ni(), U(j.parenL), ra());
 	ta(e, t, n);
 }
 function oi() {
-	if (Y(j._import)) return z(A._type) && Ie() !== j.eq && V(A._type), Gr(), !0;
+	if (Y(j._import)) return R(A._type) && Ie() !== j.eq && B(A._type), Gr(), !0;
 	if (Y(j.eq)) return Hi(), H(), !0;
-	if (B(A._as)) return V(A._namespace), ja(), H(), !0;
-	if (z(A._type)) {
+	if (z(A._as)) return B(A._namespace), ja(), H(), !0;
+	if (R(A._type)) {
 		let e = Ie();
 		(e === j.braceL || e === j.star) && J();
 	}
@@ -13223,51 +13223,51 @@ function oi() {
 }
 function si() {
 	if (ja(), X(j.comma) || X(j.braceR)) {
-		I.tokens[I.tokens.length - 1].identifierRole = q.ImportDeclaration;
+		F.tokens[F.tokens.length - 1].identifierRole = q.ImportDeclaration;
 		return;
 	}
 	if (ja(), X(j.comma) || X(j.braceR)) {
-		I.tokens[I.tokens.length - 1].identifierRole = q.ImportDeclaration, I.tokens[I.tokens.length - 2].isType = !0, I.tokens[I.tokens.length - 1].isType = !0;
+		F.tokens[F.tokens.length - 1].identifierRole = q.ImportDeclaration, F.tokens[F.tokens.length - 2].isType = !0, F.tokens[F.tokens.length - 1].isType = !0;
 		return;
 	}
 	if (ja(), X(j.comma) || X(j.braceR)) {
-		I.tokens[I.tokens.length - 3].identifierRole = q.ImportAccess, I.tokens[I.tokens.length - 1].identifierRole = q.ImportDeclaration;
+		F.tokens[F.tokens.length - 3].identifierRole = q.ImportAccess, F.tokens[F.tokens.length - 1].identifierRole = q.ImportDeclaration;
 		return;
 	}
-	ja(), I.tokens[I.tokens.length - 3].identifierRole = q.ImportAccess, I.tokens[I.tokens.length - 1].identifierRole = q.ImportDeclaration, I.tokens[I.tokens.length - 4].isType = !0, I.tokens[I.tokens.length - 3].isType = !0, I.tokens[I.tokens.length - 2].isType = !0, I.tokens[I.tokens.length - 1].isType = !0;
+	ja(), F.tokens[F.tokens.length - 3].identifierRole = q.ImportAccess, F.tokens[F.tokens.length - 1].identifierRole = q.ImportDeclaration, F.tokens[F.tokens.length - 4].isType = !0, F.tokens[F.tokens.length - 3].isType = !0, F.tokens[F.tokens.length - 2].isType = !0, F.tokens[F.tokens.length - 1].isType = !0;
 }
 function ci() {
 	if (ja(), X(j.comma) || X(j.braceR)) {
-		I.tokens[I.tokens.length - 1].identifierRole = q.ExportAccess;
+		F.tokens[F.tokens.length - 1].identifierRole = q.ExportAccess;
 		return;
 	}
 	if (ja(), X(j.comma) || X(j.braceR)) {
-		I.tokens[I.tokens.length - 1].identifierRole = q.ExportAccess, I.tokens[I.tokens.length - 2].isType = !0, I.tokens[I.tokens.length - 1].isType = !0;
+		F.tokens[F.tokens.length - 1].identifierRole = q.ExportAccess, F.tokens[F.tokens.length - 2].isType = !0, F.tokens[F.tokens.length - 1].isType = !0;
 		return;
 	}
 	if (ja(), X(j.comma) || X(j.braceR)) {
-		I.tokens[I.tokens.length - 3].identifierRole = q.ExportAccess;
+		F.tokens[F.tokens.length - 3].identifierRole = q.ExportAccess;
 		return;
 	}
-	ja(), I.tokens[I.tokens.length - 3].identifierRole = q.ExportAccess, I.tokens[I.tokens.length - 4].isType = !0, I.tokens[I.tokens.length - 3].isType = !0, I.tokens[I.tokens.length - 2].isType = !0, I.tokens[I.tokens.length - 1].isType = !0;
+	ja(), F.tokens[F.tokens.length - 3].identifierRole = q.ExportAccess, F.tokens[F.tokens.length - 4].isType = !0, F.tokens[F.tokens.length - 3].isType = !0, F.tokens[F.tokens.length - 2].isType = !0, F.tokens[F.tokens.length - 1].isType = !0;
 }
 function li() {
-	if (z(A._abstract) && Ie() === j._class) return I.type = j._abstract, J(), Ls(!0, !0), !0;
-	if (z(A._interface)) {
+	if (R(A._abstract) && Ie() === j._class) return F.type = j._abstract, J(), Ls(!0, !0), !0;
+	if (R(A._interface)) {
 		let e = Ne(2);
 		return Qr(A._interface, !0), Pe(e), !0;
 	}
 	return !1;
 }
 function ui() {
-	if (I.type === j._const) {
+	if (F.type === j._const) {
 		let e = Re();
-		if (e.type === j.name && e.contextualKeyword === A._enum) return U(j._const), V(A._enum), I.tokens[I.tokens.length - 1].type = j._enum, Vr(), !0;
+		if (e.type === j.name && e.contextualKeyword === A._enum) return U(j._const), B(A._enum), F.tokens[F.tokens.length - 1].type = j._enum, Vr(), !0;
 	}
 	return !1;
 }
 function di(e) {
-	let t = I.tokens.length;
+	let t = F.tokens.length;
 	Rn([
 		A._abstract,
 		A._readonly,
@@ -13275,10 +13275,10 @@ function di(e) {
 		A._static,
 		A._override
 	]);
-	let n = I.tokens.length;
+	let n = F.tokens.length;
 	if (er()) {
 		let r = e ? t - 1 : t;
-		for (let e = r; e < n; e++) I.tokens[e].isType = !0;
+		for (let e = r; e < n; e++) F.tokens[e].isType = !0;
 		return !0;
 	}
 	return !1;
@@ -13287,8 +13287,8 @@ function fi(e) {
 	Zr(e) || H();
 }
 function pi() {
-	let e = B(A._declare);
-	e && (I.tokens[I.tokens.length - 1].type = j._declare);
+	let e = z(A._declare);
+	e && (F.tokens[F.tokens.length - 1].type = j._declare);
 	let t = !1;
 	if (X(j.name)) if (e) {
 		let e = Ne(2);
@@ -13300,8 +13300,8 @@ function pi() {
 	} else is(!0);
 }
 function mi(e) {
-	if (e && (X(j.lessThan) || X(j.bitShiftL)) && ti(), B(A._implements)) {
-		I.tokens[I.tokens.length - 1].type = j._implements;
+	if (e && (X(j.lessThan) || X(j.bitShiftL)) && ti(), z(A._implements)) {
+		F.tokens[F.tokens.length - 1].type = j._implements;
 		let e = Ne(1);
 		Ir(), Pe(e);
 	}
@@ -13314,34 +13314,34 @@ function gi() {
 }
 function _i() {
 	let e = Ne(0);
-	me() || Y(j.bang), Dr(), Pe(e);
+	he() || Y(j.bang), Dr(), Pe(e);
 }
 function vi() {
 	X(j.colon) && Ar();
 }
 function yi(e, t) {
-	return N ? bi(e, t) : xi(e, t);
+	return se ? bi(e, t) : xi(e, t);
 }
 function bi(e, t) {
 	if (!X(j.lessThan)) return Wi(e, t);
-	let n = I.snapshot(), r = Wi(e, t);
-	if (I.error) I.restoreFromSnapshot(n);
+	let n = F.snapshot(), r = Wi(e, t);
+	if (F.error) F.restoreFromSnapshot(n);
 	else return r;
-	return I.type = j.typeParameterStart, Jn(), r = Wi(e, t), r || W(), r;
+	return F.type = j.typeParameterStart, Jn(), r = Wi(e, t), r || W(), r;
 }
 function xi(e, t) {
 	if (!X(j.lessThan)) return Wi(e, t);
-	let n = I.snapshot();
+	let n = F.snapshot();
 	Jn();
 	let r = Wi(e, t);
-	if (r || W(), I.error) I.restoreFromSnapshot(n);
+	if (r || W(), F.error) F.restoreFromSnapshot(n);
 	else return r;
 	return Wi(e, t);
 }
 function Si() {
 	if (X(j.colon)) {
-		let e = I.snapshot();
-		Tr(j.colon), pe() && W(), X(j.arrow) || W(), I.error && I.restoreFromSnapshot(e);
+		let e = F.snapshot();
+		Tr(j.colon), me() && W(), X(j.arrow) || W(), F.error && F.restoreFromSnapshot(e);
 	}
 	return Y(j.arrow);
 }
@@ -13357,15 +13357,15 @@ function wi() {
 function Ti() {
 	let e = !1, t = !1;
 	for (;;) {
-		if (I.pos >= L.length) {
+		if (F.pos >= I.length) {
 			W("Unterminated JSX contents");
 			return;
 		}
-		let n = L.charCodeAt(I.pos);
+		let n = I.charCodeAt(F.pos);
 		if (n === M.lessThan || n === M.leftCurlyBrace) {
-			if (I.pos === I.start) {
+			if (F.pos === F.start) {
 				if (n === M.lessThan) {
-					I.pos++, qe(j.jsxTagStart);
+					F.pos++, qe(j.jsxTagStart);
 					return;
 				}
 				at(n);
@@ -13374,31 +13374,31 @@ function Ti() {
 			qe(e && !t ? j.jsxEmptyText : j.jsxText);
 			return;
 		}
-		n === M.lineFeed ? e = !0 : n !== M.space && n !== M.carriageReturn && n !== M.tab && (t = !0), I.pos++;
+		n === M.lineFeed ? e = !0 : n !== M.space && n !== M.carriageReturn && n !== M.tab && (t = !0), F.pos++;
 	}
 }
 function Ei(e) {
-	for (I.pos++;;) {
-		if (I.pos >= L.length) {
+	for (F.pos++;;) {
+		if (F.pos >= I.length) {
 			W("Unterminated string constant");
 			return;
 		}
-		if (L.charCodeAt(I.pos) === e) {
-			I.pos++;
+		if (I.charCodeAt(F.pos) === e) {
+			F.pos++;
 			break;
 		}
-		I.pos++;
+		F.pos++;
 	}
 	qe(j.string);
 }
 function Di() {
 	let e;
 	do {
-		if (I.pos > L.length) {
+		if (F.pos > I.length) {
 			W("Unexpectedly reached the end of input.");
 			return;
 		}
-		e = L.charCodeAt(++I.pos);
+		e = I.charCodeAt(++F.pos);
 	} while (be[e] || e === M.dash);
 	qe(j.jsxName);
 }
@@ -13407,23 +13407,23 @@ function Oi() {
 }
 function ki(e) {
 	if (Oi(), !Y(j.colon)) {
-		I.tokens[I.tokens.length - 1].identifierRole = e;
+		F.tokens[F.tokens.length - 1].identifierRole = e;
 		return;
 	}
 	Oi();
 }
 function Ai() {
-	let e = I.tokens.length;
+	let e = F.tokens.length;
 	ki(q.Access);
 	let t = !1;
 	for (; X(j.dot);) t = !0, Li(), Oi();
 	if (!t) {
-		let t = I.tokens[e], n = L.charCodeAt(t.start);
+		let t = F.tokens[e], n = I.charCodeAt(t.start);
 		n >= M.lowercaseA && n <= M.lowercaseZ && (t.identifierRole = null);
 	}
 }
 function ji() {
-	switch (I.type) {
+	switch (F.type) {
 		case j.braceL:
 			J(), Hi(), Li();
 			return;
@@ -13441,14 +13441,14 @@ function Mi() {
 }
 function Ni(e) {
 	if (X(j.jsxTagEnd)) return !1;
-	Ai(), P && Fr();
+	Ai(), N && Fr();
 	let t = !1;
-	for (; !X(j.slash) && !X(j.jsxTagEnd) && !I.error;) {
+	for (; !X(j.slash) && !X(j.jsxTagEnd) && !F.error;) {
 		if (Y(j.braceL)) {
 			t = !0, U(j.ellipsis), Ui(), Li();
 			continue;
 		}
-		t && I.end - I.start === 3 && L.charCodeAt(I.start) === M.lowercaseK && L.charCodeAt(I.start + 1) === M.lowercaseE && L.charCodeAt(I.start + 2) === M.lowercaseY && (I.tokens[e].jsxRole = Ce.KeyAfterPropSpread), ki(q.ObjectKey), X(j.eq) && (Li(), ji());
+		t && F.end - F.start === 3 && I.charCodeAt(F.start) === M.lowercaseK && I.charCodeAt(F.start + 1) === M.lowercaseE && I.charCodeAt(F.start + 2) === M.lowercaseY && (F.tokens[e].jsxRole = Ce.KeyAfterPropSpread), ki(q.ObjectKey), X(j.eq) && (Li(), ji());
 	}
 	let n = X(j.slash);
 	return n && Li(), n;
@@ -13457,13 +13457,13 @@ function Pi() {
 	X(j.jsxTagEnd) || Ai();
 }
 function Fi() {
-	let e = I.tokens.length - 1;
-	I.tokens[e].jsxRole = Ce.NoChildren;
+	let e = F.tokens.length - 1;
+	F.tokens[e].jsxRole = Ce.NoChildren;
 	let t = 0;
-	if (!Ni(e)) for (Ri();;) switch (I.type) {
+	if (!Ni(e)) for (Ri();;) switch (F.type) {
 		case j.jsxTagStart:
 			if (Li(), X(j.slash)) {
-				Li(), Pi(), I.tokens[e].jsxRole !== Ce.KeyAfterPropSpread && (t === 1 ? I.tokens[e].jsxRole = Ce.OneChild : t > 1 && (I.tokens[e].jsxRole = Ce.StaticChildren));
+				Li(), Pi(), F.tokens[e].jsxRole !== Ce.KeyAfterPropSpread && (t === 1 ? F.tokens[e].jsxRole = Ce.OneChild : t > 1 && (F.tokens[e].jsxRole = Ce.StaticChildren));
 				return;
 			}
 			t++, Fi(), Ri();
@@ -13487,11 +13487,11 @@ function Ii() {
 	Li(), Fi();
 }
 function Li() {
-	I.tokens.push(new Ae()), Ke(), I.start = I.pos;
-	let e = L.charCodeAt(I.pos);
+	F.tokens.push(new Ae()), Ke(), F.start = F.pos;
+	let e = I.charCodeAt(F.pos);
 	if (K[e]) Di();
 	else if (e === M.quotationMark || e === M.apostrophe) Ei(e);
-	else switch (++I.pos, e) {
+	else switch (++F.pos, e) {
 		case M.greaterThan:
 			qe(j.jsxTagEnd);
 			break;
@@ -13517,7 +13517,7 @@ function Li() {
 	}
 }
 function Ri() {
-	I.tokens.push(new Ae()), I.start = I.pos, Ti();
+	F.tokens.push(new Ae()), F.start = F.pos, Ti();
 }
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/plugins/types.js
@@ -13529,7 +13529,7 @@ function zi(e) {
 	qi(e);
 }
 function Bi() {
-	Fe(j.question), X(j.colon) && (P ? Ar() : F && Do());
+	Fe(j.question), X(j.colon) && (N ? Ar() : P && Do());
 }
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/traverser/expression.js
@@ -13542,93 +13542,93 @@ function Hi(e = !1) {
 	if (Ui(e), X(j.comma)) for (; Y(j.comma);) Ui(e);
 }
 function Ui(e = !1, t = !1) {
-	return P ? yi(e, t) : F ? Yo(e, t) : Wi(e, t);
+	return N ? yi(e, t) : P ? Yo(e, t) : Wi(e, t);
 }
 function Wi(e, t) {
 	if (X(j._yield)) return Na(), !1;
-	(X(j.parenL) || X(j.name) || X(j._yield)) && (I.potentialArrowAt = I.start);
+	(X(j.parenL) || X(j.name) || X(j._yield)) && (F.potentialArrowAt = F.start);
 	let n = Gi(e);
-	return t && ha(), I.type & j.IS_ASSIGN ? (J(), Ui(e), !1) : n;
+	return t && ha(), F.type & j.IS_ASSIGN ? (J(), Ui(e), !1) : n;
 }
 function Gi(e) {
 	return Ji(e) ? !0 : (Ki(e), !1);
 }
 function Ki(e) {
-	P || F ? zi(e) : qi(e);
+	N || P ? zi(e) : qi(e);
 }
 function qi(e) {
 	Y(j.question) && (Ui(), U(j.colon), Ui(e));
 }
 function Ji(e) {
-	let t = I.tokens.length;
+	let t = F.tokens.length;
 	return Xi() ? !0 : (Yi(t, -1, e), !1);
 }
 function Yi(e, t, n) {
-	if (P && (j._in & j.PRECEDENCE_MASK) > t && !me() && (B(A._as) || B(A._satisfies))) {
+	if (N && (j._in & j.PRECEDENCE_MASK) > t && !he() && (z(A._as) || z(A._satisfies))) {
 		let r = Ne(1);
 		jr(), Pe(r), nt(), Yi(e, t, n);
 		return;
 	}
-	let r = I.type & j.PRECEDENCE_MASK;
+	let r = F.type & j.PRECEDENCE_MASK;
 	if (r > 0 && (!n || !X(j._in)) && r > t) {
-		let i = I.type;
-		J(), i === j.nullishCoalescing && (I.tokens[I.tokens.length - 1].nullishStartIndex = e);
-		let a = I.tokens.length;
-		Xi(), Yi(a, i & j.IS_RIGHT_ASSOCIATIVE ? r - 1 : r, n), i === j.nullishCoalescing && (I.tokens[e].numNullishCoalesceStarts++, I.tokens[I.tokens.length - 1].numNullishCoalesceEnds++), Yi(e, t, n);
+		let i = F.type;
+		J(), i === j.nullishCoalescing && (F.tokens[F.tokens.length - 1].nullishStartIndex = e);
+		let a = F.tokens.length;
+		Xi(), Yi(a, i & j.IS_RIGHT_ASSOCIATIVE ? r - 1 : r, n), i === j.nullishCoalescing && (F.tokens[e].numNullishCoalesceStarts++, F.tokens[F.tokens.length - 1].numNullishCoalesceEnds++), Yi(e, t, n);
 	}
 }
 function Xi() {
-	if (P && !N && Y(j.lessThan)) return Pr(), !1;
-	if (z(A._module) && Ve() === M.leftCurlyBrace && !he()) return Pa(), !1;
-	if (I.type & j.IS_PREFIX) return J(), Xi(), !1;
+	if (N && !se && Y(j.lessThan)) return Pr(), !1;
+	if (R(A._module) && Ve() === M.leftCurlyBrace && !V()) return Pa(), !1;
+	if (F.type & j.IS_PREFIX) return J(), Xi(), !1;
 	if (Zi()) return !0;
-	for (; I.type & j.IS_POSTFIX && !pe();) I.type === j.preIncDec && (I.type = j.postIncDec), J();
+	for (; F.type & j.IS_POSTFIX && !me();) F.type === j.preIncDec && (F.type = j.postIncDec), J();
 	return !1;
 }
 function Zi() {
-	let e = I.tokens.length;
-	return sa() ? !0 : (Qi(e), I.tokens.length > e && I.tokens[e].isOptionalChainStart && (I.tokens[I.tokens.length - 1].isOptionalChainEnd = !0), !1);
+	let e = F.tokens.length;
+	return sa() ? !0 : (Qi(e), F.tokens.length > e && F.tokens[e].isOptionalChainStart && (F.tokens[F.tokens.length - 1].isOptionalChainEnd = !0), !1);
 }
 function Qi(e, t = !1) {
-	F ? Zo(e, t) : $i(e, t);
+	P ? Zo(e, t) : $i(e, t);
 }
 function $i(e, t = !1) {
 	let n = new Vi(!1);
 	do
 		ea(e, t, n);
-	while (!n.stop && !I.error);
+	while (!n.stop && !F.error);
 }
 function ea(e, t, n) {
-	P ? ai(e, t, n) : F ? jo(e, t, n) : ta(e, t, n);
+	N ? ai(e, t, n) : P ? jo(e, t, n) : ta(e, t, n);
 }
 function ta(e, t, n) {
 	if (!t && Y(j.doubleColon)) oa(), n.stop = !0, Qi(e, t);
 	else if (X(j.questionDot)) {
-		if (I.tokens[e].isOptionalChainStart = !0, t && Ie() === j.parenL) {
+		if (F.tokens[e].isOptionalChainStart = !0, t && Ie() === j.parenL) {
 			n.stop = !0;
 			return;
 		}
-		J(), I.tokens[I.tokens.length - 1].subscriptStartIndex = e, Y(j.bracketL) ? (Hi(), U(j.bracketR)) : Y(j.parenL) ? ra() : ca();
-	} else if (Y(j.dot)) I.tokens[I.tokens.length - 1].subscriptStartIndex = e, ca();
-	else if (Y(j.bracketL)) I.tokens[I.tokens.length - 1].subscriptStartIndex = e, Hi(), U(j.bracketR);
+		J(), F.tokens[F.tokens.length - 1].subscriptStartIndex = e, Y(j.bracketL) ? (Hi(), U(j.bracketR)) : Y(j.parenL) ? ra() : ca();
+	} else if (Y(j.dot)) F.tokens[F.tokens.length - 1].subscriptStartIndex = e, ca();
+	else if (Y(j.bracketL)) F.tokens[F.tokens.length - 1].subscriptStartIndex = e, Hi(), U(j.bracketR);
 	else if (!t && X(j.parenL)) if (na()) {
-		let t = I.snapshot(), r = I.tokens.length;
-		J(), I.tokens[I.tokens.length - 1].subscriptStartIndex = e;
-		let i = ce();
-		I.tokens[I.tokens.length - 1].contextId = i, ra(), I.tokens[I.tokens.length - 1].contextId = i, ia() && (I.restoreFromSnapshot(t), n.stop = !0, I.scopeDepth++, Is(), aa(r));
+		let t = F.snapshot(), r = F.tokens.length;
+		J(), F.tokens[F.tokens.length - 1].subscriptStartIndex = e;
+		let i = L();
+		F.tokens[F.tokens.length - 1].contextId = i, ra(), F.tokens[F.tokens.length - 1].contextId = i, ia() && (F.restoreFromSnapshot(t), n.stop = !0, F.scopeDepth++, Is(), aa(r));
 	} else {
-		J(), I.tokens[I.tokens.length - 1].subscriptStartIndex = e;
-		let t = ce();
-		I.tokens[I.tokens.length - 1].contextId = t, ra(), I.tokens[I.tokens.length - 1].contextId = t;
+		J(), F.tokens[F.tokens.length - 1].subscriptStartIndex = e;
+		let t = L();
+		F.tokens[F.tokens.length - 1].contextId = t, ra(), F.tokens[F.tokens.length - 1].contextId = t;
 	}
 	else X(j.backQuote) ? va() : n.stop = !0;
 }
 function na() {
-	return I.tokens[I.tokens.length - 1].contextualKeyword === A._async && !pe();
+	return F.tokens[F.tokens.length - 1].contextualKeyword === A._async && !me();
 }
 function ra() {
 	let e = !0;
-	for (; !Y(j.parenR) && !I.error;) {
+	for (; !Y(j.parenR) && !F.error;) {
 		if (e) e = !1;
 		else if (U(j.comma), Y(j.parenR)) break;
 		Aa(!1);
@@ -13638,18 +13638,18 @@ function ia() {
 	return X(j.colon) || X(j.arrow);
 }
 function aa(e) {
-	P ? vi() : F && Jo(), U(j.arrow), Ea(e);
+	N ? vi() : P && Jo(), U(j.arrow), Ea(e);
 }
 function oa() {
-	let e = I.tokens.length;
+	let e = F.tokens.length;
 	sa(), Qi(e, !0);
 }
 function sa() {
 	if (Y(j.modulo)) return ja(), !1;
 	if (X(j.jsxText) || X(j.jsxEmptyText)) return ua(), !1;
-	if (X(j.lessThan) && N) return I.type = j.jsxTagStart, Ii(), J(), !1;
-	let e = I.potentialArrowAt === I.start;
-	switch (I.type) {
+	if (X(j.lessThan) && se) return F.type = j.jsxTagStart, Ii(), J(), !1;
+	let e = F.potentialArrowAt === F.start;
+	switch (F.type) {
 		case j.slash:
 		case j.assign: Me();
 		case j._super:
@@ -13662,10 +13662,10 @@ function sa() {
 		case j._null:
 		case j._true:
 		case j._false: return J(), !1;
-		case j._import: return J(), X(j.dot) && (I.tokens[I.tokens.length - 1].type = j.name, J(), ja()), !1;
+		case j._import: return J(), X(j.dot) && (F.tokens[F.tokens.length - 1].type = j.name, J(), ja()), !1;
 		case j.name: {
-			let t = I.tokens.length, n = I.start, r = I.contextualKeyword;
-			return ja(), r === A._await ? (Ma(), !1) : r === A._async && X(j._function) && !pe() ? (J(), Fs(n, !1), !1) : e && r === A._async && !pe() && X(j.name) ? (I.scopeDepth++, Dn(!1), U(j.arrow), Ea(t), !0) : X(j._do) && !pe() ? (J(), ks(), !1) : e && !pe() && X(j.arrow) ? (I.scopeDepth++, kn(!1), U(j.arrow), Ea(t), !0) : (I.tokens[I.tokens.length - 1].identifierRole = q.Access, !1);
+			let t = F.tokens.length, n = F.start, r = F.contextualKeyword;
+			return ja(), r === A._await ? (Ma(), !1) : r === A._async && X(j._function) && !me() ? (J(), Fs(n, !1), !1) : e && r === A._async && !me() && X(j.name) ? (F.scopeDepth++, Dn(!1), U(j.arrow), Ea(t), !0) : X(j._do) && !me() ? (J(), ks(), !1) : e && !me() && X(j.arrow) ? (F.scopeDepth++, kn(!1), U(j.arrow), Ea(t), !0) : (F.tokens[F.tokens.length - 1].identifierRole = q.Access, !1);
 		}
 		case j._do: return J(), ks(), !1;
 		case j.parenL: return fa(e);
@@ -13688,7 +13688,7 @@ function ca() {
 	Y(j.hash), ja();
 }
 function la() {
-	let e = I.start;
+	let e = F.start;
 	ja(), Y(j.dot) && ja(), Fs(e, !1);
 }
 function ua() {
@@ -13698,10 +13698,10 @@ function da() {
 	U(j.parenL), Hi(), U(j.parenR);
 }
 function fa(e) {
-	let t = I.snapshot(), n = I.tokens.length;
+	let t = F.snapshot(), n = F.tokens.length;
 	U(j.parenL);
 	let r = !0;
-	for (; !X(j.parenR) && !I.error;) {
+	for (; !X(j.parenR) && !F.error;) {
 		if (r) r = !1;
 		else if (U(j.comma), X(j.parenR)) break;
 		if (X(j.ellipsis)) {
@@ -13709,51 +13709,51 @@ function fa(e) {
 			break;
 		} else Ui(!1, !0);
 	}
-	return U(j.parenR), e && pa() && ma() ? (I.restoreFromSnapshot(t), I.scopeDepth++, Is(), ma(), Ea(n), I.error ? (I.restoreFromSnapshot(t), fa(!1), !1) : !0) : !1;
+	return U(j.parenR), e && pa() && ma() ? (F.restoreFromSnapshot(t), F.scopeDepth++, Is(), ma(), Ea(n), F.error ? (F.restoreFromSnapshot(t), fa(!1), !1) : !0) : !1;
 }
 function pa() {
-	return X(j.colon) || !pe();
+	return X(j.colon) || !me();
 }
 function ma() {
-	return P ? Si() : F ? Xo() : Y(j.arrow);
+	return N ? Si() : P ? Xo() : Y(j.arrow);
 }
 function ha() {
-	(P || F) && Bi();
+	(N || P) && Bi();
 }
 function ga() {
 	if (U(j._new), Y(j.dot)) {
 		ja();
 		return;
 	}
-	_a(), F && Mo(), Y(j.parenL) && ka(j.parenR);
+	_a(), P && Mo(), Y(j.parenL) && ka(j.parenR);
 }
 function _a() {
 	oa(), Y(j.questionDot);
 }
 function va() {
-	for (je(), je(); !X(j.backQuote) && !I.error;) U(j.dollarBraceL), Hi(), je(), je();
+	for (je(), je(); !X(j.backQuote) && !F.error;) U(j.dollarBraceL), Hi(), je(), je();
 	J();
 }
 function ya(e, t) {
-	let n = ce(), r = !0;
-	for (J(), I.tokens[I.tokens.length - 1].contextId = n; !Y(j.braceR) && !I.error;) {
+	let n = L(), r = !0;
+	for (J(), F.tokens[F.tokens.length - 1].contextId = n; !Y(j.braceR) && !F.error;) {
 		if (r) r = !1;
 		else if (U(j.comma), Y(j.braceR)) break;
 		let i = !1;
 		if (X(j.ellipsis)) {
-			let n = I.tokens.length;
-			if (Tn(), e && (I.tokens.length === n + 2 && kn(t), Y(j.braceR))) break;
+			let n = F.tokens.length;
+			if (Tn(), e && (F.tokens.length === n + 2 && kn(t), Y(j.braceR))) break;
 			continue;
 		}
-		e || (i = Y(j.star)), !e && z(A._async) ? (i && W(), ja(), X(j.colon) || X(j.parenL) || X(j.braceR) || X(j.eq) || X(j.comma) || (X(j.star) && (J(), i = !0), wa(n))) : wa(n), Ca(e, t, n);
+		e || (i = Y(j.star)), !e && R(A._async) ? (i && W(), ja(), X(j.colon) || X(j.parenL) || X(j.braceR) || X(j.eq) || X(j.comma) || (X(j.star) && (J(), i = !0), wa(n))) : wa(n), Ca(e, t, n);
 	}
-	I.tokens[I.tokens.length - 1].contextId = n;
+	F.tokens[F.tokens.length - 1].contextId = n;
 }
 function ba(e) {
-	return !e && (X(j.string) || X(j.num) || X(j.bracketL) || X(j.name) || !!(I.type & j.IS_KEYWORD));
+	return !e && (X(j.string) || X(j.num) || X(j.bracketL) || X(j.name) || !!(F.type & j.IS_KEYWORD));
 }
 function xa(e, t) {
-	let n = I.start;
+	let n = F.start;
 	return X(j.parenL) ? (e && W(), Ta(n, !1), !0) : ba(e) ? (wa(t), Ta(n, !1), !0) : !1;
 }
 function Sa(e, t) {
@@ -13762,36 +13762,36 @@ function Sa(e, t) {
 		return;
 	}
 	let n;
-	n = e ? I.scopeDepth === 0 ? q.ObjectShorthandTopLevelDeclaration : t ? q.ObjectShorthandBlockScopedDeclaration : q.ObjectShorthandFunctionScopedDeclaration : q.ObjectShorthand, I.tokens[I.tokens.length - 1].identifierRole = n, Pn(t, !0);
+	n = e ? F.scopeDepth === 0 ? q.ObjectShorthandTopLevelDeclaration : t ? q.ObjectShorthandBlockScopedDeclaration : q.ObjectShorthandFunctionScopedDeclaration : q.ObjectShorthand, F.tokens[F.tokens.length - 1].identifierRole = n, Pn(t, !0);
 }
 function Ca(e, t, n) {
-	P ? hi() : F && Ho(), xa(e, n) || Sa(e, t);
+	N ? hi() : P && Ho(), xa(e, n) || Sa(e, t);
 }
 function wa(e) {
-	F && ko(), Y(j.bracketL) ? (I.tokens[I.tokens.length - 1].contextId = e, Ui(), U(j.bracketR), I.tokens[I.tokens.length - 1].contextId = e) : (X(j.num) || X(j.string) || X(j.bigint) || X(j.decimal) ? sa() : ca(), I.tokens[I.tokens.length - 1].identifierRole = q.ObjectKey, I.tokens[I.tokens.length - 1].contextId = e);
+	P && ko(), Y(j.bracketL) ? (F.tokens[F.tokens.length - 1].contextId = e, Ui(), U(j.bracketR), F.tokens[F.tokens.length - 1].contextId = e) : (X(j.num) || X(j.string) || X(j.bigint) || X(j.decimal) ? sa() : ca(), F.tokens[F.tokens.length - 1].identifierRole = q.ObjectKey, F.tokens[F.tokens.length - 1].contextId = e);
 }
 function Ta(e, t) {
-	let n = ce();
-	I.scopeDepth++;
-	let r = I.tokens.length;
+	let n = L();
+	F.scopeDepth++;
+	let r = F.tokens.length;
 	Is(t, n), Da(e, n);
-	let i = I.tokens.length;
-	I.scopes.push(new ie(r, i, !0)), I.scopeDepth--;
+	let i = F.tokens.length;
+	F.scopes.push(new ie(r, i, !0)), F.scopeDepth--;
 }
 function Ea(e) {
 	Oa(!0);
-	let t = I.tokens.length;
-	I.scopes.push(new ie(e, t, !0)), I.scopeDepth--;
+	let t = F.tokens.length;
+	F.scopes.push(new ie(e, t, !0)), F.scopeDepth--;
 }
 function Da(e, t = 0) {
-	P ? ii(e, t) : F ? Ao(t) : Oa(!1, t);
+	N ? ii(e, t) : P ? Ao(t) : Oa(!1, t);
 }
 function Oa(e, t = 0) {
 	e && !X(j.braceL) ? Ui() : ks(!0, t);
 }
 function ka(e, t = !1) {
 	let n = !0;
-	for (; !Y(e) && !I.error;) {
+	for (; !Y(e) && !F.error;) {
 		if (n) n = !1;
 		else if (U(j.comma), Y(e)) break;
 		Aa(t);
@@ -13801,16 +13801,16 @@ function Aa(e) {
 	e && X(j.comma) || (X(j.ellipsis) ? (Tn(), ha()) : X(j.question) ? J() : Ui(!1, !0));
 }
 function ja() {
-	J(), I.tokens[I.tokens.length - 1].type = j.name;
+	J(), F.tokens[F.tokens.length - 1].type = j.name;
 }
 function Ma() {
 	Xi();
 }
 function Na() {
-	J(), !X(j.semi) && !pe() && (Y(j.star), Ui());
+	J(), !X(j.semi) && !me() && (Y(j.star), Ui());
 }
 function Pa() {
-	V(A._module), U(j.braceL), As(j.braceR);
+	B(A._module), U(j.braceL), As(j.braceR);
 }
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/plugins/flow.js
@@ -13822,7 +13822,7 @@ function Ia(e) {
 	U(e || j.colon), Eo(), Pe(t);
 }
 function La() {
-	U(j.modulo), V(A._checks), Y(j.parenL) && (Hi(), U(j.parenR));
+	U(j.modulo), B(A._checks), Y(j.parenL) && (Hi(), U(j.parenR));
 }
 function Ra() {
 	let e = Ne(0);
@@ -13835,20 +13835,20 @@ function Ba() {
 	J(), ja(), X(j.lessThan) && no(), U(j.parenL), yo(), U(j.parenR), Ra(), H();
 }
 function Va() {
-	X(j._class) ? za() : X(j._function) ? Ba() : X(j._var) ? Ha() : B(A._module) ? Y(j.dot) ? Ga() : Ua() : z(A._type) ? Ka() : z(A._opaque) ? qa() : z(A._interface) ? Ja() : X(j._export) ? Wa() : W();
+	X(j._class) ? za() : X(j._function) ? Ba() : X(j._var) ? Ha() : z(A._module) ? Y(j.dot) ? Ga() : Ua() : R(A._type) ? Ka() : R(A._opaque) ? qa() : R(A._interface) ? Ja() : X(j._export) ? Wa() : W();
 }
 function Ha() {
 	J(), Oo(), H();
 }
 function Ua() {
-	for (X(j.string) ? sa() : ja(), U(j.braceL); !X(j.braceR) && !I.error;) X(j._import) ? (J(), uc()) : W();
+	for (X(j.string) ? sa() : ja(), U(j.braceL); !X(j.braceR) && !F.error;) X(j._import) ? (J(), uc()) : W();
 	U(j.braceR);
 }
 function Wa() {
-	U(j._export), Y(j._default) ? X(j._function) || X(j._class) ? Va() : (Eo(), H()) : X(j._var) || X(j._function) || X(j._class) || z(A._opaque) ? Va() : X(j.star) || X(j.braceL) || z(A._interface) || z(A._type) || z(A._opaque) ? Ys() : W();
+	U(j._export), Y(j._default) ? X(j._function) || X(j._class) ? Va() : (Eo(), H()) : X(j._var) || X(j._function) || X(j._class) || R(A._opaque) ? Va() : X(j.star) || X(j.braceL) || R(A._interface) || R(A._type) || R(A._opaque) ? Ys() : W();
 }
 function Ga() {
-	V(A._exports), Do(), H();
+	B(A._exports), Do(), H();
 }
 function Ka() {
 	J(), $a();
@@ -13863,13 +13863,13 @@ function Ya(e = !1) {
 	if (Qa(), X(j.lessThan) && no(), Y(j._extends)) do
 		Xa();
 	while (!e && Y(j.comma));
-	if (z(A._mixins)) {
+	if (R(A._mixins)) {
 		J();
 		do
 			Xa();
 		while (Y(j.comma));
 	}
-	if (z(A._implements)) {
+	if (R(A._implements)) {
 		J();
 		do
 			Xa();
@@ -13890,7 +13890,7 @@ function $a() {
 	Qa(), X(j.lessThan) && no(), Ia(j.eq), H();
 }
 function eo(e) {
-	V(A._type), Qa(), X(j.lessThan) && no(), X(j.colon) && Ia(j.colon), e || Ia(j.eq), H();
+	B(A._type), Qa(), X(j.lessThan) && no(), X(j.colon) && Ia(j.colon), e || Ia(j.eq), H();
 }
 function to() {
 	ko(), Oo(), Y(j.eq) && Eo();
@@ -13901,16 +13901,16 @@ function no() {
 	X(j.lessThan) || X(j.typeParameterStart) ? J() : W();
 	do
 		to(), X(j.greaterThan) || U(j.comma);
-	while (!X(j.greaterThan) && !I.error);
+	while (!X(j.greaterThan) && !F.error);
 	U(j.greaterThan), Pe(e);
 }
 function ro() {
 	let e = Ne(0);
-	for (U(j.lessThan); !X(j.greaterThan) && !I.error;) Eo(), X(j.greaterThan) || U(j.comma);
+	for (U(j.lessThan); !X(j.greaterThan) && !F.error;) Eo(), X(j.greaterThan) || U(j.comma);
 	U(j.greaterThan), Pe(e);
 }
 function io() {
-	if (V(A._interface), Y(j._extends)) do
+	if (B(A._interface), Y(j._extends)) do
 		Xa();
 	while (Y(j.comma));
 	uo(!1, !1, !1);
@@ -13925,7 +13925,7 @@ function so() {
 	ao(), U(j.bracketR), U(j.bracketR), X(j.lessThan) || X(j.parenL) ? co() : (Y(j.question), Ia());
 }
 function co() {
-	for (X(j.lessThan) && no(), U(j.parenL); !X(j.parenR) && !X(j.ellipsis) && !I.error;) vo(), X(j.parenR) || U(j.comma);
+	for (X(j.lessThan) && no(), U(j.parenL); !X(j.parenR) && !X(j.ellipsis) && !F.error;) vo(), X(j.parenR) || U(j.comma);
 	Y(j.ellipsis) && vo(), U(j.parenR), Ia();
 }
 function lo() {
@@ -13933,19 +13933,19 @@ function lo() {
 }
 function uo(e, t, n) {
 	let r;
-	for (t && X(j.braceBarL) ? (U(j.braceBarL), r = j.braceBarR) : (U(j.braceL), r = j.braceR); !X(r) && !I.error;) {
-		if (n && z(A._proto)) {
+	for (t && X(j.braceBarL) ? (U(j.braceBarL), r = j.braceBarR) : (U(j.braceL), r = j.braceR); !X(r) && !F.error;) {
+		if (n && R(A._proto)) {
 			let t = Ie();
 			t !== j.colon && t !== j.question && (J(), e = !1);
 		}
-		if (e && z(A._static)) {
+		if (e && R(A._static)) {
 			let e = Ie();
 			e !== j.colon && e !== j.question && J();
 		}
 		if (ko(), Y(j.bracketL)) Y(j.bracketL) ? so() : oo();
 		else if (X(j.parenL) || X(j.lessThan)) lo();
 		else {
-			if (z(A._get) || z(A._set)) {
+			if (R(A._get) || R(A._set)) {
 				let e = Ie();
 				(e === j.name || e === j.string || e === j.num) && J();
 			}
@@ -13974,7 +13974,7 @@ function go() {
 	U(j._typeof), bo();
 }
 function _o() {
-	for (U(j.bracketL); I.pos < L.length && !X(j.bracketR) && (Eo(), !X(j.bracketR));) U(j.comma);
+	for (U(j.bracketL); F.pos < I.length && !X(j.bracketR) && (Eo(), !X(j.bracketR));) U(j.comma);
 	U(j.bracketR);
 }
 function vo() {
@@ -13982,14 +13982,14 @@ function vo() {
 	e === j.colon || e === j.question ? (ja(), Y(j.question), Ia()) : Eo();
 }
 function yo() {
-	for (; !X(j.parenR) && !X(j.ellipsis) && !I.error;) vo(), X(j.parenR) || U(j.comma);
+	for (; !X(j.parenR) && !X(j.ellipsis) && !F.error;) vo(), X(j.parenR) || U(j.comma);
 	Y(j.ellipsis) && vo();
 }
 function bo() {
-	let e = !1, t = I.noAnonFunctionType;
-	switch (I.type) {
+	let e = !1, t = F.noAnonFunctionType;
+	switch (F.type) {
 		case j.name:
-			if (z(A._interface)) {
+			if (R(A._interface)) {
 				io();
 				return;
 			}
@@ -14012,7 +14012,7 @@ function bo() {
 				let t = Ie();
 				e = t !== j.question && t !== j.colon;
 			} else e = !0;
-			if (e) if (I.noAnonFunctionType = !1, Eo(), I.noAnonFunctionType = t, I.noAnonFunctionType || !(X(j.comma) || X(j.parenR) && Ie() === j.arrow)) {
+			if (e) if (F.noAnonFunctionType = !1, Eo(), F.noAnonFunctionType = t, F.noAnonFunctionType || !(X(j.comma) || X(j.parenR) && Ie() === j.arrow)) {
 				U(j.parenR);
 				return;
 			} else Y(j.comma);
@@ -14031,24 +14031,24 @@ function bo() {
 		case j.star:
 			J();
 			return;
-		default: if (I.type === j._typeof) {
+		default: if (F.type === j._typeof) {
 			go();
 			return;
-		} else if (I.type & j.IS_KEYWORD) {
-			J(), I.tokens[I.tokens.length - 1].type = j.name;
+		} else if (F.type & j.IS_KEYWORD) {
+			J(), F.tokens[F.tokens.length - 1].type = j.name;
 			return;
 		}
 	}
 	W();
 }
 function xo() {
-	for (bo(); !pe() && (X(j.bracketL) || X(j.questionDot));) Y(j.questionDot), U(j.bracketL), Y(j.bracketR) || (Eo(), U(j.bracketR));
+	for (bo(); !me() && (X(j.bracketL) || X(j.questionDot));) Y(j.questionDot), U(j.bracketL), Y(j.bracketR) || (Eo(), U(j.bracketR));
 }
 function So() {
 	Y(j.question) ? So() : xo();
 }
 function Co() {
-	So(), !I.noAnonFunctionType && Y(j.arrow) && Eo();
+	So(), !F.noAnonFunctionType && Y(j.arrow) && Eo();
 }
 function wo() {
 	for (Y(j.bitwiseAND), Co(); Y(j.bitwiseAND);) Co();
@@ -14066,7 +14066,7 @@ function Oo() {
 	ja(), X(j.colon) && Do();
 }
 function ko() {
-	(X(j.plus) || X(j.minus)) && (J(), I.tokens[I.tokens.length - 1].isType = !0);
+	(X(j.plus) || X(j.minus)) && (J(), F.tokens[F.tokens.length - 1].isType = !0);
 }
 function Ao(e) {
 	X(j.colon) && Ra(), Oa(!1, e);
@@ -14080,27 +14080,27 @@ function jo(e, t, n) {
 		J(), ro(), U(j.parenL), ra();
 		return;
 	} else if (!t && X(j.lessThan)) {
-		let e = I.snapshot();
-		if (ro(), U(j.parenL), ra(), I.error) I.restoreFromSnapshot(e);
+		let e = F.snapshot();
+		if (ro(), U(j.parenL), ra(), F.error) F.restoreFromSnapshot(e);
 		else return;
 	}
 	ta(e, t, n);
 }
 function Mo() {
 	if (X(j.lessThan)) {
-		let e = I.snapshot();
-		ro(), I.error && I.restoreFromSnapshot(e);
+		let e = F.snapshot();
+		ro(), F.error && F.restoreFromSnapshot(e);
 	}
 }
 function No() {
-	if (X(j.name) && I.contextualKeyword === A._interface) {
+	if (X(j.name) && F.contextualKeyword === A._interface) {
 		let e = Ne(0);
 		return J(), Za(), Pe(e), !0;
-	} else if (z(A._enum)) return $o(), !0;
+	} else if (R(A._enum)) return $o(), !0;
 	return !1;
 }
 function Po() {
-	return z(A._enum) ? ($o(), !0) : !1;
+	return R(A._enum) ? ($o(), !0) : !1;
 }
 function Fo(e) {
 	if (e === A._declare) {
@@ -14123,36 +14123,36 @@ function Fo(e) {
 	H();
 }
 function Io() {
-	return z(A._type) || z(A._interface) || z(A._opaque) || z(A._enum);
+	return R(A._type) || R(A._interface) || R(A._opaque) || R(A._enum);
 }
 function Lo() {
-	return X(j.name) && (I.contextualKeyword === A._type || I.contextualKeyword === A._interface || I.contextualKeyword === A._opaque || I.contextualKeyword === A._enum);
+	return X(j.name) && (F.contextualKeyword === A._type || F.contextualKeyword === A._interface || F.contextualKeyword === A._opaque || F.contextualKeyword === A._enum);
 }
 function Ro() {
-	if (z(A._type)) {
+	if (R(A._type)) {
 		let e = Ne(1);
 		J(), X(j.braceL) ? (oc(), ec()) : $a(), Pe(e);
-	} else if (z(A._opaque)) {
+	} else if (R(A._opaque)) {
 		let e = Ne(1);
 		J(), eo(!1), Pe(e);
-	} else if (z(A._interface)) {
+	} else if (R(A._interface)) {
 		let e = Ne(1);
 		J(), Za(), Pe(e);
 	} else is(!0);
 }
 function zo() {
-	return X(j.star) || z(A._type) && Ie() === j.star;
+	return X(j.star) || R(A._type) && Ie() === j.star;
 }
 function Bo() {
-	if (B(A._type)) {
+	if (z(A._type)) {
 		let e = Ne(2);
 		rc(), Pe(e);
 	} else rc();
 }
 function Vo(e) {
-	if (e && X(j.lessThan) && ro(), z(A._implements)) {
+	if (e && X(j.lessThan) && ro(), R(A._implements)) {
 		let e = Ne(0);
-		J(), I.tokens[I.tokens.length - 1].type = j._implements;
+		J(), F.tokens[F.tokens.length - 1].type = j._implements;
 		do
 			Qa(), X(j.lessThan) && ro();
 		while (Y(j.comma));
@@ -14167,14 +14167,14 @@ function Uo() {
 	Y(j.question), X(j.colon) && Do(), Pe(e);
 }
 function Wo() {
-	if (X(j._typeof) || z(A._type)) {
+	if (X(j._typeof) || R(A._type)) {
 		let e = Re();
 		(Fa(e) || e.type === j.braceL || e.type === j.star) && J();
 	}
 }
 function Go() {
-	let e = I.contextualKeyword === A._type || I.type === j._typeof;
-	e ? J() : ja(), z(A._as) && !fe(A._as) ? (ja(), e && !X(j.name) && !(I.type & j.IS_KEYWORD) || ja()) : (e && (X(j.name) || I.type & j.IS_KEYWORD) && ja(), B(A._as) && ja());
+	let e = F.contextualKeyword === A._type || F.type === j._typeof;
+	e ? J() : ja(), R(A._as) && !pe(A._as) ? (ja(), e && !X(j.name) && !(F.type & j.IS_KEYWORD) || ja()) : (e && (X(j.name) || F.type & j.IS_KEYWORD) && ja(), z(A._as) && ja());
 }
 function Ko() {
 	if (X(j.lessThan)) {
@@ -14187,14 +14187,14 @@ function qo() {
 }
 function Jo() {
 	if (X(j.colon)) {
-		let e = I.noAnonFunctionType;
-		I.noAnonFunctionType = !0, Do(), I.noAnonFunctionType = e;
+		let e = F.noAnonFunctionType;
+		F.noAnonFunctionType = !0, Do(), F.noAnonFunctionType = e;
 	}
 }
 function Yo(e, t) {
 	if (X(j.lessThan)) {
-		let n = I.snapshot(), r = Wi(e, t);
-		if (I.error) I.restoreFromSnapshot(n), I.type = j.typeParameterStart;
+		let n = F.snapshot(), r = Wi(e, t);
+		if (F.error) F.restoreFromSnapshot(n), F.type = j.typeParameterStart;
 		else return r;
 		let i = Ne(0);
 		if (no(), Pe(i), r = Wi(e, t), r) return !0;
@@ -14204,32 +14204,32 @@ function Yo(e, t) {
 }
 function Xo() {
 	if (X(j.colon)) {
-		let e = Ne(0), t = I.snapshot(), n = I.noAnonFunctionType;
-		I.noAnonFunctionType = !0, Ra(), I.noAnonFunctionType = n, pe() && W(), X(j.arrow) || W(), I.error && I.restoreFromSnapshot(t), Pe(e);
+		let e = Ne(0), t = F.snapshot(), n = F.noAnonFunctionType;
+		F.noAnonFunctionType = !0, Ra(), F.noAnonFunctionType = n, me() && W(), X(j.arrow) || W(), F.error && F.restoreFromSnapshot(t), Pe(e);
 	}
 	return Y(j.arrow);
 }
 function Zo(e, t = !1) {
-	if (I.tokens[I.tokens.length - 1].contextualKeyword === A._async && X(j.lessThan)) {
-		let e = I.snapshot();
-		if (Qo() && !I.error) return;
-		I.restoreFromSnapshot(e);
+	if (F.tokens[F.tokens.length - 1].contextualKeyword === A._async && X(j.lessThan)) {
+		let e = F.snapshot();
+		if (Qo() && !F.error) return;
+		F.restoreFromSnapshot(e);
 	}
 	$i(e, t);
 }
 function Qo() {
-	I.scopeDepth++;
-	let e = I.tokens.length;
+	F.scopeDepth++;
+	let e = F.tokens.length;
 	return Is(), ma() ? (Ea(e), !0) : !1;
 }
 function $o() {
-	V(A._enum), I.tokens[I.tokens.length - 1].type = j._enum, ja(), es();
+	B(A._enum), F.tokens[F.tokens.length - 1].type = j._enum, ja(), es();
 }
 function es() {
-	B(A._of) && J(), U(j.braceL), ts(), U(j.braceR);
+	z(A._of) && J(), U(j.braceL), ts(), U(j.braceR);
 }
 function ts() {
-	for (; !X(j.braceR) && !I.error && !Y(j.ellipsis);) ns(), X(j.braceR) || U(j.comma);
+	for (; !X(j.braceR) && !F.error && !Y(j.ellipsis);) ns(), X(j.braceR) || U(j.comma);
 }
 function ns() {
 	ja(), Y(j.eq) && J();
@@ -14237,15 +14237,15 @@ function ns() {
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/traverser/statement.js
 function rs() {
-	if (As(j.eof), I.scopes.push(new ie(0, I.tokens.length, !0)), I.scopeDepth !== 0) throw Error(`Invalid scope depth at end of file: ${I.scopeDepth}`);
-	return new _c(I.tokens, I.scopes);
+	if (As(j.eof), F.scopes.push(new ie(0, F.tokens.length, !0)), F.scopeDepth !== 0) throw Error(`Invalid scope depth at end of file: ${F.scopeDepth}`);
+	return new _c(F.tokens, F.scopes);
 }
 function is(e) {
-	F && No() || (X(j.at) && ss(), as(e));
+	P && No() || (X(j.at) && ss(), as(e));
 }
 function as(e) {
-	if (P && ui()) return;
-	let t = I.type;
+	if (N && ui()) return;
+	let t = F.type;
 	switch (t) {
 		case j._break:
 		case j._continue:
@@ -14303,26 +14303,26 @@ function as(e) {
 			J(), t === j._import ? uc() : Ys();
 			return;
 		}
-		case j.name: if (I.contextualKeyword === A._async) {
-			let e = I.start, t = I.snapshot();
-			if (J(), X(j._function) && !pe()) {
+		case j.name: if (F.contextualKeyword === A._async) {
+			let e = F.start, t = F.snapshot();
+			if (J(), X(j._function) && !me()) {
 				U(j._function), Fs(e, !0);
 				return;
-			} else I.restoreFromSnapshot(t);
-		} else if (I.contextualKeyword === A._using && !he() && Ie() === j.name) {
+			} else F.restoreFromSnapshot(t);
+		} else if (F.contextualKeyword === A._using && !V() && Ie() === j.name) {
 			ws(!0);
 			return;
 		} else if (os()) {
-			V(A._await), ws(!0);
+			B(A._await), ws(!0);
 			return;
 		}
 		default: break;
 	}
-	let n = I.tokens.length;
+	let n = F.tokens.length;
 	Hi();
 	let r = null;
-	if (I.tokens.length === n + 1) {
-		let e = I.tokens[I.tokens.length - 1];
+	if (F.tokens.length === n + 1) {
+		let e = F.tokens[F.tokens.length - 1];
 		e.type === j.name && (r = e.contextualKeyword);
 	}
 	if (r == null) {
@@ -14332,9 +14332,9 @@ function as(e) {
 	Y(j.colon) ? Ds() : Os(r);
 }
 function os() {
-	if (!z(A._await)) return !1;
-	let e = I.snapshot();
-	return J(), !z(A._using) || me() || (J(), !X(j.name) || me()) ? (I.restoreFromSnapshot(e), !1) : (I.restoreFromSnapshot(e), !0);
+	if (!R(A._await)) return !1;
+	let e = F.snapshot();
+	return J(), !R(A._using) || he() || (J(), !X(j.name) || he()) ? (F.restoreFromSnapshot(e), !1) : (F.restoreFromSnapshot(e), !0);
 }
 function ss() {
 	for (; X(j.at);) cs();
@@ -14347,7 +14347,7 @@ function cs() {
 	}
 }
 function ls() {
-	P ? wi() : us();
+	N ? wi() : us();
 }
 function us() {
 	Y(j.parenL) && ra();
@@ -14362,39 +14362,39 @@ function ps() {
 	J(), is(!1), U(j._while), da(), Y(j.semi);
 }
 function ms() {
-	I.scopeDepth++;
-	let e = I.tokens.length;
+	F.scopeDepth++;
+	let e = F.tokens.length;
 	gs();
-	let t = I.tokens.length;
-	I.scopes.push(new ie(e, t, !1)), I.scopeDepth--;
+	let t = F.tokens.length;
+	F.scopes.push(new ie(e, t, !1)), F.scopeDepth--;
 }
 function hs() {
-	return !(!z(A._using) || fe(A._of));
+	return !(!R(A._using) || pe(A._of));
 }
 function gs() {
 	J();
 	let e = !1;
-	if (z(A._await) && (e = !0, J()), U(j.parenL), X(j.semi)) {
+	if (R(A._await) && (e = !0, J()), U(j.parenL), X(j.semi)) {
 		e && W(), js();
 		return;
 	}
 	let t = os();
 	if (t || X(j._var) || X(j._let) || X(j._const) || hs()) {
-		if (t && V(A._await), J(), Ns(!0, I.type !== j._var), X(j._in) || z(A._of)) {
+		if (t && B(A._await), J(), Ns(!0, F.type !== j._var), X(j._in) || R(A._of)) {
 			Ms(e);
 			return;
 		}
 		js();
 		return;
 	}
-	if (Hi(!0), X(j._in) || z(A._of)) {
+	if (Hi(!0), X(j._in) || R(A._of)) {
 		Ms(e);
 		return;
 	}
 	e && W(), js();
 }
 function _s() {
-	let e = I.start;
+	let e = F.start;
 	J(), Fs(e, !0);
 }
 function vs() {
@@ -14404,29 +14404,29 @@ function ys() {
 	J(), ge() || (Hi(), H());
 }
 function bs() {
-	J(), da(), I.scopeDepth++;
-	let e = I.tokens.length;
-	for (U(j.braceL); !X(j.braceR) && !I.error;) if (X(j._case) || X(j._default)) {
+	J(), da(), F.scopeDepth++;
+	let e = F.tokens.length;
+	for (U(j.braceL); !X(j.braceR) && !F.error;) if (X(j._case) || X(j._default)) {
 		let e = X(j._case);
 		J(), e && Hi(), U(j.colon);
 	} else is(!0);
 	J();
-	let t = I.tokens.length;
-	I.scopes.push(new ie(e, t, !1)), I.scopeDepth--;
+	let t = F.tokens.length;
+	F.scopes.push(new ie(e, t, !1)), F.scopeDepth--;
 }
 function xs() {
 	J(), Hi(), H();
 }
 function Ss() {
-	An(!0), P && Dr();
+	An(!0), N && Dr();
 }
 function Cs() {
 	if (J(), ks(), X(j._catch)) {
 		J();
 		let e = null;
-		if (X(j.parenL) && (I.scopeDepth++, e = I.tokens.length, U(j.parenL), Ss(), U(j.parenR)), ks(), e != null) {
-			let t = I.tokens.length;
-			I.scopes.push(new ie(e, t, !1)), I.scopeDepth--;
+		if (X(j.parenL) && (F.scopeDepth++, e = F.tokens.length, U(j.parenL), Ss(), U(j.parenR)), ks(), e != null) {
+			let t = F.tokens.length;
+			F.scopes.push(new ie(e, t, !1)), F.scopeDepth--;
 		}
 	}
 	Y(j._finally) && ks();
@@ -14444,56 +14444,56 @@ function Ds() {
 	is(!0);
 }
 function Os(e) {
-	P ? fi(e) : F ? Fo(e) : H();
+	N ? fi(e) : P ? Fo(e) : H();
 }
 function ks(e = !1, t = 0) {
-	let n = I.tokens.length;
-	I.scopeDepth++, U(j.braceL), t && (I.tokens[I.tokens.length - 1].contextId = t), As(j.braceR), t && (I.tokens[I.tokens.length - 1].contextId = t);
-	let r = I.tokens.length;
-	I.scopes.push(new ie(n, r, e)), I.scopeDepth--;
+	let n = F.tokens.length;
+	F.scopeDepth++, U(j.braceL), t && (F.tokens[F.tokens.length - 1].contextId = t), As(j.braceR), t && (F.tokens[F.tokens.length - 1].contextId = t);
+	let r = F.tokens.length;
+	F.scopes.push(new ie(n, r, e)), F.scopeDepth--;
 }
 function As(e) {
-	for (; !Y(e) && !I.error;) is(!0);
+	for (; !Y(e) && !F.error;) is(!0);
 }
 function js() {
 	U(j.semi), X(j.semi) || Hi(), U(j.semi), X(j.parenR) || Hi(), U(j.parenR), is(!1);
 }
 function Ms(e) {
-	e ? B(A._of) : J(), Hi(), U(j.parenR), is(!1);
+	e ? z(A._of) : J(), Hi(), U(j.parenR), is(!1);
 }
 function Ns(e, t) {
 	for (;;) {
 		if (Ps(t), Y(j.eq)) {
-			let t = I.tokens.length - 1;
-			Ui(e), I.tokens[t].rhsEndIndex = I.tokens.length;
+			let t = F.tokens.length - 1;
+			Ui(e), F.tokens[t].rhsEndIndex = F.tokens.length;
 		}
 		if (!Y(j.comma)) break;
 	}
 }
 function Ps(e) {
-	An(e), P ? _i() : F && qo();
+	An(e), N ? _i() : P && qo();
 }
 function Fs(e, t, n = !1) {
 	X(j.star) && J(), t && !n && !X(j.name) && !X(j._yield) && W();
 	let r = null;
-	X(j.name) && (t || (r = I.tokens.length, I.scopeDepth++), Dn(!1));
-	let i = I.tokens.length;
-	I.scopeDepth++, Is(), Da(e);
-	let a = I.tokens.length;
-	I.scopes.push(new ie(i, a, !0)), I.scopeDepth--, r !== null && (I.scopes.push(new ie(r, a, !0)), I.scopeDepth--);
+	X(j.name) && (t || (r = F.tokens.length, F.scopeDepth++), Dn(!1));
+	let i = F.tokens.length;
+	F.scopeDepth++, Is(), Da(e);
+	let a = F.tokens.length;
+	F.scopes.push(new ie(i, a, !0)), F.scopeDepth--, r !== null && (F.scopes.push(new ie(r, a, !0)), F.scopeDepth--);
 }
 function Is(e = !1, t = 0) {
-	P ? gi() : F && Ko(), U(j.parenL), t && (I.tokens[I.tokens.length - 1].contextId = t), jn(j.parenR, !1, !1, e, t), t && (I.tokens[I.tokens.length - 1].contextId = t);
+	N ? gi() : P && Ko(), U(j.parenL), t && (F.tokens[F.tokens.length - 1].contextId = t), jn(j.parenR, !1, !1, e, t), t && (F.tokens[F.tokens.length - 1].contextId = t);
 }
 function Ls(e, t = !1) {
-	let n = ce();
-	J(), I.tokens[I.tokens.length - 1].contextId = n, I.tokens[I.tokens.length - 1].isExpression = !e;
+	let n = L();
+	J(), F.tokens[F.tokens.length - 1].contextId = n, F.tokens[F.tokens.length - 1].isExpression = !e;
 	let r = null;
-	e || (r = I.tokens.length, I.scopeDepth++), qs(e, t), Js();
-	let i = I.tokens.length;
-	if (Bs(n), !I.error && (I.tokens[i].contextId = n, I.tokens[I.tokens.length - 1].contextId = n, r !== null)) {
-		let e = I.tokens.length;
-		I.scopes.push(new ie(r, e, !1)), I.scopeDepth--;
+	e || (r = F.tokens.length, F.scopeDepth++), qs(e, t), Js();
+	let i = F.tokens.length;
+	if (Bs(n), !F.error && (F.tokens[i].contextId = n, F.tokens[F.tokens.length - 1].contextId = n, r !== null)) {
+		let e = F.tokens.length;
+		F.scopes.push(new ie(r, e, !1)), F.scopeDepth--;
 	}
 }
 function Rs() {
@@ -14503,18 +14503,18 @@ function zs() {
 	return X(j.parenL) || X(j.lessThan);
 }
 function Bs(e) {
-	for (U(j.braceL); !Y(j.braceR) && !I.error;) {
+	for (U(j.braceL); !Y(j.braceR) && !F.error;) {
 		if (Y(j.semi)) continue;
 		if (X(j.at)) {
 			cs();
 			continue;
 		}
-		let t = I.start;
+		let t = F.start;
 		Vs(t, e);
 	}
 }
 function Vs(e, t) {
-	P && Rn([
+	N && Rn([
 		A._declare,
 		A._public,
 		A._protected,
@@ -14522,7 +14522,7 @@ function Vs(e, t) {
 		A._override
 	]);
 	let n = !1;
-	if (X(j.name) && I.contextualKeyword === A._static) {
+	if (X(j.name) && F.contextualKeyword === A._static) {
 		if (ja(), zs()) {
 			Us(e, !1);
 			return;
@@ -14530,69 +14530,69 @@ function Vs(e, t) {
 			Ks();
 			return;
 		}
-		if (I.tokens[I.tokens.length - 1].type = j._static, n = !0, X(j.braceL)) {
-			I.tokens[I.tokens.length - 1].contextId = t, ks();
+		if (F.tokens[F.tokens.length - 1].type = j._static, n = !0, X(j.braceL)) {
+			F.tokens[F.tokens.length - 1].contextId = t, ks();
 			return;
 		}
 	}
 	Hs(e, n, t);
 }
 function Hs(e, t, n) {
-	if (P && di(t)) return;
+	if (N && di(t)) return;
 	if (Y(j.star)) {
 		Ws(n), Us(e, !1);
 		return;
 	}
 	Ws(n);
-	let r = !1, i = I.tokens[I.tokens.length - 1];
-	i.contextualKeyword === A._constructor && (r = !0), Gs(), zs() ? Us(e, r) : Rs() ? Ks() : i.contextualKeyword === A._async && !ge() ? (I.tokens[I.tokens.length - 1].type = j._async, X(j.star) && J(), Ws(n), Gs(), Us(e, !1)) : (i.contextualKeyword === A._get || i.contextualKeyword === A._set) && !(ge() && X(j.star)) ? (i.contextualKeyword === A._get ? I.tokens[I.tokens.length - 1].type = j._get : I.tokens[I.tokens.length - 1].type = j._set, Ws(n), Us(e, !1)) : i.contextualKeyword === A._accessor && !ge() ? (Ws(n), Ks()) : ge() ? Ks() : W();
+	let r = !1, i = F.tokens[F.tokens.length - 1];
+	i.contextualKeyword === A._constructor && (r = !0), Gs(), zs() ? Us(e, r) : Rs() ? Ks() : i.contextualKeyword === A._async && !ge() ? (F.tokens[F.tokens.length - 1].type = j._async, X(j.star) && J(), Ws(n), Gs(), Us(e, !1)) : (i.contextualKeyword === A._get || i.contextualKeyword === A._set) && !(ge() && X(j.star)) ? (i.contextualKeyword === A._get ? F.tokens[F.tokens.length - 1].type = j._get : F.tokens[F.tokens.length - 1].type = j._set, Ws(n), Us(e, !1)) : i.contextualKeyword === A._accessor && !ge() ? (Ws(n), Ks()) : ge() ? Ks() : W();
 }
 function Us(e, t) {
-	P ? qn() : F && X(j.lessThan) && no(), Ta(e, t);
+	N ? qn() : P && X(j.lessThan) && no(), Ta(e, t);
 }
 function Ws(e) {
 	wa(e);
 }
 function Gs() {
-	if (P) {
+	if (N) {
 		let e = Ne(0);
 		Y(j.question), Pe(e);
 	}
 }
 function Ks() {
-	if (P ? (Fe(j.bang), Dr()) : F && X(j.colon) && Do(), X(j.eq)) {
-		let e = I.tokens.length;
-		J(), Ui(), I.tokens[e].rhsEndIndex = I.tokens.length;
+	if (N ? (Fe(j.bang), Dr()) : P && X(j.colon) && Do(), X(j.eq)) {
+		let e = F.tokens.length;
+		J(), Ui(), F.tokens[e].rhsEndIndex = F.tokens.length;
 	}
 	H();
 }
 function qs(e, t = !1) {
-	P && (!e || t) && z(A._implements) || (X(j.name) && Dn(!0), P ? qn() : F && X(j.lessThan) && no());
+	N && (!e || t) && R(A._implements) || (X(j.name) && Dn(!0), N ? qn() : P && X(j.lessThan) && no());
 }
 function Js() {
 	let e = !1;
-	Y(j._extends) ? (Zi(), e = !0) : e = !1, P ? mi(e) : F && Vo(e);
+	Y(j._extends) ? (Zi(), e = !0) : e = !1, N ? mi(e) : P && Vo(e);
 }
 function Ys() {
-	let e = I.tokens.length - 1;
-	P && oi() || (tc() ? nc() : Qs() ? (ja(), X(j.comma) && Ie() === j.star ? (U(j.comma), U(j.star), V(A._as), ja()) : $s(), ec()) : Y(j._default) ? Xs() : ac() ? Zs() : (oc(), ec()), I.tokens[e].rhsEndIndex = I.tokens.length);
+	let e = F.tokens.length - 1;
+	N && oi() || (tc() ? nc() : Qs() ? (ja(), X(j.comma) && Ie() === j.star ? (U(j.comma), U(j.star), B(A._as), ja()) : $s(), ec()) : Y(j._default) ? Xs() : ac() ? Zs() : (oc(), ec()), F.tokens[e].rhsEndIndex = F.tokens.length);
 }
 function Xs() {
-	if (P && li() || F && Po()) return;
-	let e = I.start;
-	Y(j._function) ? Fs(e, !0, !0) : z(A._async) && Ie() === j._function ? (B(A._async), Y(j._function), Fs(e, !0, !0)) : X(j._class) ? Ls(!0, !0) : X(j.at) ? (ss(), Ls(!0, !0)) : (Ui(), H());
+	if (N && li() || P && Po()) return;
+	let e = F.start;
+	Y(j._function) ? Fs(e, !0, !0) : R(A._async) && Ie() === j._function ? (z(A._async), Y(j._function), Fs(e, !0, !0)) : X(j._class) ? Ls(!0, !0) : X(j.at) ? (ss(), Ls(!0, !0)) : (Ui(), H());
 }
 function Zs() {
-	P ? pi() : F ? Ro() : is(!0);
+	N ? pi() : P ? Ro() : is(!0);
 }
 function Qs() {
-	if (P && ri() || F && Lo()) return !1;
-	if (X(j.name)) return I.contextualKeyword !== A._async;
+	if (N && ri() || P && Lo()) return !1;
+	if (X(j.name)) return F.contextualKeyword !== A._async;
 	if (!X(j._default)) return !1;
 	let e = ze(), t = Re(), n = t.type === j.name && t.contextualKeyword === A._from;
 	if (t.type === j.comma) return !0;
 	if (n) {
-		let t = L.charCodeAt(Be(e + 4));
+		let t = I.charCodeAt(Be(e + 4));
 		return t === M.quotationMark || t === M.apostrophe;
 	}
 	return !1;
@@ -14601,60 +14601,60 @@ function $s() {
 	Y(j.comma) && oc();
 }
 function ec() {
-	B(A._from) && (sa(), hc()), H();
+	z(A._from) && (sa(), hc()), H();
 }
 function tc() {
-	return F ? zo() : X(j.star);
+	return P ? zo() : X(j.star);
 }
 function nc() {
-	F ? Bo() : rc();
+	P ? Bo() : rc();
 }
 function rc() {
-	U(j.star), z(A._as) ? ic() : ec();
+	U(j.star), R(A._as) ? ic() : ec();
 }
 function ic() {
-	J(), I.tokens[I.tokens.length - 1].type = j._as, ja(), $s(), ec();
+	J(), F.tokens[F.tokens.length - 1].type = j._as, ja(), $s(), ec();
 }
 function ac() {
-	return P && ri() || F && Io() || I.type === j._var || I.type === j._const || I.type === j._let || I.type === j._function || I.type === j._class || z(A._async) || X(j.at);
+	return N && ri() || P && Io() || F.type === j._var || F.type === j._const || F.type === j._let || F.type === j._function || F.type === j._class || R(A._async) || X(j.at);
 }
 function oc() {
 	let e = !0;
-	for (U(j.braceL); !Y(j.braceR) && !I.error;) {
+	for (U(j.braceL); !Y(j.braceR) && !F.error;) {
 		if (e) e = !1;
 		else if (U(j.comma), Y(j.braceR)) break;
 		sc();
 	}
 }
 function sc() {
-	if (P) {
+	if (N) {
 		ci();
 		return;
 	}
-	ja(), I.tokens[I.tokens.length - 1].identifierRole = q.ExportAccess, B(A._as) && ja();
+	ja(), F.tokens[F.tokens.length - 1].identifierRole = q.ExportAccess, z(A._as) && ja();
 }
 function cc() {
-	let e = I.snapshot();
-	return V(A._module), B(A._from) ? z(A._from) ? (I.restoreFromSnapshot(e), !0) : (I.restoreFromSnapshot(e), !1) : X(j.comma) ? (I.restoreFromSnapshot(e), !1) : (I.restoreFromSnapshot(e), !0);
+	let e = F.snapshot();
+	return B(A._module), z(A._from) ? R(A._from) ? (F.restoreFromSnapshot(e), !0) : (F.restoreFromSnapshot(e), !1) : X(j.comma) ? (F.restoreFromSnapshot(e), !1) : (F.restoreFromSnapshot(e), !0);
 }
 function lc() {
-	z(A._module) && cc() && J();
+	R(A._module) && cc() && J();
 }
 function uc() {
-	if (P && X(j.name) && Ie() === j.eq) {
+	if (N && X(j.name) && Ie() === j.eq) {
 		Gr();
 		return;
 	}
-	if (P && z(A._type)) {
+	if (N && R(A._type)) {
 		let e = Re();
 		if (e.type === j.name && e.contextualKeyword !== A._from) {
-			if (V(A._type), Ie() === j.eq) {
+			if (B(A._type), Ie() === j.eq) {
 				Gr();
 				return;
 			}
-		} else (e.type === j.star || e.type === j.braceL) && V(A._type);
+		} else (e.type === j.star || e.type === j.braceL) && B(A._type);
 	}
-	X(j.string) ? sa() : (lc(), pc(), V(A._from), sa()), hc(), H();
+	X(j.string) ? sa() : (lc(), pc(), B(A._from), sa()), hc(), H();
 }
 function dc() {
 	return X(j.name);
@@ -14663,14 +14663,14 @@ function fc() {
 	On();
 }
 function pc() {
-	F && Wo();
+	P && Wo();
 	let e = !0;
 	if (!(dc() && (fc(), !Y(j.comma)))) {
 		if (X(j.star)) {
-			J(), V(A._as), fc();
+			J(), B(A._as), fc();
 			return;
 		}
-		for (U(j.braceL); !Y(j.braceR) && !I.error;) {
+		for (U(j.braceL); !Y(j.braceR) && !F.error;) {
 			if (e) e = !1;
 			else if (Y(j.colon) && W("ES2015 named imports do not destructure. Use another statement for destructuring after the import."), U(j.comma), Y(j.braceR)) break;
 			mc();
@@ -14678,23 +14678,23 @@ function pc() {
 	}
 }
 function mc() {
-	if (P) {
+	if (N) {
 		si();
 		return;
 	}
-	if (F) {
+	if (P) {
 		Go();
 		return;
 	}
-	On(), z(A._as) && (I.tokens[I.tokens.length - 1].identifierRole = q.ImportAccess, J(), On());
+	On(), R(A._as) && (F.tokens[F.tokens.length - 1].identifierRole = q.ImportAccess, J(), On());
 }
 function hc() {
-	(X(j._with) || z(A._assert) && !me()) && (J(), ya(!1, !1));
+	(X(j._with) || R(A._assert) && !he()) && (J(), ya(!1, !1));
 }
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/traverser/index.js
 function gc() {
-	return I.pos === 0 && L.charCodeAt(0) === M.numberSign && L.charCodeAt(1) === M.exclamationMark && Ge(2), He(), rs();
+	return F.pos === 0 && I.charCodeAt(0) === M.numberSign && I.charCodeAt(1) === M.exclamationMark && Ge(2), He(), rs();
 }
 //#endregion
 //#region node_modules/sucrase/dist/esm/parser/index.js
@@ -14705,9 +14705,9 @@ var _c = class {
 };
 function vc(e, t, n, r) {
 	if (r && n) throw Error("Cannot combine flow and typescript plugins.");
-	de(e, t, n, r);
+	fe(e, t, n, r);
 	let i = gc();
-	if (I.error) throw le(I.error);
+	if (F.error) throw le(F.error);
 	return i;
 }
 //#endregion
@@ -16463,7 +16463,7 @@ function Dl(e) {
 			body: e.body
 		})))));
 	}
-	let ie = ee.join("\n"), ae = [...new Set(te.map((e) => e.family))], oe = [...new Set(O.map((e) => (e.classKey.split("|")[0] ?? e.classKey).slice(0, 48)))], M = Object.entries(D).map(([e, t]) => `${e}:${t.chars}`).join(", "), N = te.length ? `${te.length} templates [${ae.join(", ")}]` : `${te.length} templates`, P = O.length ? `${O.length} lessons [${oe.join(", ")}]` : `${O.length} lessons`, F = A.length ? `, ${A.length} impls` : "", I = `superbuffer: assembled (${j} stubs, ${ne.length} frozen, ${N}, ${P}, ${k.length} siblings${F}; pages [${M || "none"}]) stage=${t} for "${e.target}"`;
+	let ie = ee.join("\n"), ae = [...new Set(te.map((e) => e.family))], oe = [...new Set(O.map((e) => (e.classKey.split("|")[0] ?? e.classKey).slice(0, 48)))], M = Object.entries(D).map(([e, t]) => `${e}:${t.chars}`).join(", "), se = te.length ? `${te.length} templates [${ae.join(", ")}]` : `${te.length} templates`, N = O.length ? `${O.length} lessons [${oe.join(", ")}]` : `${O.length} lessons`, P = A.length ? `, ${A.length} impls` : "", F = `superbuffer: assembled (${j} stubs, ${ne.length} frozen, ${se}, ${N}, ${k.length} siblings${P}; pages [${M || "none"}]) stage=${t} for "${e.target}"`;
 	return {
 		templates: te,
 		lessons: O,
@@ -16474,7 +16474,7 @@ function Dl(e) {
 		packedStubCount: j,
 		approxTokens: E,
 		promptBlock: ie,
-		logLine: I,
+		logLine: F,
 		pages: D,
 		stage: t,
 		specText: r
@@ -22269,132 +22269,159 @@ async function Sh(e) {
 		bugsRemaining: 0,
 		artifactFaults: 0,
 		artifactFaultsRemaining: 0,
-		artifactFaultsAffectedFeatures: 0
-	}, a = [], o = [], s = [], c = [], l = [], u = /* @__PURE__ */ new Map(), d = (e, t = "seen") => {
+		artifactFaultsAffectedFeatures: 0,
+		featuresTotal: 0,
+		featuresFrozenWithoutRedraw: 0,
+		irRedraws: 0,
+		nodesTotal: 0,
+		nodesBuiltCleanFirstPass: 0,
+		boundedLoopNodes: 0,
+		boundedLoopIterations: 0,
+		candidatesDrawn: 0,
+		candidatesAccepted: 0,
+		errorsTotal: 0,
+		errorsParse: 0,
+		errorsConformance: 0,
+		errorsExecution: 0,
+		errorsCrash: 0,
+		deferredTotal: 0,
+		deferredRelitigated: 0,
+		deferredResolvedAfterRelitigation: 0,
+		deferredPermanent: 0,
+		nodesHealed: 0,
+		fixesUnsuccessful: 0,
+		fixesUnparseable: 0
+	}, a = (e) => {
+		i.errorsTotal++, e === "parse" ? i.errorsParse++ : e === "conformance" ? i.errorsConformance++ : e === "execution" ? i.errorsExecution++ : i.errorsCrash++;
+	}, o = /* @__PURE__ */ new Set(), s = /* @__PURE__ */ new Set(), c = /* @__PURE__ */ new Set(), l = /* @__PURE__ */ new Set(), u = (e) => {
+		!s.has(e) || l.has(e) || (l.add(e), i.nodesHealed++);
+	}, d = [], f = [], p = [], m = [], g = [], y = /* @__PURE__ */ new Map(), w = (e, t = "seen") => {
 		if (!e) return;
-		let n = u.get(e) ?? {
+		let n = y.get(e) ?? {
 			count: 0,
 			fixed: !1,
 			mechanicalCandidate: !1
 		};
-		t === "seen" && (n.count += 1), t === "fixed" && (n.fixed = !0), t === "mechanical-candidate" && (n.mechanicalCandidate = !0), u.set(e, n);
-	}, f = /* @__PURE__ */ new Map(), p = /* @__PURE__ */ new Map(), m = (e) => {
-		let t = f.get(e) ?? [], n = p.get(e);
+		t === "seen" && (n.count += 1), t === "fixed" && (n.fixed = !0), t === "mechanical-candidate" && (n.mechanicalCandidate = !0), y.set(e, n);
+	}, T = /* @__PURE__ */ new Map(), E = /* @__PURE__ */ new Map(), ee = (e) => {
+		let t = T.get(e) ?? [], n = E.get(e);
 		return hl({
 			classKey: n?.classKey ?? "unknown",
 			stratum: n?.stratum,
 			attempts: t
 		});
-	}, g = (e, t, n) => {
-		if (d(e, "seen"), t.status === "fixed" ? d(e, "fixed") : t.status === "refused" && /ambiguous|fitness tie|>4 candidates/i.test(t.reason ?? "") && d(e, "mechanical-candidate"), n) {
-			p.set(n, {
+	}, te = (e, t, n) => {
+		if (w(e, "seen"), t.status === "fixed" ? w(e, "fixed") : t.status === "refused" && /ambiguous|fitness tie|>4 candidates/i.test(t.reason ?? "") && w(e, "mechanical-candidate"), n) {
+			E.set(n, {
 				classKey: e,
 				stratum: typeof t.stratum == "string" ? t.stratum : void 0
 			});
-			let r = /^unresolved-import\b/.test(e) ? "import-rewire" : e.split("|")[0] ?? e, i = f.get(n) ?? [];
+			let r = /^unresolved-import\b/.test(e) ? "import-rewire" : e.split("|")[0] ?? e, i = T.get(n) ?? [];
 			i.push({
 				handler: r,
 				status: t.status,
 				reason: t.reason,
 				candidateSites: t.candidateSites,
 				note: t.fix?.note
-			}), f.set(n, i);
+			}), T.set(n, i);
 		}
-	}, y = ah(), w = /* @__PURE__ */ new Map(), T = [...new Set(e.priorDroppedCaseNames ?? [])].filter(Boolean);
-	T.length && c.push(qu(T.length));
-	let E = {
+	}, O = ah(), k = /* @__PURE__ */ new Map(), A = [...new Set(e.priorDroppedCaseNames ?? [])].filter(Boolean);
+	A.length && m.push(qu(A.length));
+	let j = {
 		cases: 0,
 		filled: 0
-	}, ee = {
+	}, re = {
 		cases: 0,
 		filled: 0
-	}, te = (e, t) => {
-		let n = e ? E : ee;
+	}, ie = (e, t) => {
+		let n = e ? j : re;
 		n.cases++, t && n.filled++;
-	}, O = Lf(), k = 0, A = 0, j = /* @__PURE__ */ new Map(), re = /* @__PURE__ */ new Set(), ie = /* @__PURE__ */ new Set(), ae = /* @__PURE__ */ new Map(), oe = /* @__PURE__ */ new Set(), M = () => {
+	}, ae = Lf(), oe = 0, M = 0, se = /* @__PURE__ */ new Map(), N = /* @__PURE__ */ new Set(), P = /* @__PURE__ */ new Set(), F = /* @__PURE__ */ new Map(), I = /* @__PURE__ */ new Set(), ce = () => {
 		if (e.isCancelled?.()) throw Error("cancelled by user");
-	}, N = (t, r, a) => {
-		let s = {
+	}, L = (t, r, a) => {
+		let o = {
 			ts: (/* @__PURE__ */ new Date()).toISOString(),
 			phase: t,
 			featureId: r,
 			message: a
 		};
-		o.push(s), e.onEvent?.(s), e.onMetrics?.({
+		f.push(o), e.onEvent?.(o), e.onMetrics?.({
 			...i,
 			passesPerFeature: { ...i.passesPerFeature },
 			elapsedMs: Date.now() - n
 		});
-	}, P = (e, t) => {
-		r || (r = !0, N(e, t, "parse-gate unavailable (CSP) — check skipped"));
-	}, F = !1, I = (e, t) => {
-		F || (F = !0, N(e, t, "module-probe unavailable (CSP) — check skipped"));
-	}, L = (e, t, n) => {
-		for (let r of n) c.push(r), N(e, t, r);
-	}, se = e.rawPrompt ?? e.prompt, ce = (e) => e == null ? "" : ` (line ${e})`;
-	for (let e of am(se)) s.push(e), e.partial ? N("encode", null, `partially excluded: ${e.clause ?? e.item}${ce(e.line)} — ${e.capability} (0 tok)`) : N("encode", null, `excluded: "${e.item}" — requires ${e.capability}; not testable in this runtime${ce(e.line)}`);
-	N("encode", null, "encoding prompt into feature-coded spec");
-	let le = await e.llm.encodeFeatures(e.encodePrompt ?? e.prompt, void 0, { temperature: 0 });
-	v(le), b(le);
-	let R = S(le);
-	for (let n = 0; R.length && n < t.gateRounds; n++) {
-		let t = x(R, le.features.map((e) => e.id));
+	}, le = (e, t) => {
+		r || (r = !0, L(e, t, "parse-gate unavailable (CSP) — check skipped"));
+	}, ue = !1, de = (e, t) => {
+		ue || (ue = !0, L(e, t, "module-probe unavailable (CSP) — check skipped"));
+	}, fe = (e, t, n) => {
+		for (let r of n) m.push(r), L(e, t, r);
+	}, R = e.rawPrompt ?? e.prompt, pe = (e) => e == null ? "" : ` (line ${e})`;
+	for (let e of am(R)) p.push(e), i.deferredTotal++, e.partial ? L("encode", null, `partially excluded: ${e.clause ?? e.item}${pe(e.line)} — ${e.capability} (0 tok)`) : L("encode", null, `excluded: "${e.item}" — requires ${e.capability}; not testable in this runtime${pe(e.line)}`);
+	L("encode", null, "encoding prompt into feature-coded spec");
+	let z = await e.llm.encodeFeatures(e.encodePrompt ?? e.prompt, void 0, { temperature: 0 });
+	v(z), b(z);
+	let B = S(z);
+	for (let n = 0; B.length && n < t.gateRounds; n++) {
+		let t = x(B, z.features.map((e) => e.id));
 		if (!t.length) break;
-		N("gate", null, `round ${n + 1}: repairing ${t.join(", ")} (${R.length} problems)`);
-		let r = await e.llm.repairFeatures(le, t, R);
+		L("gate", null, `round ${n + 1}: repairing ${t.join(", ")} (${B.length} problems)`);
+		let r = await e.llm.repairFeatures(z, t, B);
 		for (let e of r) {
-			let t = le.features.findIndex((t) => t.id === e.id);
-			t >= 0 && (le.features[t] = e);
+			let t = z.features.findIndex((t) => t.id === e.id);
+			t >= 0 && (z.features[t] = e);
 		}
-		v(le), b(le), R = S(le);
+		v(z), b(z), B = S(z);
 	}
-	N("gate", null, R.length ? `spec gate exhausted with ${R.length} unresolved problems` : "spec gate clean");
+	L("gate", null, B.length ? `spec gate exhausted with ${B.length} unresolved problems` : "spec gate clean");
 	{
-		let t = await Lu(Iu(le));
-		L("encode", null, [Ru(t, zu(t, e.priorSpecHashes))]);
+		let t = await Lu(Iu(z));
+		fe("encode", null, [Ru(t, zu(t, e.priorSpecHashes))]);
 	}
-	let ue = h(le.features), de = [], z = /* @__PURE__ */ new Map(), fe = /* @__PURE__ */ new Map(), B = new Set((e.lessons ?? []).map((e) => e.classKey)), V = e.onLesson, pe = (e) => {
-		B.add(e.classKey), V?.(e);
+	let me = h(z.features);
+	i.featuresTotal = me.length;
+	let he = [], V = /* @__PURE__ */ new Map(), ge = /* @__PURE__ */ new Map(), H = new Set((e.lessons ?? []).map((e) => e.classKey)), U = e.onLesson, W = (e) => {
+		H.add(e.classKey), U?.(e);
 	};
 	e = {
 		...e,
-		onLesson: pe
+		onLesson: W
 	};
-	let me = async (n, r) => {
-		let o = null, c, l = /* @__PURE__ */ new Map(), u = /* @__PURE__ */ new Map(), d = /* @__PURE__ */ new Map(), f = uu(le, n), p = du(f, n);
-		f = p.plan, p.injected && N("ir", n.id, `plan: injected class-anchor case "${p.injected.name}" (from owned stub)`);
-		let h = [];
-		for (let e of f.cases) {
+	let G = async (n, r) => {
+		let s = null, c, l = /* @__PURE__ */ new Map(), u = /* @__PURE__ */ new Map(), f = /* @__PURE__ */ new Map(), m = uu(z, n), h = du(m, n);
+		m = h.plan, h.injected && L("ir", n.id, `plan: injected class-anchor case "${h.injected.name}" (from owned stub)`);
+		let g = [];
+		for (let e of m.cases) {
 			let t = am(e.license).map((t) => {
-				let n = im(se, e.license), r = {
+				let n = im(R, e.license), r = {
 					...t,
 					item: e.license.slice(0, 80)
 				};
 				return n == null ? delete r.line : r.line = n, r;
-			}), r = t.filter((e) => !e.partial), i = t.filter((e) => e.partial);
+			}), r = t.filter((e) => !e.partial), a = t.filter((e) => e.partial);
 			if (r.length) {
-				for (let e of r) s.push(e), N("ir", n.id, `excluded: "${e.item}" — requires ${e.capability}; not testable in this runtime${ce(e.line)}`);
-				R.push(`${n.id}: case "${e.name}" excluded — requires ${r[0].capability}`);
+				for (let e of r) p.push(e), i.deferredTotal++, L("ir", n.id, `excluded: "${e.item}" — requires ${e.capability}; not testable in this runtime${pe(e.line)}`);
+				B.push(`${n.id}: case "${e.name}" excluded — requires ${r[0].capability}`);
 				continue;
 			}
-			for (let e of i) s.push(e), N("ir", n.id, `partially excluded: ${e.clause ?? e.item}${ce(e.line)}`);
-			h.push(e);
+			for (let e of a) p.push(e), i.deferredTotal++, L("ir", n.id, `partially excluded: ${e.clause ?? e.item}${pe(e.line)}`);
+			g.push(e);
 		}
-		if (f = {
-			...f,
-			cases: h
-		}, !f.cases.length) return R.push(`${n.id}: abandoned — all planned cases excluded`), N("ir", n.id, "abandoned — all planned cases excluded"), {
+		if (m = {
+			...m,
+			cases: g
+		}, !m.cases.length) return B.push(`${n.id}: abandoned — all planned cases excluded`), L("ir", n.id, "abandoned — all planned cases excluded"), {
 			status: "skipped",
 			reason: "all planned cases out-of-scope"
 		};
-		let g = Pm(f, n.edgeCases);
-		i.templatedCases += g.templated, N("ir", n.id, `plan: ${f.cases.length} cases (${g.templated} substrate-templated, ${g.holes.length} model draws)`);
-		for (let e of g.events) N("ir", n.id, e);
-		if (g.templated === 0) {
-			let e = Wu(f.cases, n.edgeCases);
-			e >= 1 && L("ir", n.id, [Vu(e)]);
+		let _ = Pm(m, n.edgeCases);
+		i.templatedCases += _.templated, L("ir", n.id, `plan: ${m.cases.length} cases (${_.templated} substrate-templated, ${_.holes.length} model draws)`);
+		for (let e of _.events) L("ir", n.id, e);
+		if (_.templated === 0) {
+			let e = Wu(m.cases, n.edgeCases);
+			e >= 1 && fe("ir", n.id, [Vu(e)]);
 		}
-		for (let t of f.cases) a.push({
+		for (let t of m.cases) d.push({
 			caseName: t.name,
 			kind: t.kind,
 			license: t.license,
@@ -22403,54 +22430,54 @@ async function Sh(e) {
 			featureDescription: n.description,
 			prompt: e.prompt
 		});
-		let _ = {
-			imports: f.imports.map((e) => ({
+		let v = {
+			imports: m.imports.map((e) => ({
 				...e,
 				symbols: [...e.symbols]
 			})),
-			cases: g.cases.map((e) => ({ ...e }))
-		}, v = pu(f, n), b = zm(n, ue), x = 0;
+			cases: _.cases.map((e) => ({ ...e }))
+		}, y = pu(m, n), b = zm(n, me), x = 0;
 		for (; x < b;) {
 			if (x++, x > 1) {
-				let e = du(uu(le, n), n), t = e.plan.cases.filter((t) => h.some((e) => e.name === t.name) || t.name === e.injected?.name), r = {
+				let e = du(uu(z, n), n), t = e.plan.cases.filter((t) => g.some((e) => e.name === t.name) || t.name === e.injected?.name), r = {
 					...e.plan,
 					cases: t
-				}, a = Pm(r, n.edgeCases), o = Math.max(0, a.templated - g.templated);
-				i.templatedCases += o, f = r, g = a, v = pu(f, n);
-				for (let e of a.cases) _.cases.some((t) => sm(t.name, e.name)) || _.cases.push({ ...e });
-				N("ir", n.id, Vm(r.cases.length, a.templated));
+				}, a = Pm(r, n.edgeCases), o = Math.max(0, a.templated - _.templated);
+				i.templatedCases += o, m = r, _ = a, y = pu(m, n);
+				for (let e of a.cases) v.cases.some((t) => sm(t.name, e.name)) || v.cases.push({ ...e });
+				L("ir", n.id, Vm(r.cases.length, a.templated));
 			}
-			let t = g.holes.filter((e) => !_.cases.some((t) => sm(t.name, e.name))).sort((e, t) => !T.some((t) => sm(t, e.name)) - +!T.some((e) => sm(e, t.name)));
+			let t = _.holes.filter((e) => !v.cases.some((t) => sm(t.name, e.name))).sort((e, t) => !A.some((t) => sm(t, e.name)) - +!A.some((e) => sm(e, t.name)));
 			for (let r = 0; r < t.length; r += 3) {
-				M();
-				let a = t.slice(r, r + 3);
-				for (let e of a) u.set(e.name, (u.get(e.name) ?? 0) + 1);
-				N("ir", n.id, Fm(a.map((e) => e.name)));
-				let o = "";
+				ce();
+				let o = t.slice(r, r + 3);
+				for (let e of o) u.set(e.name, (u.get(e.name) ?? 0) + 1);
+				L("ir", n.id, Fm(o.map((e) => e.name)));
+				let s = "";
 				{
-					let t = a.find((e) => !e.signature || e.kind === "edge");
+					let t = o.find((e) => !e.signature || e.kind === "edge");
 					if (t) {
 						let r = Dl({
-							spec: le,
+							spec: z,
 							feature: n,
-							parts: _,
+							parts: v,
 							stubs: n.stubs,
 							lessons: e.lessons ?? [],
-							siblingParts: fe,
+							siblingParts: ge,
 							target: t.name,
 							stage: "fill",
-							conceptText: w.get(n.id) ?? null,
-							substrateHandoff: m(n.id),
+							conceptText: k.get(n.id) ?? null,
+							substrateHandoff: ee(n.id),
 							signature: t.signature ? {
 								name: t.signature.name,
 								params: t.signature.params.map((e) => e.type),
 								returnType: t.signature.returnType
 							} : null
 						});
-						N("ir", n.id, r.logLine), o = Ol(r), i.superbufferDraws++, r.templates.length;
+						L("ir", n.id, r.logLine), s = Ol(r), i.superbufferDraws++, r.templates.length;
 					}
 				}
-				let s = a.map((e) => ({
+				let c = o.map((e) => ({
 					name: e.name,
 					kind: e.kind,
 					errors: [
@@ -22458,7 +22485,7 @@ async function Sh(e) {
 						e.symbol ? `Symbol under test: ${e.symbol}` : "",
 						e.signature ? `Signature: ${e.signature.name}(${e.signature.params.map((e) => `${e.name}: ${e.type}`).join(", ")}): ${e.signature.returnType}` : "",
 						e.source === "edge" ? `Edge text (license): ${e.license}` : "",
-						o,
+						s,
 						"Prior case bodies withheld. Assert behavior — no existence-only checks."
 					].filter(Boolean)
 				}));
@@ -22466,74 +22493,74 @@ async function Sh(e) {
 					let t = [];
 					i.permBatches++;
 					for (let r = 0; r < Ym.length; r++) {
-						let o = Ym[r];
-						M(), i.permutationDraws++, i.permCandidates++, i.irGenAttempts++;
-						for (let e of a) l.set(e.name, (l.get(e.name) ?? 0) + 1);
-						let c = await e.llm.fixTestCases(le, n, s, [], _.imports, {
-							temperature: o,
+						let a = Ym[r];
+						ce(), i.permutationDraws++, i.permCandidates++, i.candidatesDrawn++, i.irGenAttempts++;
+						for (let e of o) l.set(e.name, (l.get(e.name) ?? 0) + 1);
+						let s = await e.llm.fixTestCases(z, n, c, [], v.imports, {
+							temperature: a,
 							candidate: {
 								n: r + 1,
 								k: Ym.length
 							}
-						}), u = lm(a.map((e) => ({
+						}), u = lm(o.map((e) => ({
 							name: e.name,
 							kind: e.kind
-						})), c.cases);
+						})), s.cases);
 						i.mechanicalFixes += u.unwrapFixes;
 						let d = 0, f = 0, p = [];
 						for (let t = 0; t < u.cases.length; t++) {
-							let r = u.cases[t], o = a[t], s = r.body, c = Ad([{
-								name: o.name,
+							let r = u.cases[t], a = o[t], s = r.body, c = Ad([{
+								name: a.name,
 								body: s
 							}])[0];
 							if (c) {
 								let t = Up(s, c.error);
-								t && (s = t.body, i.mechanicalFixes++, e.onLesson?.(pm(`ir-syntax|${t.token}`, c.error, `${t.via} repair of case body (${t.token})`)), N("ir", n.id, `case "${o.name}" healed via ${t.via} (${t.token}, 0 tok)`));
+								t && (s = t.body, i.mechanicalFixes++, e.onLesson?.(pm(`ir-syntax|${t.token}`, c.error, `${t.via} repair of case body (${t.token})`)), L("ir", n.id, `case "${a.name}" healed via ${t.via} (${t.token}, 0 tok)`));
 							}
-							if (fu(s, v).length || !jp(s)) {
+							if (fu(s, y).length || !jp(s)) {
 								f++;
 								continue;
 							}
 							d++, p.push({
-								name: o.name,
-								kind: o.kind,
+								name: a.name,
+								kind: a.kind,
 								body: s,
 								clade: Yl({
-									name: o.name,
-									kind: o.kind,
+									name: a.name,
+									kind: a.kind,
 									body: s
-								}, o.symbol)
+								}, a.symbol)
 							});
 						}
 						t.push({
 							value: p,
-							temp: o,
+							temp: a,
 							score: d,
 							findings: f,
-							label: `${d}/${a.length} passing`
+							label: `${d}/${o.length} passing`
 						});
 					}
 					if (t.length) {
 						let r = eh(t);
-						if (i.permutationWins++, r.picked.score > 0 && i.permImproved++, o && r.picked.score > 0) {
+						if (i.permutationWins++, r.picked.score > 0 && (i.permImproved++, i.candidatesAccepted++), s && r.picked.score > 0) {
 							i.superbufferWins++;
-							let t = kl({ caseName: a[0]?.name }), o = (j.get(t) ?? 0) + 1;
-							if (j.set(t, o), Al(o)) {
+							let t = kl({ caseName: o[0]?.name }), a = (se.get(t) ?? 0) + 1;
+							if (se.set(t, a), Al(a)) {
 								let i = jl({
 									patternKey: t,
 									featureId: n.id,
-									wins: o,
+									wins: a,
 									stubSketch: n.stubs[0]?.content,
 									caseBody: r.picked.value[0]?.body,
 									source: "in-run-win"
 								});
-								N("ir", n.id, Ml(i)), e.onCladeCandidate?.(i);
+								L("ir", n.id, Ml(i)), e.onCladeCandidate?.(i);
 							}
 						}
-						if (N("ir", n.id, th(r)), r.picked.score > 0) {
-							for (let e of r.picked.value) _.cases.some((t) => sm(t.name, e.name)) || (_.cases.push(e), N("ir", n.id, `case "${e.name}" filled by model`));
-							for (let e of a) {
-								if (_.cases.some((t) => sm(t.name, e.name))) continue;
+						if (L("ir", n.id, th(r)), r.picked.score > 0) {
+							for (let e of r.picked.value) v.cases.some((t) => sm(t.name, e.name)) || (v.cases.push(e), L("ir", n.id, `case "${e.name}" filled by model`));
+							for (let e of o) {
+								if (v.cases.some((t) => sm(t.name, e.name))) continue;
 								let t = Xl({
 									name: e.name,
 									kind: e.kind,
@@ -22544,8 +22571,8 @@ async function Sh(e) {
 										body: ""
 									}, e.symbol)
 								});
-								if (t && jp(t) && !fu(t, v).length) {
-									_.cases.push({
+								if (t && jp(t) && !fu(t, y).length) {
+									v.cases.push({
 										name: e.name,
 										kind: e.kind,
 										body: t,
@@ -22554,105 +22581,105 @@ async function Sh(e) {
 											kind: e.kind,
 											body: t
 										}, e.symbol)
-									}), i.mechanicalFixes++, N("ir", n.id, `case "${e.name}" rebound via clade (0 tok)`);
+									}), i.mechanicalFixes++, L("ir", n.id, `case "${e.name}" rebound via clade (0 tok)`);
 									continue;
 								}
 								let r = Fu("unparseable", "");
-								R.push(`${n.id}: case "${e.name}" ${r} (coverage reduced)`), N("ir", n.id, `case "${e.name}" ${r} (coverage reduced)`);
+								a("parse"), B.push(`${n.id}: case "${e.name}" ${r} (coverage reduced)`), L("ir", n.id, `case "${e.name}" ${r} (coverage reduced)`);
 							}
 						}
 					}
 				} catch (e) {
-					N("ir", n.id, `per-case fill failed for [${a.map((e) => `"${e.name}"`).join(", ")}]: ${e instanceof Error ? e.message : String(e)}`);
+					L("ir", n.id, `per-case fill failed for [${o.map((e) => `"${e.name}"`).join(", ")}]: ${e instanceof Error ? e.message : String(e)}`);
 				}
 			}
-			if (_.cases.length > 0) break;
+			if (v.cases.length > 0) break;
 		}
-		let S = new Set(_.cases.map((e) => e.name)), E = f.cases.filter((e) => !S.has(e.name)), ee = null;
-		if (E.length) {
-			N("ir", n.id, Fm(E.map((e) => e.name), "fallback"));
-			for (let e of E) d.set(e.name, (d.get(e.name) ?? 0) + 1);
+		let S = new Set(v.cases.map((e) => e.name)), w = m.cases.filter((e) => !S.has(e.name)), T = null;
+		if (w.length) {
+			L("ir", n.id, Fm(w.map((e) => e.name), "fallback")), o.add(n.id);
+			for (let e of w) f.set(e.name, (f.get(e.name) ?? 0) + 1);
 			for (let r = 0; r < t.irAttempts; r++) {
-				M();
-				for (let e of E) l.set(e.name, (l.get(e.name) ?? 0) + 1);
-				let t = await e.llm.generateTests(le, n, `Plan-bound fallback. Required cases: ${f.cases.map((e) => `${e.kind}:${e.name}`).join(", ")}`, { attempt: r + 1 });
+				ce(), r > 0 && i.irRedraws++;
+				for (let e of w) l.set(e.name, (l.get(e.name) ?? 0) + 1);
+				let t = await e.llm.generateTests(z, n, `Plan-bound fallback. Required cases: ${m.cases.map((e) => `${e.kind}:${e.name}`).join(", ")}`, { attempt: r + 1 });
 				if (t.parts?.cases.length) {
 					for (let e of t.parts.cases) {
-						let t = f.cases.find((t) => sm(t.name, e.name));
+						let t = m.cases.find((t) => sm(t.name, e.name));
 						if (!t) continue;
 						let r = e.body, a = cm(r);
 						if (a.unwrapped && (r = a.body, i.mechanicalFixes++), !jp(r)) {
 							let e = Dd(r);
-							e && (R.push(`${n.id}: case "${t.name}" dropped — ${e} (coverage reduced)`), N("ir", n.id, `case "${t.name}" dropped — ${e} (coverage reduced)`), S.add(t.name));
+							e && (B.push(`${n.id}: case "${t.name}" dropped — ${e} (coverage reduced)`), L("ir", n.id, `case "${t.name}" dropped — ${e} (coverage reduced)`), S.add(t.name));
 							continue;
 						}
-						fu(r, v).length || S.has(t.name) || (_.cases.push({
+						fu(r, y).length || S.has(t.name) || (v.cases.push({
 							...e,
 							name: t.name,
 							kind: t.kind,
 							body: r
 						}), S.add(t.name));
 					}
-					if (t.parts.imports.length && (_.imports = f.imports), !f.cases.some((e) => !S.has(e.name))) break;
+					if (t.parts.imports.length && (v.imports = m.imports), !m.cases.some((e) => !S.has(e.name))) break;
 				} else if (t.content && !C(t.content).length && !kd(t.content)) {
-					ee = t.content;
+					T = t.content;
 					break;
 				}
-				if (!E.some((e) => !S.has(e.name))) break;
+				if (!w.some((e) => !S.has(e.name))) break;
 			}
 		}
-		if (ee) {
+		if (T) {
 			if (e.runSuite) {
-				let t = Zd(await e.runSuite(Xd(le), {
+				let t = Zd(await e.runSuite(Xd(z), {
 					path: n.testFile,
-					content: ee
+					content: T
 				}));
-				if (N("ir", n.id, Qd(t)), !t.isRed) return N("ir", n.id, "born-red: all-vacuous fixture suite — freeze refused (assert observable behavior)"), {
+				if (L("ir", n.id, Qd(t)), !t.isRed) return L("ir", n.id, "born-red: all-vacuous fixture suite — freeze refused (assert observable behavior)"), {
 					status: "deferred",
 					reason: "born-red vacuous suite"
 				};
 			}
-			let t = Nf(ee, n.testFile, le);
-			return ee = t.content, t.injected.length && (N("ir", n.id, `suite scaffold-wire: injected ${t.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += t.injected.length, i.substrateFixes += t.injected.length), de.push({
+			let t = Nf(T, n.testFile, z);
+			return T = t.content, t.injected.length && (L("ir", n.id, `suite scaffold-wire: injected ${t.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += t.injected.length, i.substrateFixes += t.injected.length), he.push({
 				path: n.testFile,
-				content: ee
-			}), z.set(n.id, ee), N("ir", n.id, `frozen suite ${n.testFile} (fixture fallback)`), { status: "frozen" };
+				content: T
+			}), V.set(n.id, T), (_e.get(n.id) ?? 1) <= 1 && !o.has(n.id) && i.featuresFrozenWithoutRedraw++, L("ir", n.id, `frozen suite ${n.testFile} (fixture fallback)`), { status: "frozen" };
 		}
-		let D = Ad(_.cases);
-		if (D.length) {
-			N("ir", n.id, `syntax — ${D.length} broken case(s) pinpointed`);
-			for (let t of D) {
-				let r = _.cases.findIndex((e) => sm(e.name, t.name));
+		let E = Ad(v.cases);
+		if (E.length) {
+			L("ir", n.id, `syntax — ${E.length} broken case(s) pinpointed`);
+			for (let t of E) {
+				let r = v.cases.findIndex((e) => sm(e.name, t.name));
 				if (r < 0) continue;
-				let a = Up(_.cases[r].body, t.error);
-				a && (_.cases[r] = {
-					..._.cases[r],
+				let a = Up(v.cases[r].body, t.error);
+				a && (v.cases[r] = {
+					...v.cases[r],
 					body: a.body
-				}, i.mechanicalFixes++, e.onLesson?.(pm(`ir-syntax|${a.token}`, t.error, `${a.via} repair of case body (${a.token})`)), N("ir", n.id, `case "${t.name}" healed via ${a.via} (${a.token}, 0 tok)`));
+				}, i.mechanicalFixes++, e.onLesson?.(pm(`ir-syntax|${a.token}`, t.error, `${a.via} repair of case body (${a.token})`)), L("ir", n.id, `case "${t.name}" healed via ${a.via} (${a.token}, 0 tok)`));
 			}
-			if (D = Ad(_.cases), D.length) {
-				for (let e of D) {
-					let t = _.cases.find((t) => sm(t.name, e.name))?.body ?? "";
+			if (E = Ad(v.cases), E.length) {
+				for (let e of E) {
+					let t = v.cases.find((t) => sm(t.name, e.name))?.body ?? "";
 					if (rp(e.error) || !t.trim()) {
 						if (Gl(e.name)) {
-							let t = Kl(e.name), r = _.cases.findIndex((t) => sm(t.name, e.name));
-							if (r >= 0 && jp(t) && !fu(t, v).length) {
-								_.cases[r] = {
-									..._.cases[r],
+							let t = Kl(e.name), r = v.cases.findIndex((t) => sm(t.name, e.name));
+							if (r >= 0 && jp(t) && !fu(t, y).length) {
+								v.cases[r] = {
+									...v.cases[r],
 									body: t,
 									clade: Yl({
 										name: e.name,
-										kind: _.cases[r].kind,
+										kind: v.cases[r].kind,
 										body: t
 									}, e.name)
-								}, i.templatedCases++, i.mechanicalFixes++, N("ir", n.id, `case "${e.name}" filled via ${Rl} (0 tok, empty-draw)`);
+								}, i.templatedCases++, i.mechanicalFixes++, L("ir", n.id, `case "${e.name}" filled via ${Rl} (0 tok, empty-draw)`);
 								continue;
 							}
 						}
-						N("ir", n.id, `case "${e.name}" ${np(1)} — skipped failure stack`);
+						L("ir", n.id, `case "${e.name}" ${np(1)} — skipped failure stack`);
 						continue;
 					}
-					let r = t.replace(/\s+/g, " ").slice(0, 80), a = dh(y, {
+					let r = t.replace(/\s+/g, " ").slice(0, 80), a = dh(O, {
 						featureId: n.id,
 						caseName: e.name,
 						kind: "parse",
@@ -22660,42 +22687,42 @@ async function Sh(e) {
 						parseError: e.error,
 						snippet: r
 					});
-					if (y = a.state, a.pushed) N("ir", n.id, `case "${e.name}" deferred to failure stack (instance ${a.pushed.instance}/3)`);
+					if (O = a.state, a.pushed) L("ir", n.id, `case "${e.name}" deferred to failure stack (instance ${a.pushed.instance}/3)`);
 					else {
 						let r = Fu(e.error, t);
-						R.push(`${n.id}: case "${e.name}" ${r} (coverage reduced)`), N("ir", n.id, `case "${e.name}" ${r} (coverage reduced)`);
+						B.push(`${n.id}: case "${e.name}" ${r} (coverage reduced)`), L("ir", n.id, `case "${e.name}" ${r} (coverage reduced)`);
 					}
 				}
-				for (; y.queue.some((e) => e.featureId === n.id);) {
-					M();
-					let t = fh(y);
-					y = t.state;
+				for (; O.queue.some((e) => e.featureId === n.id);) {
+					ce();
+					let t = fh(O);
+					O = t.state;
 					let r = t.entry;
 					if (!r || r.featureId !== n.id) {
-						r && (y = dh(y, r).state);
+						r && (O = dh(O, r).state);
 						break;
 					}
 					try {
 						let t = Dl({
-							spec: le,
+							spec: z,
 							feature: n,
-							parts: _,
+							parts: v,
 							stubs: n.stubs,
 							lessons: e.lessons ?? [],
-							siblingParts: fe,
+							siblingParts: ge,
 							target: r.caseName,
 							stage: "fill",
-							conceptText: w.get(n.id) ?? null,
+							conceptText: k.get(n.id) ?? null,
 							findingEvidence: gh(r)
 						});
-						N("ir", n.id, t.logLine), l.set(r.caseName, (l.get(r.caseName) ?? 0) + 1);
-						let a = _.cases.find((e) => sm(e.name, r.caseName));
+						L("ir", n.id, t.logLine), l.set(r.caseName, (l.get(r.caseName) ?? 0) + 1);
+						let a = v.cases.find((e) => sm(e.name, r.caseName));
 						if (!a) continue;
-						let o = await e.llm.fixTestCases(le, n, [{
+						let o = await e.llm.fixTestCases(z, n, [{
 							name: a.name,
 							kind: a.kind,
 							errors: [gh(r), Ol(t)]
-						}], [], _.imports, {
+						}], [], v.imports, {
 							temperature: xh[xh.length - 1],
 							attempt: r.instance
 						});
@@ -22713,22 +22740,22 @@ async function Sh(e) {
 							let e = Up(c, u.error);
 							e && (c = e.body, i.mechanicalFixes++);
 						}
-						let d = _.cases.findIndex((e) => sm(e.name, r.caseName));
+						let d = v.cases.findIndex((e) => sm(e.name, r.caseName));
 						if (d >= 0 && jp(c) && !Ad([{
 							name: a.name,
 							body: c
-						}]).length && !fu(c, v).length) _.cases[d] = {
-							..._.cases[d],
+						}]).length && !fu(c, y).length) v.cases[d] = {
+							...v.cases[d],
 							body: c
-						}, N("ir", n.id, `case "${r.caseName}" warm-repaired from failure stack`);
+						}, L("ir", n.id, `case "${r.caseName}" warm-repaired from failure stack`);
 						else {
 							let e = hh({
 								oraclePass: !0,
 								warmRedraw: !0
 							});
-							R.push(`${n.id}: case "${r.caseName}" ${e} (coverage reduced)`), N("ir", n.id, `case "${r.caseName}" ${e} (coverage reduced)`), _ = {
-								..._,
-								cases: _.cases.filter((e) => !sm(e.name, r.caseName))
+							B.push(`${n.id}: case "${r.caseName}" ${e} (coverage reduced)`), L("ir", n.id, `case "${r.caseName}" ${e} (coverage reduced)`), v = {
+								...v,
+								cases: v.cases.filter((e) => !sm(e.name, r.caseName))
 							};
 						}
 					} catch {
@@ -22736,32 +22763,32 @@ async function Sh(e) {
 							oraclePass: !0,
 							warmRedraw: !0
 						});
-						R.push(`${n.id}: case "${r.caseName}" ${e} (coverage reduced)`), N("ir", n.id, `case "${r.caseName}" ${e} (coverage reduced)`), _ = {
-							..._,
-							cases: _.cases.filter((e) => !sm(e.name, r.caseName))
+						B.push(`${n.id}: case "${r.caseName}" ${e} (coverage reduced)`), L("ir", n.id, `case "${r.caseName}" ${e} (coverage reduced)`), v = {
+							...v,
+							cases: v.cases.filter((e) => !sm(e.name, r.caseName))
 						};
 					}
 				}
-				if (D = Ad(_.cases), D.length) {
-					let e = new Set(D.map((e) => e.name));
-					_ = {
-						..._,
-						cases: _.cases.filter((t) => !e.has(t.name) && jp(t.body))
+				if (E = Ad(v.cases), E.length) {
+					let e = new Set(E.map((e) => e.name));
+					v = {
+						...v,
+						cases: v.cases.filter((t) => !e.has(t.name) && jp(t.body))
 					};
 				}
 			}
 		}
-		for (let e of f.cases.filter((e) => !_.cases.some((t) => t.name === e.name))) {
-			let t = Im(e.name, l.get(e.name) ?? 0, u.get(e.name) ?? 0, d.get(e.name) ?? 0);
-			R.push(`${n.id}: ${t}`), N("ir", n.id, t);
+		for (let e of m.cases.filter((e) => !v.cases.some((t) => t.name === e.name))) {
+			let t = Im(e.name, l.get(e.name) ?? 0, u.get(e.name) ?? 0, f.get(e.name) ?? 0);
+			B.push(`${n.id}: ${t}`), L("ir", n.id, t);
 		}
-		if (!_.cases.length) {
+		if (!v.cases.length) {
 			let e = Lm({
-				frozenByFeature: z,
-				lessonKeys: B,
-				irPartsByFeature: fe
+				frozenByFeature: V,
+				lessonKeys: H,
+				irPartsByFeature: ge
 			});
-			return N("ir", n.id, Bm({
+			return L("ir", n.id, Bm({
 				frozenCount: e.frozenCount,
 				siblingCaseCount: e.siblingCaseCount
 			})), {
@@ -22769,31 +22796,31 @@ async function Sh(e) {
 				reason: `fill exhaustion (cycles=${x}, floor=${b}, metaloop=${r})`
 			};
 		}
-		let te = ne(n, _.imports, _.cases), O = C(te), re = O.length ? null : kd(te);
-		if (!O.length && !re) {
-			let e = _.cases.filter((e) => Dd(e.body));
+		let D = ne(n, v.imports, v.cases), te = C(D), j = te.length ? null : kd(D);
+		if (!te.length && !j) {
+			let e = v.cases.filter((e) => Dd(e.body));
 			if (e.length) {
 				for (let t of e) {
 					let e = Dd(t.body);
-					R.push(`${n.id}: case "${t.name}" dropped — ${e} (coverage reduced)`), N("ir", n.id, `case "${t.name}" dropped — ${e} (coverage reduced)`);
+					B.push(`${n.id}: case "${t.name}" dropped — ${e} (coverage reduced)`), L("ir", n.id, `case "${t.name}" dropped — ${e} (coverage reduced)`);
 				}
-				_ = {
-					imports: _.imports,
-					cases: _.cases.filter((e) => !Dd(e.body))
-				}, te = ne(n, _.imports, _.cases), _.cases.length || (re = "dynamic-eval: all cases rejected (runtime code synthesis)");
+				v = {
+					imports: v.imports,
+					cases: v.cases.filter((e) => !Dd(e.body))
+				}, D = ne(n, v.imports, v.cases), v.cases.length || (j = "dynamic-eval: all cases rejected (runtime code synthesis)");
 			}
 		}
-		if (!O.length && re) {
-			let e = Dm(te, re);
-			e && !kd(e.content) && (te = e.content, re = null, i.mechanicalFixes++, N("ir", n.id, `pre-freeze delimiter oracle heal (${e.classKey}, ${e.edits} edit${e.edits === 1 ? "" : "s"}, 0 tok)`));
+		if (!te.length && j) {
+			let e = Dm(D, j);
+			e && !kd(e.content) && (D = e.content, j = null, i.mechanicalFixes++, L("ir", n.id, `pre-freeze delimiter oracle heal (${e.classKey}, ${e.edits} edit${e.edits === 1 ? "" : "s"}, 0 tok)`));
 		}
-		if (O.length || re) {
+		if (te.length || j) {
 			let e = Lm({
-				frozenByFeature: z,
-				lessonKeys: B,
-				irPartsByFeature: fe
+				frozenByFeature: V,
+				lessonKeys: H,
+				irPartsByFeature: ge
 			});
-			return N("ir", n.id, `IR suite invalid (${O.length || 1} shape/syntax finding) — ${Bm({
+			return L("ir", n.id, `IR suite invalid (${te.length || 1} shape/syntax finding) — ${Bm({
 				frozenCount: e.frozenCount,
 				siblingCaseCount: e.siblingCaseCount
 			})}`), {
@@ -22801,33 +22828,33 @@ async function Sh(e) {
 				reason: "suite failed validation"
 			};
 		}
-		if (o = te, c = {
-			..._,
-			cases: _.cases.map((e) => ({
+		if (s = D, c = {
+			...v,
+			cases: v.cases.map((e) => ({
 				...e,
 				clade: e.clade ?? Yl(e)
 			}))
 		}, e.runSuite && c.cases.length > 0) {
-			let t = Xd(le), r = await e.runSuite(t, {
+			let t = Xd(z), r = await e.runSuite(t, {
 				path: n.testFile,
-				content: o
+				content: s
 			}), a = Zd(r);
 			if (!a.isRed) {
-				let s = new Set(c.cases.filter((e) => !r.failures.some((t) => t.name.includes(e.name))).map((e) => e.name)), l = c.cases.filter((e) => s.has(e.name)).map((e) => ({
+				let o = new Set(c.cases.filter((e) => !r.failures.some((t) => t.name.includes(e.name))).map((e) => e.name)), l = c.cases.filter((e) => o.has(e.name)).map((e) => ({
 					name: e.name,
 					kind: e.kind,
 					errors: [$d]
 				}));
 				if (l.length) {
-					N("ir", n.id, `born-red: ${l.length} vacuous case(s) → surgery (${$d})`);
+					L("ir", n.id, `born-red: ${l.length} vacuous case(s) → surgery (${$d})`);
 					try {
-						let s = lm(l, (await e.llm.fixTestCases(le, n, l, [], c.imports, { purpose: `born-red surgery: ${n.id}` })).cases);
-						i.mechanicalFixes += s.unwrapFixes;
+						let o = lm(l, (await e.llm.fixTestCases(z, n, l, [], c.imports, { purpose: `born-red surgery: ${n.id}` })).cases);
+						i.mechanicalFixes += o.unwrapFixes;
 						let u = c.cases.map((e) => {
 							let t = l.findIndex((t) => sm(t.name, e.name));
-							return t >= 0 && s.cases[t] ? {
+							return t >= 0 && o.cases[t] ? {
 								...e,
-								...s.cases[t],
+								...o.cases[t],
 								name: l[t].name,
 								kind: l[t].kind,
 								clade: e.clade
@@ -22836,161 +22863,161 @@ async function Sh(e) {
 						!C(d).length && !kd(d) && (c = {
 							imports: c.imports,
 							cases: u
-						}, o = d, te = d, i.irSurgeries++, r = await e.runSuite(t, {
+						}, s = d, D = d, i.irSurgeries++, r = await e.runSuite(t, {
 							path: n.testFile,
-							content: o
+							content: s
 						}), a = Zd(r));
 					} catch (e) {
-						N("ir", n.id, `born-red surgery failed: ${e instanceof Error ? e.message : String(e)}`);
+						L("ir", n.id, `born-red surgery failed: ${e instanceof Error ? e.message : String(e)}`);
 					}
 				}
 			}
-			if (N("ir", n.id, Qd(a)), !a.isRed) return N("ir", n.id, "born-red: suite still vacuous after surgery — freeze refused"), {
+			if (L("ir", n.id, Qd(a)), !a.isRed) return L("ir", n.id, "born-red: suite still vacuous after surgery — freeze refused"), {
 				status: "deferred",
 				reason: "born-red vacuous suite"
 			};
 		}
-		let ie = Zl(c.cases);
-		k += ie.schemad, A += ie.freeform, i.cladeRatio = `${k}:${A}`;
-		let ae = Nf(o, n.testFile, le);
-		return o = ae.content, ae.injected.length && (N("ir", n.id, `suite scaffold-wire: injected ${ae.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += ae.injected.length, i.substrateFixes += ae.injected.length), de.push({
+		let re = Zl(c.cases);
+		oe += re.schemad, M += re.freeform, i.cladeRatio = `${oe}:${M}`;
+		let ie = Nf(s, n.testFile, z);
+		return s = ie.content, ie.injected.length && (L("ir", n.id, `suite scaffold-wire: injected ${ie.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += ie.injected.length, i.substrateFixes += ie.injected.length), he.push({
 			path: n.testFile,
-			content: o
-		}), z.set(n.id, o), c && fe.set(n.id, c), N("ir", n.id, `frozen suite ${n.testFile} (clades ${ie.schemad}:${ie.freeform}; aggregate ${i.cladeRatio})`), { status: "frozen" };
-	}, he = /* @__PURE__ */ new Map(), ge = /* @__PURE__ */ new Map(), H = (e) => {
-		let t = (he.get(e) ?? 0) + 1;
-		return he.set(e, t), t;
-	}, U = (e) => {
-		ge.set(e, Lm({
-			frozenByFeature: z,
-			lessonKeys: B,
-			irPartsByFeature: fe
+			content: s
+		}), V.set(n.id, s), c && ge.set(n.id, c), (_e.get(n.id) ?? 1) <= 1 && !o.has(n.id) && i.featuresFrozenWithoutRedraw++, L("ir", n.id, `frozen suite ${n.testFile} (clades ${re.schemad}:${re.freeform}; aggregate ${i.cladeRatio})`), { status: "frozen" };
+	}, _e = /* @__PURE__ */ new Map(), ve = /* @__PURE__ */ new Map(), ye = (e) => {
+		let t = (_e.get(e) ?? 0) + 1;
+		return _e.set(e, t), t;
+	}, be = (e) => {
+		ve.set(e, Lm({
+			frozenByFeature: V,
+			lessonKeys: H,
+			irPartsByFeature: ge
 		}));
-	}, W = (e) => {
-		let t = ge.get(e);
+	}, K = (e) => {
+		let t = ve.get(e);
 		return !t || Rm(t, Lm({
-			frozenByFeature: z,
-			lessonKeys: B,
-			irPartsByFeature: fe
+			frozenByFeature: V,
+			lessonKeys: H,
+			irPartsByFeature: ge
 		}));
-	}, G = [];
-	for (let e of ue) M(), H(e.id), U(e.id), (await me(e, 1)).status === "deferred" && G.push(e.id);
-	let _e = [];
-	if (G.length) {
-		let e = Jm(G, le.features);
-		N("ir", null, Hm(e));
+	}, xe = [];
+	for (let e of me) ce(), ye(e.id), be(e.id), (await G(e, 1)).status === "deferred" && (xe.push(e.id), i.deferredTotal++);
+	let Se = [];
+	if (xe.length) {
+		let e = Jm(xe, z.features);
+		L("ir", null, Hm(e));
 		for (let t of e) {
-			M();
-			let e = ue.find((e) => e.id === t);
+			ce();
+			let e = me.find((e) => e.id === t);
 			if (e) {
-				if (!W(t)) {
-					N("ir", t, Wm()), _e.push(t);
+				if (!K(t)) {
+					L("ir", t, Wm()), Se.push(t);
 					continue;
 				}
-				H(t), U(t), (await me(e, 2)).status !== "frozen" && _e.push(t);
+				ye(t), be(t), c.has(t) || (c.add(t), i.deferredRelitigated++), (await G(e, 2)).status === "frozen" ? i.deferredResolvedAfterRelitigation++ : Se.push(t);
 			}
 		}
 	}
-	let ve = [];
-	if (_e.length) {
-		let e = Jm(_e, le.features);
-		N("ir", null, Um(e));
+	let q = [];
+	if (Se.length) {
+		let e = Jm(Se, z.features);
+		L("ir", null, Um(e));
 		for (let t of e) {
-			M();
-			let e = ue.find((e) => e.id === t);
+			ce();
+			let e = me.find((e) => e.id === t);
 			if (!e) {
-				ve.push(t);
+				q.push(t);
 				continue;
 			}
-			if (!W(t)) {
-				N("ir", t, Wm()), ve.push(t);
+			if (!K(t)) {
+				L("ir", t, Wm()), q.push(t);
 				continue;
 			}
-			H(t), U(t), (await me(e, 3)).status !== "frozen" && ve.push(t);
+			ye(t), be(t), c.has(t) || (c.add(t), i.deferredRelitigated++), (await G(e, 3)).status === "frozen" ? i.deferredResolvedAfterRelitigation++ : q.push(t);
 		}
 	}
-	for (let e of ve) {
-		R.some((t) => t.startsWith(`${e}: no-coverage`)) || R.push(Gm(e)), N("ir", e, "no-coverage — abandoned after metaloop 3");
-		for (let t of le.features) {
+	for (let e of q) {
+		B.some((t) => t.startsWith(`${e}: no-coverage`)) || B.push(Gm(e)), L("ir", e, "no-coverage — abandoned after metaloop 3");
+		for (let t of z.features) {
 			if (!t.deps.includes(e)) continue;
 			let n = Km(t.id, e);
-			R.some((e) => e === n) || R.push(n), N("ir", t.id, `uses ${e} — dependency uncovered`);
+			B.some((e) => e === n) || B.push(n), L("ir", t.id, `uses ${e} — dependency uncovered`);
 		}
 	}
-	let ye = /* @__PURE__ */ new Map();
-	for (let t of ue) {
-		M();
-		let n = z.get(t.id);
+	let Ce = /* @__PURE__ */ new Map();
+	for (let t of me) {
+		ce();
+		let n = V.get(t.id);
 		if (n == null) continue;
-		let r = t.deps.flatMap((e) => le.features.find((t) => t.id === e)?.files ?? []).map((e) => ye.get(e)).filter((e) => e != null);
-		if (typeof e.llm.drawConcept == "function" && !w.has(t.id)) try {
-			let n = wl(t, le), r = await e.llm.drawConcept(n, t, {
+		let r = t.deps.flatMap((e) => z.features.find((t) => t.id === e)?.files ?? []).map((e) => Ce.get(e)).filter((e) => e != null);
+		if (typeof e.llm.drawConcept == "function" && !k.has(t.id)) try {
+			let n = wl(t, z), r = await e.llm.drawConcept(n, t, {
 				temperature: 1.1,
 				purpose: `concept: ${t.id}`
 			});
-			r?.trim() && (w.set(t.id, r.trim()), i.conceptDraws++, N("build", t.id, El(t.id, r.trim().length)));
+			r?.trim() && (k.set(t.id, r.trim()), i.conceptDraws++, L("build", t.id, El(t.id, r.trim().length)));
 		} catch (e) {
-			N("build", t.id, `concept draw failed: ${e instanceof Error ? e.message : String(e)}`);
+			L("build", t.id, `concept draw failed: ${e instanceof Error ? e.message : String(e)}`);
 		}
-		let a = [...ye.values()].filter((e) => !t.files.includes(e.path)), o = Dl({
-			spec: le,
+		let o = [...Ce.values()].filter((e) => !t.files.includes(e.path)), s = Dl({
+			spec: z,
 			feature: t,
-			parts: fe.get(t.id) ?? null,
+			parts: ge.get(t.id) ?? null,
 			stubs: t.stubs,
 			lessons: e.lessons ?? [],
-			siblingParts: fe,
-			siblingImpls: a,
+			siblingParts: ge,
+			siblingImpls: o,
 			target: `build|${t.id}`,
 			stage: "build",
-			conceptText: w.get(t.id) ?? null,
+			conceptText: k.get(t.id) ?? null,
 			signature: t.exports[0] ? {
 				name: t.exports[0].symbol,
 				params: [],
 				returnType: "unknown"
 			} : null
 		});
-		N("build", t.id, o.logLine), i.superbufferDraws++;
-		let s = await e.llm.generateImplementation(le, t, n, r, {
-			context: Ol(o),
+		L("build", t.id, s.logLine), i.superbufferDraws++;
+		let c = await e.llm.generateImplementation(z, t, n, r, {
+			context: Ol(s),
 			purpose: `build: ${t.files.join(", ")}`
-		}), c = _(s, t);
-		c.length && N("build", t.id, `boundary violations dropped: ${c.join("; ")}`);
-		let l = s.filter((e) => t.files.includes(e.path)), u = [...ye.values()], d = await dd(l, u, "build");
-		d.gateUnavailable && I("build", t.id);
-		for (let e of d.rejected) N("build", t.id, `build draw rejected: ${e.reason} in ${e.path}`);
-		for (let n of d.ok) {
-			let r = await Td(n, [...u.filter((e) => e.path !== n.path), n]);
-			if (r.ok && r.gateUnavailable && P("build", t.id), !r.ok) {
-				i.parsePoisonIncidents++, N("build", t.id, r.event), e.onLesson?.(pm(Ed(n.path, r.message), r.message, "program-parse rejection — incumbent kept"));
+		}), l = _(c, t);
+		l.length && L("build", t.id, `boundary violations dropped: ${l.join("; ")}`);
+		let u = c.filter((e) => t.files.includes(e.path)), d = [...Ce.values()], f = await dd(u, d, "build");
+		f.gateUnavailable && de("build", t.id);
+		for (let e of f.rejected) a("conformance"), L("build", t.id, `build draw rejected: ${e.reason} in ${e.path}`);
+		for (let n of f.ok) {
+			let r = await Td(n, [...d.filter((e) => e.path !== n.path), n]);
+			if (r.ok && r.gateUnavailable && le("build", t.id), !r.ok) {
+				i.parsePoisonIncidents++, a("parse"), L("build", t.id, r.event), e.onLesson?.(pm(Ed(n.path, r.message), r.message, "program-parse rejection — incumbent kept"));
 				continue;
 			}
-			ye.set(n.path, n), u.push(n);
+			Ce.set(n.path, n), d.push(n);
 		}
-		let f = t.files.map((e) => ye.get(e)).filter((e) => e != null);
-		if (f.length) {
-			let e = wf(f, t.stubs), n = /* @__PURE__ */ new Set();
+		let p = t.files.map((e) => Ce.get(e)).filter((e) => e != null);
+		if (p.length) {
+			let e = wf(p, t.stubs), n = /* @__PURE__ */ new Set();
 			for (let r of e.fixes) {
 				let e = `${r.path}\0${r.note}`;
-				n.has(e) || (n.add(e), N("build", t.id, `export-conformance: ${r.note} (0 tok)`), i.mechanicalFixes++, i.substrateFixes++);
+				n.has(e) || (n.add(e), L("build", t.id, `export-conformance: ${r.note} (0 tok)`), i.mechanicalFixes++, i.substrateFixes++);
 			}
-			for (let t of e.files) ye.set(t.path, t);
+			for (let t of e.files) Ce.set(t.path, t);
 		}
-		N("build", t.id, `built ${t.files.filter((e) => ye.has(e)).length}/${t.files.length} owned files`);
+		L("build", t.id, `built ${t.files.filter((e) => Ce.has(e)).length}/${t.files.length} owned files`);
 	}
-	let be = /* @__PURE__ */ new Set(), K = 0;
-	for (let e of ue) z.has(e.id) && e.files.length !== 0 && (K += 1, e.files.filter((e) => ye.has(e)).length === 0 && (be.add(e.id), N("build", e.id, `build-failed: 0/${e.files.length} owned files — RHA ladder skipped`), R.push(`${e.id}: build-failed (0/${e.files.length} owned files)`)));
-	let xe = K > 0 && be.size === K;
-	if (xe) {
-		let e = ue.reduce((e, t) => e + (z.has(t.id) ? t.files.length : 0), 0);
-		N("build", null, `build phase failed: 0/${e} files — RHA skipped`), R.push(`build phase failed: 0/${e} files — RHA skipped`);
+	let we = /* @__PURE__ */ new Set(), Te = 0;
+	for (let e of me) V.has(e.id) && e.files.length !== 0 && (Te += 1, e.files.filter((e) => Ce.has(e)).length === 0 && (we.add(e.id), L("build", e.id, `build-failed: 0/${e.files.length} owned files — RHA ladder skipped`), B.push(`${e.id}: build-failed (0/${e.files.length} owned files)`)));
+	let Ee = Te > 0 && we.size === Te;
+	if (Ee) {
+		let e = me.reduce((e, t) => e + (V.has(t.id) ? t.files.length : 0), 0);
+		L("build", null, `build phase failed: 0/${e} files — RHA skipped`), B.push(`build phase failed: 0/${e} files — RHA skipped`);
 	}
-	let Se = () => {
+	let De = () => {
 		let e = [];
-		for (let t of ue) for (let n of t.stubs) e.push(ye.get(n.path) ?? n);
+		for (let t of me) for (let n of t.stubs) e.push(Ce.get(n.path) ?? n);
 		return e;
-	}, q = (e) => e.deps.flatMap((e) => le.features.find((t) => t.id === e)?.files ?? []).map((e) => ye.get(e)).filter((e) => e != null);
-	if (e.runSuite && !xe) {
-		let n = /* @__PURE__ */ new Map(), r = /* @__PURE__ */ new Set(), a = (e, t) => e[0]?.crash ? `suite crashed: ${e[0].message.slice(0, 160)}` : `${t - e.length}/${t} passing`, o = (e, t, n) => (t.crashed ? [{
+	}, Oe = (e) => e.deps.flatMap((e) => z.features.find((t) => t.id === e)?.files ?? []).map((e) => Ce.get(e)).filter((e) => e != null);
+	if (e.runSuite && !Ee) {
+		let n = /* @__PURE__ */ new Map(), r = /* @__PURE__ */ new Set(), o = (e, t) => e[0]?.crash ? `suite crashed: ${e[0].message.slice(0, 160)}` : `${t - e.length}/${t} passing`, c = (e, t, n) => (t.crashed ? [{
 			name: "__suite__",
 			message: t.crashed,
 			crash: !0
@@ -23000,9 +23027,9 @@ async function Sh(e) {
 		}))).map((t) => {
 			let i = op(t.name, t.message), a = "crash" in t && !!t.crash;
 			if (a && !i.detail.file) {
-				let a = ud(Se());
+				let a = ud(De());
 				a.length === 1 && (i.detail.file = a[0].path, i.kind = "transpile", i.classKey = `transpile|${a[0].path}`);
-				let o = Bd(Se(), {
+				let o = Bd(De(), {
 					path: e.testFile,
 					content: n
 				}, t.message);
@@ -23011,8 +23038,8 @@ async function Sh(e) {
 					let a = {
 						path: e.testFile,
 						content: n
-					}, s = Se(), c = ju(s, a), l = !Mu(t.message), u = l ? [] : Gd(s, a), d = !l && r.has(c) ? c : void 0;
-					!l && !d && r.add(c), L("rha", e.id, Nu({
+					}, s = De(), c = ju(s, a), l = !Mu(t.message), u = l ? [] : Gd(s, a), d = !l && r.has(c) ? c : void 0;
+					!l && !d && r.add(c), fe("rha", e.id, Nu({
 						miss: o.miss,
 						crashMessage: t.message,
 						seams: d ? [] : u,
@@ -23021,7 +23048,7 @@ async function Sh(e) {
 						seamRefHash: d
 					}));
 					let f = Wd(s, a, t.message, null);
-					f && (N("rha", e.id, f.event), f.pair && (i.detail.file = f.pair[0]));
+					f && (L("rha", e.id, f.event), f.pair && (i.detail.file = f.pair[0]));
 				}
 			}
 			return {
@@ -23029,110 +23056,110 @@ async function Sh(e) {
 				crash: a,
 				cls: i
 			};
-		}), s = (e, t, n) => {
+		}), l = (e, t, n) => {
 			for (let r of e) {
 				if (r.path === n) {
-					z.set(t, r.content);
-					let e = de.findIndex((e) => e.path === n);
-					e >= 0 && (de[e] = {
+					V.set(t, r.content);
+					let e = he.findIndex((e) => e.path === n);
+					e >= 0 && (he[e] = {
 						path: n,
 						content: r.content
 					});
-				} else ye.set(r.path, {
+				} else Ce.set(r.path, {
 					path: r.path,
 					content: r.content
 				});
-				i.mechanicalFixes++, i.substrateFixes++, d(r.classKey, "fixed");
+				i.mechanicalFixes++, i.substrateFixes++, w(r.classKey, "fixed");
 				let e = r.note.replace(/\s+/g, " ").trim().slice(0, 120);
-				l.push({
+				g.push({
 					classKey: r.classKey,
 					editShape: e,
 					afterSnippet: r.content.slice(0, 240),
 					path: r.path
 				});
 			}
-		}, c = (t, n, r, i) => {
+		}, d = (t, n, r, i) => {
 			let a = {
 				path: n,
 				content: r
-			}, o = Wd(Se(), a, i, Dm);
-			if (!o || (N("rha", t, o.event), !o.fixes || !o.fixes.length)) return !1;
-			let c = `boundary-fault|${o.pair ? o.pair.join("⨝") : ""}`;
-			return s(o.fixes.map((e) => ({
+			}, o = Wd(De(), a, i, Dm);
+			if (!o || (L("rha", t, o.event), !o.fixes || !o.fixes.length)) return !1;
+			let s = `boundary-fault|${o.pair ? o.pair.join("⨝") : ""}`;
+			return l(o.fixes.map((e) => ({
 				...e,
-				classKey: c
-			})), t, n), N("rha", t, `substrate: ${c} → fixed (0 tok)`), e.onLesson?.(pm(c, i, `boundary seam-heal ${o.pair?.join(" ⨝ ") ?? ""}`)), !0;
-		}, u = (e) => {
+				classKey: s
+			})), t, n), L("rha", t, `substrate: ${s} → fixed (0 tok)`), e.onLesson?.(pm(s, i, `boundary seam-heal ${o.pair?.join(" ⨝ ") ?? ""}`)), !0;
+		}, f = (e) => {
 			let t = 0;
 			for (let [r, i] of [...n]) {
 				if (i.sig !== e) continue;
 				n.delete(r);
-				let a = R.findIndex((e) => e === `${r}: crash|unattributed`);
-				a >= 0 && R.splice(a, 1), N("auth", r, `unparked — delimiter oracle cleared ${e}`), t++;
+				let a = B.findIndex((e) => e === `${r}: crash|unattributed`);
+				a >= 0 && B.splice(a, 1), L("auth", r, `unparked — delimiter oracle cleared ${e}`), t++;
 			}
 			return t;
-		}, f = (e, t, n, r) => {
+		}, p = (e, t, n, r) => {
 			let i = 0;
 			for (let n of e) {
 				if (n === t) continue;
-				let e = ue.find((e) => e.id === n), a = e ? z.get(n) : void 0;
+				let e = me.find((e) => e.id === n), a = e ? V.get(n) : void 0;
 				if (!e || a == null) continue;
 				let o = Dm(a, r);
-				o && (s([{
+				o && (l([{
 					path: e.testFile,
 					content: o.content,
 					note: `propagated frozen-suite spot-heal (${o.classKey}) to ${e.testFile}`,
 					classKey: `regex-literal|${r.slice(0, 40)}`
-				}], n, e.testFile), N("rha", n, `frozen-suite spot-heal: ${e.testFile} (delimiter:${o.classKey}, ${o.edits} edit${o.edits === 1 ? "" : "s"}, 0 tok)`), N("ir", n, "suite re-frozen after quarantine spot-heal — parses clean"), i++);
+				}], n, e.testFile), L("rha", n, `frozen-suite spot-heal: ${e.testFile} (delimiter:${o.classKey}, ${o.edits} edit${o.edits === 1 ? "" : "s"}, 0 tok)`), L("ir", n, "suite re-frozen after quarantine spot-heal — parses clean"), i++);
 			}
 			return i;
-		}, p = async (t, n) => {
-			let a = n[0], o = ue.find((e) => e.id === a), l = o ? z.get(o.id) : void 0;
-			if (!o || l == null) return !1;
-			let d = await e.runSuite(Se(), {
+		}, m = async (t, n) => {
+			let a = n[0], o = me.find((e) => e.id === a), s = o ? V.get(o.id) : void 0;
+			if (!o || s == null) return !1;
+			let c = await e.runSuite(De(), {
 				path: o.testFile,
-				content: l
+				content: s
 			});
-			if (!d.crashed) return !1;
-			let p = op("__suite__", d.crashed);
-			if (!p.detail.file) {
-				let e = Bd(Se(), {
+			if (!c.crashed) return !1;
+			let u = op("__suite__", c.crashed);
+			if (!u.detail.file) {
+				let e = Bd(De(), {
 					path: o.testFile,
-					content: l
-				}, d.crashed);
-				if (e.file) p.detail.file = e.file;
+					content: s
+				}, c.crashed);
+				if (e.file) u.detail.file = e.file;
 				else if (e.miss) {
 					let n = {
 						path: o.testFile,
-						content: l
-					}, i = Se(), a = ju(i, n), s = !Mu(d.crashed), f = s ? [] : Gd(i, n), p = !s && r.has(a) ? a : void 0;
-					if (!s && !p && r.add(a), L("rha", null, Nu({
+						content: s
+					}, i = De(), a = ju(i, n), l = !Mu(c.crashed), u = l ? [] : Gd(i, n), p = !l && r.has(a) ? a : void 0;
+					if (!l && !p && r.add(a), fe("rha", null, Nu({
 						miss: e.miss,
-						crashMessage: d.crashed,
-						seams: p ? [] : f,
+						crashMessage: c.crashed,
+						seams: p ? [] : u,
 						programHash: p ? void 0 : a,
-						suppressSeams: s,
+						suppressSeams: l,
 						seamRefHash: p
-					})), c(o.id, o.testFile, l, d.crashed)) return u(t), !0;
+					})), d(o.id, o.testFile, s, c.crashed)) return f(t), !0;
 				}
 			}
 			let m = {
 				path: o.testFile,
-				content: l
+				content: s
 			};
 			i.substrateAttempts++;
-			let h = Dp(p, Se(), m, le);
-			g(p.classKey, h, o.id);
-			let _;
-			if (h.status === "fixed" && h.fix) _ = h.fixes?.length ? h.fixes : [h.fix];
+			let h = Dp(u, De(), m, z);
+			te(u.classKey, h, o.id);
+			let g;
+			if (h.status === "fixed" && h.fix) g = h.fixes?.length ? h.fixes : [h.fix];
 			else {
-				h.status === "refused" ? i.substrateRefusals++ : (h.status === "cataloged" || h.status === "catalog-drift" || h.status === "no-handler") && (i.substrateNoHandler++, N("rha", null, `substrate: ${p.classKey} → ${xp(h)} (0 tok)`), h.status === "catalog-drift" && L("rha", null, [Uf(p.message)]));
+				h.status === "refused" ? i.substrateRefusals++ : (h.status === "cataloged" || h.status === "catalog-drift" || h.status === "no-handler") && (i.substrateNoHandler++, L("rha", null, `substrate: ${u.classKey} → ${xp(h)} (0 tok)`), h.status === "catalog-drift" && fe("rha", null, [Uf(u.message)]));
 				let e = [{
 					path: o.testFile,
-					content: l
+					content: s
 				}];
-				if (p.detail.file && p.detail.file !== o.testFile) {
-					let t = Se().find((e) => e.path === p.detail.file);
+				if (u.detail.file && u.detail.file !== o.testFile) {
+					let t = De().find((e) => e.path === u.detail.file);
 					t && e.push({
 						path: t.path,
 						content: t.content
@@ -23140,55 +23167,55 @@ async function Sh(e) {
 				}
 				let t = [];
 				for (let n of e) {
-					let e = Dm(n.content, d.crashed);
+					let e = Dm(n.content, c.crashed);
 					e && e.content !== n.content && t.push({
 						path: n.path,
 						content: e.content,
 						note: `delimiter oracle last-sweep (${e.classKey}, ${e.edits} edit${e.edits === 1 ? "" : "s"}) on ${n.path}`,
-						classKey: p.classKey
+						classKey: u.classKey
 					});
 				}
-				if (!t.length) return N("rha", null, `crash quarantine diagnosis: ${p.classKey} → ${h.status}(${h.reason ?? ""})`), !1;
-				_ = t;
+				if (!t.length) return L("rha", null, `crash quarantine diagnosis: ${u.classKey} → ${h.status}(${h.reason ?? ""})`), !1;
+				g = t;
 			}
-			if (p.kind === "duplicate-decl" || p.kind === "regex-literal" || p.kind === "transpile" || p.kind === "crash") {
-				let e = Se().map((e) => {
-					let t = _.find((t) => t.path === e.path);
+			if (u.kind === "duplicate-decl" || u.kind === "regex-literal" || u.kind === "transpile" || u.kind === "crash") {
+				let e = De().map((e) => {
+					let t = g.find((t) => t.path === e.path);
 					return t ? {
 						path: e.path,
 						content: t.content
 					} : e;
 				});
-				for (let t of _) e.some((e) => e.path === t.path) || (e = [...e, {
+				for (let t of g) e.some((e) => e.path === t.path) || (e = [...e, {
 					path: t.path,
 					content: t.content
 				}]);
 				let t = !1;
-				if (p.kind === "duplicate-decl") {
+				if (u.kind === "duplicate-decl") {
 					let n = Rd(e);
 					n && /has already been declared/i.test(n) && (t = !0);
-					for (let n of _) if (n.path !== o.testFile && Fd(Nd(e, n.path))) {
+					for (let n of g) if (n.path !== o.testFile && Fd(Nd(e, n.path))) {
 						t = !0;
 						break;
 					}
-				} else for (let n of _) if (n.path !== o.testFile && Fd(Nd(e, n.path))) {
+				} else for (let n of g) if (n.path !== o.testFile && Fd(Nd(e, n.path))) {
 					t = !0;
 					break;
 				}
-				if (t) return i.substrateRefusals++, N("rha", null, `crash quarantine diagnosis: ${p.classKey} → refused(probe-failed)`), !1;
+				if (t) return i.substrateRefusals++, L("rha", null, `crash quarantine diagnosis: ${u.classKey} → refused(probe-failed)`), !1;
 			}
-			s(_, o.id, o.testFile);
-			let v = _.find((e) => e.path === o.testFile), y = v != null;
-			y && (N("rha", o.id, `frozen-suite spot-heal: ${o.testFile} (delimiter:${p.classKey.split("|")[0]}, 0 tok)`), N("ir", o.id, "suite re-frozen after quarantine spot-heal — parses clean"));
-			for (let t of _) e.onLesson?.(pm(t.classKey, p.message, t.note));
-			return N("rha", null, `crash quarantine diagnosis: ${p.classKey} → fixed (0 tok)`), y && f(n, o.id, v, d.crashed), u(t), !0;
+			l(g, o.id, o.testFile);
+			let _ = g.find((e) => e.path === o.testFile), v = _ != null;
+			v && (L("rha", o.id, `frozen-suite spot-heal: ${o.testFile} (delimiter:${u.classKey.split("|")[0]}, 0 tok)`), L("ir", o.id, "suite re-frozen after quarantine spot-heal — parses clean"));
+			for (let t of g) e.onLesson?.(pm(t.classKey, u.message, t.note));
+			return L("rha", null, `crash quarantine diagnosis: ${u.classKey} → fixed (0 tok)`), v && p(n, o.id, _, c.crashed), f(t), !0;
 		}, h = async () => {
 			let t = /* @__PURE__ */ new Map();
-			for (let n of ue) {
-				let r = z.get(n.id);
+			for (let n of me) {
+				let r = V.get(n.id);
 				if (r == null) continue;
-				M();
-				let i = await e.runSuite(Se(), {
+				ce();
+				let i = await e.runSuite(De(), {
 					path: n.testFile,
 					content: r
 				});
@@ -23196,48 +23223,50 @@ async function Sh(e) {
 				let a = Zf(i.crashed);
 				t.set(a, [...t.get(a) ?? [], n.id]);
 			}
-			for (let [e, n] of t) n.length < 2 || (N("rha", null, `crash quarantine: ${e} across ${n.length} features — ladders frozen`), await p(e, n));
+			for (let [e, n] of t) n.length < 2 || (a("crash"), L("rha", null, `crash quarantine: ${e} across ${n.length} features — ladders frozen`), await m(e, n));
 		};
 		await h();
 		let v = async () => {
 			for (let [t] of [...n]) {
-				let r = ue.find((e) => e.id === t), i = r ? z.get(t) : void 0;
+				let r = me.find((e) => e.id === t), i = r ? V.get(t) : void 0;
 				if (!r || i == null) continue;
-				let a = await e.runSuite(Se(), {
+				let a = await e.runSuite(De(), {
 					path: r.testFile,
 					content: i
 				});
-				!a.crashed && a.failures.length === 0 && (n.delete(t), N("auth", t, "unparked — shared artifact change cleared crash"));
+				!a.crashed && a.failures.length === 0 && (n.delete(t), L("auth", t, "unparked — shared artifact change cleared crash"));
 			}
 		};
-		for (let r of ue) {
-			let l = z.get(r.id);
-			if (l == null || n.has(r.id) || be.has(r.id)) continue;
-			let d = fe.get(r.id) ?? null, f = /* @__PURE__ */ new Set(), p = /* @__PURE__ */ new Map(), b = !1, x = 0, S = !1, T = 0, E = /* @__PURE__ */ new Map(), ee = "", k = Zm(), A = 0, F = "";
+		for (let r of me) {
+			let p = V.get(r.id);
+			if (p == null || n.has(r.id) || we.has(r.id)) continue;
+			i.nodesTotal++;
+			let m = ge.get(r.id) ?? null, g = /* @__PURE__ */ new Set(), y = /* @__PURE__ */ new Map(), b = !1, x = 0, S = !1, w = 0, T = /* @__PURE__ */ new Map(), E = "", A = Zm(), j = 0, re = "";
 			{
-				M();
-				let t = await e.runSuite(Se(), {
+				ce();
+				let t = await e.runSuite(De(), {
 					path: r.testFile,
-					content: l
+					content: p
 				});
-				if (T = t.total, !t.crashed && t.failures.length === 0) {
-					i.passesPerFeature[r.id] = 0, N("auth", r.id, "converged in 0 passes");
+				if (w = t.total, !t.crashed && t.failures.length === 0) {
+					i.passesPerFeature[r.id] = 0, i.nodesBuiltCleanFirstPass++, L("auth", r.id, "converged in 0 passes");
 					continue;
 				}
 				if (t.crashed) {
-					let a = o(r, t, l)[0]?.cls;
-					if (a && Yf(a.kind)) {
-						let u = {
+					a("execution");
+					let o = c(r, t, p)[0]?.cls;
+					if (o && Yf(o.kind)) {
+						let a = {
 							path: r.testFile,
-							content: l
+							content: p
 						};
-						if (!Qf(a, Se(), u)) {
+						if (!Qf(o, De(), a)) {
 							i.substrateAttempts++;
-							let d = Dp(a, Se(), u, le);
-							if (g(a.classKey, d, r.id), d.status === "fixed" && d.fix) {
-								let t = d.fixes?.length ? d.fixes : [d.fix], n = !0;
-								if (a.kind === "duplicate-decl") {
-									let e = Se().map((e) => {
+							let s = Dp(o, De(), a, z);
+							if (te(o.classKey, s, r.id), s.status === "fixed" && s.fix) {
+								let t = s.fixes?.length ? s.fixes : [s.fix], n = !0;
+								if (o.kind === "duplicate-decl") {
+									let e = De().map((e) => {
 										let n = t.find((t) => t.path === e.path);
 										return n ? {
 											path: e.path,
@@ -23251,84 +23280,84 @@ async function Sh(e) {
 									}
 								}
 								if (n) {
-									s(t, r.id, r.testFile), l = z.get(r.id) ?? l;
+									l(t, r.id, r.testFile), p = V.get(r.id) ?? p;
 									for (let n of t) {
-										ee = `substrate: ${n.note}`;
+										E = `substrate: ${n.note}`;
 										let t = /delimiter oracle/.test(n.note) ? " [delimiter oracle heal]" : "";
-										N("rha", r.id, `substrate: ${a.classKey} → fixed (0 tok)${t}`), e.onLesson?.(pm(n.classKey, a.message, n.note));
+										L("rha", r.id, `substrate: ${o.classKey} → fixed (0 tok)${t}`), e.onLesson?.(pm(n.classKey, o.message, n.note));
 									}
-									let n = await e.runSuite(Se(), {
+									let n = await e.runSuite(De(), {
 										path: r.testFile,
-										content: l
+										content: p
 									});
 									if (!n.crashed && n.failures.length === 0) {
-										i.passesPerFeature[r.id] = 0, N("auth", r.id, "converged in 0 passes"), await v();
+										i.passesPerFeature[r.id] = 0, L("auth", r.id, "converged in 0 passes"), await v();
 										continue;
 									}
 								} else i.substrateRefusals++;
-							} else d.status === "refused" ? (i.substrateRefusals++, N("rha", r.id, `substrate: ${a.classKey} → refused(${d.reason ?? "unproven"}) (0 tok)`)) : (d.status === "cataloged" || d.status === "catalog-drift" || d.status === "no-handler") && (i.substrateNoHandler++, N("rha", r.id, `substrate: ${a.classKey} → ${xp(d)} (0 tok)`), d.status === "catalog-drift" && L("rha", r.id, [Uf(a.message)]));
-							let f = await e.runSuite(Se(), {
+							} else s.status === "refused" ? (i.substrateRefusals++, L("rha", r.id, `substrate: ${o.classKey} → refused(${s.reason ?? "unproven"}) (0 tok)`)) : (s.status === "cataloged" || s.status === "catalog-drift" || s.status === "no-handler") && (i.substrateNoHandler++, L("rha", r.id, `substrate: ${o.classKey} → ${xp(s)} (0 tok)`), s.status === "catalog-drift" && fe("rha", r.id, [Uf(o.message)]));
+							let u = await e.runSuite(De(), {
 								path: r.testFile,
-								content: l
+								content: p
 							});
-							if (!Qf(o(r, f, l)[0]?.cls ?? a, Se(), u)) if (c(r.id, r.testFile, l, f.crashed ?? t.crashed)) {
-								l = z.get(r.id) ?? l;
-								let t = await e.runSuite(Se(), {
+							if (!Qf(c(r, u, p)[0]?.cls ?? o, De(), a)) if (d(r.id, r.testFile, p, u.crashed ?? t.crashed)) {
+								p = V.get(r.id) ?? p;
+								let t = await e.runSuite(De(), {
 									path: r.testFile,
-									content: l
+									content: p
 								});
 								if (!t.crashed && t.failures.length === 0) {
-									i.passesPerFeature[r.id] = 0, N("auth", r.id, "converged in 0 passes"), await v();
+									i.passesPerFeature[r.id] = 0, L("auth", r.id, "converged in 0 passes"), await v();
 									continue;
 								}
 							} else {
-								n.set(r.id, { sig: Zf(t.crashed) }), R.push(`${r.id}: crash|unattributed`), i.passesPerFeature[r.id] = 0, N("rha", r.id, "blocked-crash: parked (crash|unattributed)");
+								n.set(r.id, { sig: Zf(t.crashed) }), B.push(`${r.id}: crash|unattributed`), i.passesPerFeature[r.id] = 0, L("rha", r.id, "blocked-crash: parked (crash|unattributed)");
 								continue;
 							}
 						}
 					}
 				}
 			}
-			let se = async () => {
-				M();
-				let t = await e.runSuite(Se(), {
+			let oe = async () => {
+				ce();
+				let t = await e.runSuite(De(), {
 					path: r.testFile,
-					content: l
+					content: p
 				});
-				T = t.total;
-				let n = o(r, t, l), i = new Set(n.map((e) => e.cls.classKey));
-				for (let [t, n] of E) !i.has(t) && ee && e.onLesson?.(pm(t, n, ee));
-				E = new Map(n.map((e) => [e.cls.classKey, e.message]));
-				let s = new Set(n.map((e) => e.name));
-				for (let e of s) p.set(e, (p.get(e) ?? 0) + 1);
-				for (let e of [...p.keys()]) s.has(e) || p.delete(e);
-				for (let e of n) f.add(`${e.name === "__suite__" ? "" : e.name + ": "}${e.message.split("\n")[0].slice(0, 160)}`);
+				w = t.total;
+				let n = c(r, t, p), i = new Set(n.map((e) => e.cls.classKey));
+				for (let [t, n] of T) !i.has(t) && E && e.onLesson?.(pm(t, n, E));
+				T = new Map(n.map((e) => [e.cls.classKey, e.message]));
+				let a = new Set(n.map((e) => e.name));
+				for (let e of a) y.set(e, (y.get(e) ?? 0) + 1);
+				for (let e of [...y.keys()]) a.has(e) || y.delete(e);
+				for (let e of n) g.add(`${e.name === "__suite__" ? "" : e.name + ": "}${e.message.split("\n")[0].slice(0, 160)}`);
 				for (let e of n) if (e.crash) {
 					let t = Zf(e.message);
-					re.add(`crash-sig|${t}`);
-					let n = ae.get(t);
-					n || (n = /* @__PURE__ */ new Set(), ae.set(t, n)), n.add(r.id);
-				} else re.add(`${r.id}|${e.name}`);
-				return N("auth", r.id, a(n, t.total)), n;
-			}, ce = async (t, n) => {
-				let a = _(t, r);
-				a.length && N("rha", r.id, `boundary violations dropped: ${a.join("; ")}`);
-				let o = t.filter((e) => r.files.includes(e.path)), s = async (t, n) => {
-					let a = await Td(t, [...n.filter((e) => e.path !== t.path), t]);
-					return a.ok && a.gateUnavailable && P("rha", r.id), a.ok ? (ye.set(t.path, t), !0) : (i.parsePoisonIncidents++, N("rha", r.id, a.event), e.onLesson?.(pm(Ed(t.path, a.message), a.message, "program-parse rejection — incumbent kept")), !1);
+					N.add(`crash-sig|${t}`);
+					let n = F.get(t);
+					n || (n = /* @__PURE__ */ new Set(), F.set(t, n)), n.add(r.id);
+				} else N.add(`${r.id}|${e.name}`);
+				return L("auth", r.id, o(n, t.total)), n;
+			}, M = async (t, n) => {
+				let o = _(t, r);
+				o.length && L("rha", r.id, `boundary violations dropped: ${o.join("; ")}`);
+				let s = t.filter((e) => r.files.includes(e.path)), c = async (t, n) => {
+					let o = await Td(t, [...n.filter((e) => e.path !== t.path), t]);
+					return o.ok && o.gateUnavailable && le("rha", r.id), o.ok ? (Ce.set(t.path, t), !0) : (i.parsePoisonIncidents++, a("parse"), L("rha", r.id, o.event), e.onLesson?.(pm(Ed(t.path, o.message), o.message, "program-parse rejection — incumbent kept")), !1);
 				};
 				if (n?.vet) {
-					let e = Se().filter((e) => !o.some((t) => t.path === e.path)), t = wf(o, r.stubs), a = /* @__PURE__ */ new Set();
+					let e = De().filter((e) => !s.some((t) => t.path === e.path)), t = wf(s, r.stubs), a = /* @__PURE__ */ new Set();
 					for (let e of t.fixes) {
 						let t = `${e.path}\0${e.note}`;
-						a.has(t) || (a.add(t), N("rha", r.id, `export-conformance: ${e.note} (0 tok)`), i.mechanicalFixes++, i.substrateFixes++);
+						a.has(t) || (a.add(t), L("rha", r.id, `export-conformance: ${e.note} (0 tok)`), i.mechanicalFixes++, i.substrateFixes++);
 					}
-					let c = t.files, { ok: l, rejected: u, gateUnavailable: d } = await dd(c, e);
-					d && I("rha", r.id);
-					for (let e of u) N("rha", r.id, `${n.label ?? "draw"} rejected: ${e.reason} in ${e.path}`);
+					let o = t.files, { ok: l, rejected: u, gateUnavailable: d } = await dd(o, e);
+					d && de("rha", r.id);
+					for (let e of u) L("rha", r.id, `${n.label ?? "draw"} rejected: ${e.reason} in ${e.path}`);
 					let f = u.length === 0, p = [];
 					for (let t of l) {
-						if (!await s(t, [...e, ...p])) {
+						if (!await c(t, [...e, ...p])) {
 							f = !1;
 							continue;
 						}
@@ -23336,9 +23365,9 @@ async function Sh(e) {
 					}
 					return f;
 				}
-				let c = !0;
-				for (let e of o) await s(e, Se()) || (c = !1);
-				return c;
+				let l = !0;
+				for (let e of s) await c(e, De()) || (l = !1);
+				return l;
 			}, ue = (e) => e.map((e) => {
 				let t = e.cls?.detail.file || r.files[0] || "", n = e.crash || e.cls?.kind === "regex-literal" || e.cls?.kind === "duplicate-decl" || e.cls?.kind === "transpile" || e.cls?.kind === "crash" && !!e.cls.detail.file, i = e.cls ? Xf(e.cls) : null, a = i && !e.message.includes(i) ? `${e.message}\n${i}` : e.message;
 				return n ? {
@@ -23355,67 +23384,67 @@ async function Sh(e) {
 					featureId: r.id,
 					testName: e.name
 				};
-			}), B = (e) => {
-				let t = [...E.entries()].filter(([t]) => t === e || t.startsWith("boundary-fault|") || t === "crash|suite").map(([, e]) => e)[0] ?? [...E.values()][0];
-				if (t && c(r.id, r.testFile, l, t)) return l = z.get(r.id) ?? l, !0;
+			}), R = (e) => {
+				let t = [...T.entries()].filter(([t]) => t === e || t.startsWith("boundary-fault|") || t === "crash|suite").map(([, e]) => e)[0] ?? [...T.values()][0];
+				if (t && d(r.id, r.testFile, p, t)) return p = V.get(r.id) ?? p, !0;
 				if (t) {
 					let i = {
 						path: r.testFile,
-						content: l
-					}, a = Jd(Se(), i, t);
-					if (a && (N("rha", r.id, a.event), L("rha", r.id, [a.event]), a.set.length)) {
-						let o = Yd([...Se(), i], a.set, Dm, t);
-						if (o.length) return s(o.map((e) => ({
+						content: p
+					}, a = Jd(De(), i, t);
+					if (a && (L("rha", r.id, a.event), fe("rha", r.id, [a.event]), a.set.length)) {
+						let o = Yd([...De(), i], a.set, Dm, t);
+						if (o.length) return l(o.map((e) => ({
 							...e,
 							classKey: `ddmin|${a.set.join("⨝")}`
-						})), r.id, r.testFile), l = z.get(r.id) ?? l, N("rha", r.id, `ddmin heal applied on [${a.set.join(", ")}] (0 tok)`), u(e), !0;
+						})), r.id, r.testFile), p = V.get(r.id) ?? p, L("rha", r.id, `ddmin heal applied on [${a.set.join(", ")}] (0 tok)`), f(e), !0;
 						S = !0, n.set(r.id, { sig: e });
-						let c = `crash|unattributed — ${a.event}`;
-						return R.some((e) => e.startsWith(`${r.id}: crash|unattributed`)) || R.push(`${r.id}: ${c}`), N("rha", r.id, `blocked-crash: parked (${a.event})`), !1;
+						let s = `crash|unattributed — ${a.event}`;
+						return B.some((e) => e.startsWith(`${r.id}: crash|unattributed`)) || B.push(`${r.id}: ${s}`), L("rha", r.id, `blocked-crash: parked (${a.event})`), !1;
 					}
 				}
-				return S = !0, n.set(r.id, { sig: e }), R.some((e) => e.startsWith(`${r.id}: crash|unattributed`)) || R.push(`${r.id}: crash|unattributed`), N("rha", r.id, "blocked-crash: parked (crash|unattributed)"), !1;
-			}, V = await D({
-				measure: se,
+				return S = !0, n.set(r.id, { sig: e }), B.some((e) => e.startsWith(`${r.id}: crash|unattributed`)) || B.push(`${r.id}: crash|unattributed`), L("rha", r.id, "blocked-crash: parked (crash|unattributed)"), !1;
+			}, pe = await D({
+				measure: oe,
 				signature: (e) => e.map((e) => `${e.name}|${e.message.split("\n")[0]}`).sort().join("~"),
 				maxPasses: t.maxPasses,
 				stallLimit: t.stallLimit,
 				progressStall: t.progressStall,
 				abort: () => S,
 				repair: async (t, n) => {
-					if (M(), S) return;
-					let a = t.map((e) => e.cls).filter(Boolean), o = {
+					if (ce(), S) return;
+					let o = t.map((e) => e.cls).filter(Boolean), c = {
 						path: r.testFile,
-						content: l
-					}, s = !1, c = !1, u = !1;
-					for (let t of a) {
+						content: p
+					}, l = !1, u = !1, d = !1;
+					for (let t of o) {
 						i.substrateAttempts++;
-						let n = Dp(t, Se(), o, le);
-						if (g(t.classKey, n, r.id), n.status === "cataloged" || n.status === "catalog-drift" || n.status === "no-handler") {
-							i.substrateNoHandler++, N("rha", r.id, `substrate: ${t.classKey} → ${xp(n)} (0 tok)`), n.status === "catalog-drift" && L("rha", r.id, [Uf(t.message)]);
+						let n = Dp(t, De(), c, z);
+						if (te(t.classKey, n, r.id), n.status === "cataloged" || n.status === "catalog-drift" || n.status === "no-handler") {
+							i.substrateNoHandler++, L("rha", r.id, `substrate: ${t.classKey} → ${xp(n)} (0 tok)`), n.status === "catalog-drift" && fe("rha", r.id, [Uf(t.message)]);
 							continue;
 						}
 						if (n.status === "refused" || !n.fix) {
-							if (i.substrateRefusals++, N("rha", r.id, `substrate: ${t.classKey} → refused(${n.reason ?? "unproven"}) (0 tok)`), Yf(t.kind)) {
+							if (i.substrateRefusals++, L("rha", r.id, `substrate: ${t.classKey} → refused(${n.reason ?? "unproven"}) (0 tok)`), Yf(t.kind)) {
 								if (!t.detail.file) {
-									let e = Vd(Se(), o, t.message);
+									let e = Vd(De(), c, t.message);
 									e && (t.detail.file = e);
 								}
-								if (!Qf(t, Se(), o)) {
-									if (B(t.classKey)) {
-										s = !0;
+								if (!Qf(t, De(), c)) {
+									if (R(t.classKey)) {
+										l = !0;
 										continue;
 									}
-									c = !0;
+									u = !0;
 									break;
 								}
-								u = !0, c = !0;
+								d = !0, u = !0;
 							}
 							continue;
 						}
 						let a = n.fixes?.length ? n.fixes : [n.fix];
 						if (t.kind === "regex-literal" || t.kind === "transpile" || t.kind === "crash" || t.kind === "duplicate-decl") {
-							let e = Se().map((e) => {
+							let e = De().map((e) => {
 								let t = a.find((t) => t.path === e.path);
 								return t ? {
 									path: e.path,
@@ -23439,64 +23468,64 @@ async function Sh(e) {
 								break;
 							}
 							if (n) {
-								if (i.substrateRefusals++, N("rha", r.id, `substrate: ${t.classKey} → refused(probe-failed) (0 tok)`), Yf(t.kind) && !Qf(t, Se(), o)) {
-									if (B(t.classKey)) {
-										s = !0;
+								if (i.substrateRefusals++, L("rha", r.id, `substrate: ${t.classKey} → refused(probe-failed) (0 tok)`), Yf(t.kind) && !Qf(t, De(), c)) {
+									if (R(t.classKey)) {
+										l = !0;
 										continue;
 									}
-									c = !0;
+									u = !0;
 									break;
 								}
-								Yf(t.kind) && (u = Qf(t, Se(), o), c = !0);
+								Yf(t.kind) && (d = Qf(t, De(), c), u = !0);
 								continue;
 							}
 						}
 						for (let n of a) {
 							if (n.path === r.testFile) {
-								l = n.content, z.set(r.id, n.content);
-								let e = de.findIndex((e) => e.path === r.testFile);
-								e >= 0 && (de[e] = {
+								p = n.content, V.set(r.id, n.content);
+								let e = he.findIndex((e) => e.path === r.testFile);
+								e >= 0 && (he[e] = {
 									path: r.testFile,
 									content: n.content
 								});
-							} else ye.set(n.path, {
+							} else Ce.set(n.path, {
 								path: n.path,
 								content: n.content
 							});
-							i.mechanicalFixes++, i.substrateFixes++, ee = `substrate: ${n.note}`;
+							i.mechanicalFixes++, i.substrateFixes++, E = `substrate: ${n.note}`;
 							let a = /delimiter oracle/.test(n.note) ? " [delimiter oracle heal]" : "";
-							N("rha", r.id, `substrate: ${t.classKey} → fixed (0 tok)${a}`), e.onLesson?.(pm(n.classKey, t.message, n.note));
+							L("rha", r.id, `substrate: ${t.classKey} → fixed (0 tok)${a}`), e.onLesson?.(pm(n.classKey, t.message, n.note));
 						}
-						s = !0;
+						l = !0;
 					}
-					if (s || c && !u || S) return;
-					let _ = t[0]?.cls, v = (!!_?.detail.file && (_.detail.file === r.testFile || _.detail.file.replace(/\.(ts|js)$/, "") === r.testFile.replace(/\.(ts|js)$/, "")) || !!_?.detail.caseName) && (_.kind === "transpile" || _.kind === "regex-literal" || _.kind === "crash" || !!t[0]?.crash);
-					if (d && x < 2 && v) {
+					if (l || u && !d || S) return;
+					let f = t[0]?.cls, _ = (!!f?.detail.file && (f.detail.file === r.testFile || f.detail.file.replace(/\.(ts|js)$/, "") === r.testFile.replace(/\.(ts|js)$/, "")) || !!f?.detail.caseName) && (f.kind === "transpile" || f.kind === "regex-literal" || f.kind === "crash" || !!t[0]?.crash);
+					if (m && x < 2 && _) {
 						x++;
-						let n = Ad(d.cases).map((e) => {
-							let t = d.cases.find((t) => t.name === e.name);
+						let n = Ad(m.cases).map((e) => {
+							let t = m.cases.find((t) => t.name === e.name);
 							return {
 								name: t.name,
 								kind: t.kind,
 								errors: [e.error]
 							};
 						});
-						if (!n.length && _?.detail.caseName) {
-							let e = d.cases.find((e) => e.name === _.detail.caseName || sm(e.name, _.detail.caseName) || _.detail.caseName.endsWith(e.name));
+						if (!n.length && f?.detail.caseName) {
+							let e = m.cases.find((e) => e.name === f.detail.caseName || sm(e.name, f.detail.caseName) || f.detail.caseName.endsWith(e.name));
 							e && (n = [{
 								name: e.name,
 								kind: e.kind,
 								errors: [t[0]?.message ?? "execution-position crash"]
 							}]);
 						}
-						if (n.length || (n = d.cases.filter((e) => Dd(e.body)).map((e) => ({
+						if (n.length || (n = m.cases.filter((e) => Dd(e.body)).map((e) => ({
 							name: e.name,
 							kind: e.kind,
 							errors: [Dd(e.body)]
 						}))), n.length) {
-							N("rha", r.id, `substrate: pinpointed ${n.length} unparseable case(s) — IR-side regeneration (impl untouched)`);
+							L("rha", r.id, `substrate: pinpointed ${n.length} unparseable case(s) — IR-side regeneration (impl untouched)`);
 							try {
-								let t = d.cases.map((e) => {
+								let t = m.cases.map((e) => {
 									if (!n.some((t) => t.name === e.name)) return e;
 									let t = Xl(e);
 									return t && jp(t) ? (i.mechanicalFixes++, {
@@ -23509,8 +23538,8 @@ async function Sh(e) {
 									let n = yh(a), o = [];
 									for (let s = 0; s < Ym.length; s++) {
 										let c = Ym[s];
-										M(), i.permutationDraws++;
-										let l = lm(a, (await e.llm.fixTestCases(le, r, n, [], d.imports, {
+										ce(), i.permutationDraws++;
+										let l = lm(a, (await e.llm.fixTestCases(z, r, n, [], m.imports, {
 											temperature: c,
 											candidate: {
 												n: s + 1,
@@ -23526,66 +23555,66 @@ async function Sh(e) {
 												name: a[t].name,
 												kind: a[t].kind
 											} : e;
-										}), f = ne(r, d.imports, u), p = !!kd(f) || !!C(f).length, m = Ad(u.filter((e) => a.some((t) => sm(t.name, e.name)))).length;
+										}), d = ne(r, m.imports, u), f = !!kd(d) || !!C(d).length, p = Ad(u.filter((e) => a.some((t) => sm(t.name, e.name)))).length;
 										o.push({
 											value: u,
 											temp: c,
-											score: p ? 0 : Math.max(0, a.length - m),
-											findings: p ? a.length + 1 : m,
-											label: p ? "unparseable" : `${a.length - m}/${a.length} healed`
+											score: f ? 0 : Math.max(0, a.length - p),
+											findings: f ? a.length + 1 : p,
+											label: f ? "unparseable" : `${a.length - p}/${a.length} healed`
 										});
 									}
 									if (o.length) {
 										let e = eh(o);
-										i.permutationWins++, N("rha", r.id, th(e)), t = e.picked.value;
+										i.permutationWins++, L("rha", r.id, th(e)), t = e.picked.value;
 									}
 								}
-								d = {
-									imports: d.imports,
+								m = {
+									imports: m.imports,
 									cases: t
 								};
-								let o = ne(r, d.imports, d.cases);
+								let o = ne(r, m.imports, m.cases);
 								if (!C(o).length && !kd(o)) {
-									l = o, z.set(r.id, o);
-									let e = de.findIndex((e) => e.path === r.testFile);
-									e >= 0 && (de[e] = {
+									p = o, V.set(r.id, o);
+									let e = he.findIndex((e) => e.path === r.testFile);
+									e >= 0 && (he[e] = {
 										path: r.testFile,
 										content: o
-									}), fe.set(r.id, d), i.irSurgeries++, ee = "IR-side case regeneration (suite did not parse)", N("rha", r.id, "suite re-frozen — parses clean");
+									}), ge.set(r.id, m), i.irSurgeries++, E = "IR-side case regeneration (suite did not parse)", L("rha", r.id, "suite re-frozen — parses clean");
 									return;
 								}
-								N("rha", r.id, "case regeneration still does not parse — discarded");
+								L("rha", r.id, "case regeneration still does not parse — discarded");
 							} catch (e) {
-								N("rha", r.id, `IR-side regeneration failed: ${e instanceof Error ? e.message : String(e)}`);
+								L("rha", r.id, `IR-side regeneration failed: ${e instanceof Error ? e.message : String(e)}`);
 							}
 						}
 					}
-					let y = [...p.entries()].filter(([, e]) => e >= 3).map(([e]) => e);
-					if (!b && d && n >= 3 && y.length && !t[0]?.crash) {
+					let v = [...y.entries()].filter(([, e]) => e >= 3).map(([e]) => e);
+					if (!b && m && n >= 3 && v.length && !t[0]?.crash) {
 						b = !0;
-						let n = d.cases.filter((e) => y.some((t) => t.includes(e.name))).map((e) => ({
+						let n = m.cases.filter((e) => v.some((t) => t.includes(e.name))).map((e) => ({
 							name: e.name,
 							kind: e.kind,
 							errors: t.filter((t) => t.name.includes(e.name)).map((e) => e.message.slice(0, 300))
 						})).filter((e) => e.errors.length);
 						if (n.length) {
-							N("rha", r.id, `IR-case surgery: ${n.length} cases fail every pass — bounded conform-to-stub redraw`);
+							L("rha", r.id, `IR-case surgery: ${n.length} cases fail every pass — bounded conform-to-stub redraw`);
 							try {
-								let t = d.cases.map((e) => {
+								let t = m.cases.map((e) => {
 									if (!n.some((t) => t.name === e.name)) return e;
 									let t = Xl(e);
-									return t && jp(t) ? (i.mechanicalFixes++, N("rha", r.id, `case "${e.name}" rebound via clade (0 tok)`), {
+									return t && jp(t) ? (i.mechanicalFixes++, L("rha", r.id, `case "${e.name}" rebound via clade (0 tok)`), {
 										...e,
 										body: t,
 										clade: e.clade ?? Yl(e)
 									}) : e;
-								}), a = n.filter((e) => t.find((t) => t.name === e.name)?.body === d.cases.find((t) => t.name === e.name)?.body);
+								}), a = n.filter((e) => t.find((t) => t.name === e.name)?.body === m.cases.find((t) => t.name === e.name)?.body);
 								if (a.length) {
 									let n = yh(a), o = [];
 									for (let s = 0; s < Ym.length; s++) {
 										let c = Ym[s];
-										M(), i.permutationDraws++;
-										let l = lm(a, (await e.llm.fixTestCases(le, r, n, [], d.imports, {
+										ce(), i.permutationDraws++;
+										let l = lm(a, (await e.llm.fixTestCases(z, r, n, [], m.imports, {
 											temperature: c,
 											candidate: {
 												n: s + 1,
@@ -23602,159 +23631,159 @@ async function Sh(e) {
 												kind: a[t].kind,
 												clade: e.clade
 											} : e;
-										}), f = ne(r, d.imports, u), p = !!C(f).length || !!kd(f);
+										}), d = ne(r, m.imports, u), f = !!C(d).length || !!kd(d);
 										o.push({
 											value: u,
 											temp: c,
-											score: p ? 0 : a.length,
-											findings: +!!p,
-											label: p ? "invalid suite" : `${a.length} redrawn`
+											score: f ? 0 : a.length,
+											findings: +!!f,
+											label: f ? "invalid suite" : `${a.length} redrawn`
 										});
 									}
 									if (o.length) {
 										let e = eh(o);
-										i.permutationWins++, N("rha", r.id, th(e)), t = e.picked.value;
+										i.permutationWins++, L("rha", r.id, th(e)), t = e.picked.value;
 									}
 								}
-								d = {
-									imports: d.imports,
+								m = {
+									imports: m.imports,
 									cases: t
 								};
-								let o = ne(r, d.imports, d.cases);
+								let o = ne(r, m.imports, m.cases);
 								if (!C(o).length) {
-									l = o, z.set(r.id, o);
-									let e = de.findIndex((e) => e.path === r.testFile);
-									e >= 0 && (de[e] = {
+									p = o, V.set(r.id, o);
+									let e = he.findIndex((e) => e.path === r.testFile);
+									e >= 0 && (he[e] = {
 										path: r.testFile,
 										content: o
-									}), fe.set(r.id, d), i.irSurgeries++, N("rha", r.id, "suite re-frozen after case surgery");
+									}), ge.set(r.id, m), i.irSurgeries++, L("rha", r.id, "suite re-frozen after case surgery");
 									return;
 								}
-								N("rha", r.id, "case surgery produced an invalid suite — discarded");
+								L("rha", r.id, "case surgery produced an invalid suite — discarded");
 							} catch (e) {
-								N("rha", r.id, `IR-case surgery failed: ${e instanceof Error ? e.message : String(e)}`);
+								L("rha", r.id, `IR-case surgery failed: ${e instanceof Error ? e.message : String(e)}`);
 							}
 						}
 					}
-					let E = a.find((e) => Yf(e.kind));
-					if (E && !Qf(E, Se(), o)) return B(E.classKey), void 0;
-					let D = hm(a), re = D.length ? t.filter((e) => e.cls && e.cls.classKey === D[0].classKey) : t, ie = fm(dm(e.lessons ?? [], D.map((e) => e.classKey))), ae = D[0]?.classKey ?? "", oe = ae ? Jf(ae) : [], P = [ul(ae), oe.length ? `solution-strata order: ${oe.join(" → ")}` : ""].filter(Boolean).join("\n"), I = re.map((e) => e.cls ? Xf(e.cls) : null).filter((e) => !!e), se = "", R = null, V = null, pe = D[0] ? Yf(D[0].kind) : !1;
-					if (ae && ep(ae)) {
-						N("rha", r.id, `repair skipped: ${ae} is mechanical-only (0 model draws)`);
+					let T = o.find((e) => Yf(e.kind));
+					if (T && !Qf(T, De(), c)) return R(T.classKey), void 0;
+					let D = hm(o), O = D.length ? t.filter((e) => e.cls && e.cls.classKey === D[0].classKey) : t, oe = fm(dm(e.lessons ?? [], D.map((e) => e.classKey))), N = D[0]?.classKey ?? "", P = N ? Jf(N) : [], F = [ul(N), P.length ? `solution-strata order: ${P.join(" → ")}` : ""].filter(Boolean).join("\n"), I = O.map((e) => e.cls ? Xf(e.cls) : null).filter((e) => !!e), le = "", de = null, pe = null, B = D[0] ? Yf(D[0].kind) : !1;
+					if (N && ep(N)) {
+						L("rha", r.id, `repair skipped: ${N} is mechanical-only (0 model draws)`);
 						return;
 					}
-					if (ae && tp(ae, le)) {
-						N("rha", r.id, `repair skipped: ${ae} is suite-scaffold-owned (0 impl draws)`);
+					if (N && tp(N, z)) {
+						L("rha", r.id, `repair skipped: ${N} is suite-scaffold-owned (0 impl draws)`);
 						return;
 					}
-					if (ae && ae === F && A >= 2 && !k.escalated && (k = Qm(k), N("rha", r.id, $m(n, "spread widened"))), !pe) {
+					if (N && N === re && j >= 2 && !A.escalated && (A = Qm(A), L("rha", r.id, $m(n, "spread widened"))), !B) {
 						let t = Dl({
-							spec: le,
+							spec: z,
 							feature: r,
-							parts: d,
+							parts: m,
 							stubs: r.stubs,
 							lessons: e.lessons ?? [],
-							siblingParts: fe,
-							siblingImpls: Se().filter((e) => !r.files.includes(e.path)),
-							target: ae || re[0]?.name || "freeform",
+							siblingParts: ge,
+							siblingImpls: De().filter((e) => !r.files.includes(e.path)),
+							target: N || O[0]?.name || "freeform",
 							stage: "repair",
-							conceptText: w.get(r.id) ?? null,
-							substrateHandoff: m(r.id),
-							findingEvidence: [...I, ...re.map((e) => e.message.split("\n")[0] ?? "")].filter(Boolean).join("\n"),
+							conceptText: k.get(r.id) ?? null,
+							substrateHandoff: ee(r.id),
+							findingEvidence: [...I, ...O.map((e) => e.message.split("\n")[0] ?? "")].filter(Boolean).join("\n"),
 							signature: r.exports[0] ? {
 								name: r.exports[0].symbol,
 								params: [],
 								returnType: "unknown"
 							} : null
 						});
-						N("rha", r.id, t.logLine), se = Ol(t), i.superbufferDraws++, R = t.templates.length > 0, V = !!t.pages.substrate;
+						L("rha", r.id, t.logLine), le = Ol(t), i.superbufferDraws++, de = t.templates.length > 0, pe = !!t.pages.substrate;
 					}
-					ee = `LLM repair pass ${n} (permutation) on ${D[0]?.classKey ?? "all"}`, N("rha", r.id, `repair pass ${n}: ${re.length}/${t.length} findings${D[0] ? ` [${D[0].classKey}]` : ""}${ie ? " + checked idioms" : ""}${se ? " + superbuffer" : ""}, permutation K=${k.k}`);
+					s.has(r.id) || (s.add(r.id), i.boundedLoopNodes++), i.boundedLoopIterations++, E = `LLM repair pass ${n} (permutation) on ${D[0]?.classKey ?? "all"}`, L("rha", r.id, `repair pass ${n}: ${O.length}/${t.length} findings${D[0] ? ` [${D[0].classKey}]` : ""}${oe ? " + checked idioms" : ""}${le ? " + superbuffer" : ""}, permutation K=${A.k}`);
 					let me = {
-						spec: le,
+						spec: z,
 						feature: r,
-						findings: ue(re),
+						findings: ue(O),
 						parallelInstances: [],
-						frozenTest: l,
+						frozenTest: p,
 						ownedFiles: [],
-						dependencyContext: q(r),
+						dependencyContext: Oe(r),
 						failureOutput: [
-							P,
+							F,
 							...I,
-							se,
-							ie,
-							[...f].slice(-30).join("\n")
+							le,
+							oe,
+							[...g].slice(-30).join("\n")
 						].filter(Boolean).join("\n\n"),
 						attempt: n,
 						lineage: [`tier1 authenticate pass ${n}: ${t.length} findings`]
-					}, he = new Map(r.files.map((e) => [e, ye.get(e)])), ge = () => {
+					}, H = new Map(r.files.map((e) => [e, Ce.get(e)])), U = () => {
 						for (let e of r.files) {
-							let t = he.get(e);
-							t ? ye.set(e, t) : ye.delete(e);
+							let t = H.get(e);
+							t ? Ce.set(e, t) : Ce.delete(e);
 						}
-					}, H = [], U = [], W = Math.max(0, T - t.length), G = t[0]?.crash ? Zf(t[0].message) : null;
+					}, W = [], G = [], _e = Math.max(0, w - t.length), ve = t[0]?.crash ? Zf(t[0].message) : null;
 					try {
 						i.permBatches++;
-						for (let t = 0; t < k.k; t++) {
-							let a = k.temps[t] ?? k.temps[k.temps.length - 1];
-							M(), ge(), i.permutationDraws++, i.permCandidates++, i.repairDraws++;
-							let o = await e.llm.repair(me, {
-								temperature: a,
+						for (let t = 0; t < A.k; t++) {
+							let o = A.temps[t] ?? A.temps[A.temps.length - 1];
+							ce(), U(), i.permutationDraws++, i.permCandidates++, i.candidatesDrawn++, i.repairDraws++;
+							let s = await e.llm.repair(me, {
+								temperature: o,
 								candidate: {
 									n: t + 1,
-									k: k.k
+									k: A.k
 								},
 								attempt: n,
 								attemptLabel: "pass",
-								purpose: ae || "all"
+								purpose: N || "all"
 							});
-							await ce(o);
-							let s = await e.runSuite(Se(), {
+							await M(s);
+							let c = await e.runSuite(De(), {
 								path: r.testFile,
-								content: l
+								content: p
 							});
-							if (s.crashed && /transpile |Invalid or unexpected token|Unexpected token|Invalid regular expression/i.test(s.crashed)) {
+							if (c.crashed && /transpile |Invalid or unexpected token|Unexpected token|Invalid regular expression/i.test(c.crashed)) {
 								let t = !1;
-								o = o.map((e) => {
-									let n = kd(e.content), r = n ?? s.crashed;
-									if (!n && !/Invalid|Unexpected/i.test(s.crashed)) return e;
+								s = s.map((e) => {
+									let n = kd(e.content), r = n ?? c.crashed;
+									if (!n && !/Invalid|Unexpected/i.test(c.crashed)) return e;
 									let i = qp(e.path, e.content, r);
 									return i ? (t = !0, {
 										...e,
 										content: i.content
 									}) : e;
-								}), t && (await ce(o), s = await e.runSuite(Se(), {
+								}), t && (await M(s), c = await e.runSuite(De(), {
 									path: r.testFile,
-									content: l
-								}), (!s.crashed || !/transpile |Invalid or unexpected token|Unexpected token/i.test(s.crashed)) && (i.mechanicalFixes++, i.substrateFixes++, N("rha", r.id, `substrate: polished permutation candidate t=${a} (0 tok)`)));
+									content: p
+								}), (!c.crashed || !/transpile |Invalid or unexpected token|Unexpected token/i.test(c.crashed)) && (i.mechanicalFixes++, i.substrateFixes++, L("rha", r.id, `substrate: polished permutation candidate t=${o} (0 tok)`))), c.crashed && /transpile |Invalid or unexpected token|Unexpected token|Invalid regular expression/i.test(c.crashed) && (i.fixesUnparseable++, a("parse"));
 							}
-							let c = s.crashed ? 1 : s.failures.length, u = s.crashed ? 0 : Math.max(0, s.total - s.failures.length);
-							U.push(s.crashed ? Zf(s.crashed) : null), H.push({
-								value: o,
-								temp: a,
+							let l = c.crashed ? 1 : c.failures.length, u = c.crashed ? 0 : Math.max(0, c.total - c.failures.length);
+							G.push(c.crashed ? Zf(c.crashed) : null), W.push({
+								value: s,
+								temp: o,
 								score: u,
-								findings: c,
-								label: s.crashed ? "crashed" : `${u}/${s.total} passing`
+								findings: l,
+								label: c.crashed ? "crashed" : `${u}/${c.total} passing`
 							});
 						}
-						if (G && H.length > 0 && U.length === H.length && U.every((e) => e === G)) {
-							ge(), N("rha", r.id, "external-fault inferred"), await h();
+						if (ve && W.length > 0 && G.length === W.length && G.every((e) => e === ve)) {
+							U(), L("rha", r.id, "external-fault inferred"), await h();
 							return;
 						}
-						if (H.length) {
-							let t = eh(H);
-							if (i.permutationWins++, !rh(t.picked.score, W)) ge(), N("rha", r.id, th(t)), N("rha", r.id, nh(n)), R != null && te(R, !1), V != null && Rf(O, V, !1), ae === F ? A++ : (F = ae, A = 1);
+						if (W.length) {
+							let t = eh(W);
+							if (i.permutationWins++, !rh(t.picked.score, _e)) U(), i.fixesUnsuccessful++, L("rha", r.id, th(t)), L("rha", r.id, nh(n)), de != null && ie(de, !1), pe != null && Rf(ae, pe, !1), N === re ? j++ : (re = N, j = 1);
 							else {
-								if (i.permImproved++, N("rha", r.id, th(t)), ge(), await ce(t.picked.value, {
+								if (i.permImproved++, i.candidatesAccepted++, L("rha", r.id, th(t)), U(), await M(t.picked.value, {
 									vet: !0,
 									label: "repair winner"
-								}), A = 0, F = ae, k = Zm(), se) {
+								}), j = 0, re = N, A = Zm(), le) {
 									i.superbufferWins++;
 									let t = kl({
-										classKey: ae,
-										caseName: re[0]?.name
-									}), n = (j.get(t) ?? 0) + 1;
-									if (j.set(t, n), Al(n)) {
+										classKey: N,
+										caseName: O[0]?.name
+									}), n = (se.get(t) ?? 0) + 1;
+									if (se.set(t, n), Al(n)) {
 										let i = jl({
 											patternKey: t,
 											featureId: r.id,
@@ -23762,14 +23791,14 @@ async function Sh(e) {
 											stubSketch: r.stubs[0]?.content,
 											source: "in-run-win"
 										});
-										e.onCladeCandidate?.(i), N("rha", r.id, Ml(i));
+										e.onCladeCandidate?.(i), L("rha", r.id, Ml(i));
 									}
 								}
-								R != null && te(R, !0), V != null && Rf(O, V, !0);
+								de != null && ie(de, !0), pe != null && Rf(ae, pe, !0);
 							}
 						}
 					} catch (e) {
-						ge(), N("rha", r.id, `repair draw failed: ${e instanceof Error ? e.message : String(e)}`);
+						U(), i.fixesUnsuccessful++, L("rha", r.id, `repair draw failed: ${e instanceof Error ? e.message : String(e)}`);
 					}
 				},
 				onStall: async (t, n) => {
@@ -23777,160 +23806,160 @@ async function Sh(e) {
 					if (a.length > 0 && !a.some((e) => {
 						let t = e.cls?.detail.file;
 						return !!t && r.files.includes(t);
-					})) return N("rha", r.id, `entropy reset skipped @ pass ${n}: failure not attributed to owned file`), !1;
-					N("rha", r.id, `entropy reset @ pass ${n}: fresh implementation from frozen contract`);
+					})) return L("rha", r.id, `entropy reset skipped @ pass ${n}: failure not attributed to owned file`), !1;
+					L("rha", r.id, `entropy reset @ pass ${n}: fresh implementation from frozen contract`);
 					try {
 						i.freshDraws++;
 						let t = Dl({
-							spec: le,
+							spec: z,
 							feature: r,
-							parts: d,
+							parts: m,
 							stubs: r.stubs,
 							lessons: e.lessons ?? [],
-							siblingParts: fe,
-							siblingImpls: Se().filter((e) => !r.files.includes(e.path)),
+							siblingParts: ge,
+							siblingImpls: De().filter((e) => !r.files.includes(e.path)),
 							target: `entropy-reset|${r.id}`,
 							stage: "build",
-							conceptText: w.get(r.id) ?? null,
+							conceptText: k.get(r.id) ?? null,
 							signature: r.exports[0] ? {
 								name: r.exports[0].symbol,
 								params: [],
 								returnType: "unknown"
 							} : null
-						}), a = await e.llm.generateImplementation(le, r, l, q(r), {
+						}), a = await e.llm.generateImplementation(z, r, p, Oe(r), {
 							temperature: 1,
-							avoid: [...f].slice(-20).map((e) => `- ${e}`).join("\n"),
+							avoid: [...g].slice(-20).map((e) => `- ${e}`).join("\n"),
 							context: Ol(t),
 							purpose: `entropy reset: ${r.files.join(", ")}`,
 							attempt: n,
 							attemptLabel: "pass"
-						}), o = a.filter((e) => r.files.includes(e.path)), { rejected: s, gateUnavailable: c } = await dd(o, Se().filter((e) => !o.some((t) => t.path === e.path)));
-						if (c && I("rha", r.id), s.length) {
+						}), o = a.filter((e) => r.files.includes(e.path)), { rejected: s, gateUnavailable: c } = await dd(o, De().filter((e) => !o.some((t) => t.path === e.path)));
+						if (c && de("rha", r.id), s.length) {
 							let e = s[0];
-							return N("rha", r.id, `reset draw rejected: ${e.reason} in ${e.path}`), N("rha", r.id, `entropy reset rejected @ pass ${n}: ${e.reason} in ${e.path}`), !1;
+							return L("rha", r.id, `reset draw rejected: ${e.reason} in ${e.path}`), L("rha", r.id, `entropy reset rejected @ pass ${n}: ${e.reason} in ${e.path}`), !1;
 						}
-						return await ce(a, {
+						return await M(a, {
 							vet: !0,
 							label: "reset draw"
-						}), k = Zm(), A = 0, !0;
+						}), A = Zm(), j = 0, !0;
 					} catch (e) {
-						return N("rha", r.id, `entropy reset draw failed: ${e instanceof Error ? e.message : String(e)}`), !1;
+						return L("rha", r.id, `entropy reset draw failed: ${e instanceof Error ? e.message : String(e)}`), !1;
 					}
 				}
 			});
-			i.passesTotal += V.passes, i.passesPerFeature[r.id] = V.passes;
-			for (let e of V.errors) if (e.crash) {
+			i.passesTotal += pe.passes, i.passesPerFeature[r.id] = pe.passes;
+			for (let e of pe.errors) if (e.crash) {
 				let t = Zf(e.message);
-				ie.add(`crash-sig|${t}`), oe.add(t);
-				let n = ae.get(t);
-				n || (n = /* @__PURE__ */ new Set(), ae.set(t, n)), n.add(r.id);
-			} else ie.add(`${r.id}|${e.name}`);
-			n.has(r.id) || (V.errors.length ? (R.push(`${r.id}: ${a(V.errors, T)} after ${V.passes} passes${V.stalled ? " (stalled)" : ""}`), V.stalled && (y = dh(y, {
+				P.add(`crash-sig|${t}`), I.add(t);
+				let n = F.get(t);
+				n || (n = /* @__PURE__ */ new Set(), F.set(t, n)), n.add(r.id);
+			} else P.add(`${r.id}|${e.name}`);
+			n.has(r.id) || (pe.errors.length ? (B.push(`${r.id}: ${o(pe.errors, w)} after ${pe.passes} passes${pe.stalled ? " (stalled)" : ""}`), pe.stalled && (O = dh(O, {
 				featureId: r.id,
 				caseName: "__feature__",
 				kind: "stalled",
 				brokenDraw: "(stalled ladder)",
-				parseError: a(V.errors, T),
-				snippet: a(V.errors, T).slice(0, 80)
-			}).state)) : N("auth", r.id, `converged in ${V.passes} pass${V.passes === 1 ? "" : "es"}`)), await v();
+				parseError: o(pe.errors, w),
+				snippet: o(pe.errors, w).slice(0, 80)
+			}).state)) : (u(r.id), L("auth", r.id, `converged in ${pe.passes} pass${pe.passes === 1 ? "" : "es"}`))), await v();
 		}
 		{
 			let t = Lm({
-				frozenByFeature: z,
-				lessonKeys: B,
-				irPartsByFeature: fe
+				frozenByFeature: V,
+				lessonKeys: H,
+				irPartsByFeature: ge
 			}), r = null;
 			for (let a = 1; a <= 3; a++) {
-				let c = [...new Set(R.filter((e) => /\(stalled\)/.test(e)).map((e) => e.split(":")[0].trim()).filter(Boolean))];
-				if (!c.length) break;
-				let l = Lm({
-					frozenByFeature: z,
-					lessonKeys: B,
-					irPartsByFeature: fe
-				}), u = vh(t, l), d = !1;
-				for (let t of c) {
-					let c = mh(y, t, l);
-					if (!c.ok && a > 1) {
-						N("rha", t, `relay skipped: ${c.reason ?? "blocked"}`);
+				let o = [...new Set(B.filter((e) => /\(stalled\)/.test(e)).map((e) => e.split(":")[0].trim()).filter(Boolean))];
+				if (!o.length) break;
+				let s = Lm({
+					frozenByFeature: V,
+					lessonKeys: H,
+					irPartsByFeature: ge
+				}), d = vh(t, s), f = !1;
+				for (let t of o) {
+					let o = mh(O, t, s);
+					if (!o.ok && a > 1) {
+						L("rha", t, `relay skipped: ${o.reason ?? "blocked"}`);
 						continue;
 					}
-					let f = ue.find((e) => e.id === t), p = f ? z.get(t) : void 0;
-					if (!f || p == null || n.has(t)) continue;
-					N("rha", t, _h({
+					let p = me.find((e) => e.id === t), m = p ? V.get(t) : void 0;
+					if (!p || m == null || n.has(t)) continue;
+					L("rha", t, _h({
 						featureId: t,
 						instance: a,
-						healsDelta: u.heals,
-						lessonsDelta: u.lessons,
-						worldChanged: a === 1 || u.heals + u.lessons + u.siblings > 0
-					})), y = ph(y, t, l), d = !0, r = ih(r, {
+						healsDelta: d.heals,
+						lessonsDelta: d.lessons,
+						worldChanged: a === 1 || d.heals + d.lessons + d.siblings > 0
+					})), O = ph(O, t, s), f = !0, r = ih(r, {
 						instance: a,
 						salt: a * 31
-					}), M();
-					let m = await e.runSuite(Se(), {
-						path: f.testFile,
-						content: p
+					}), ce();
+					let h = await e.runSuite(De(), {
+						path: p.testFile,
+						content: m
 					});
-					if (!m.crashed && m.failures.length === 0) {
-						for (let e = R.length - 1; e >= 0; e--) R[e].startsWith(`${t}:`) && /\(stalled\)/.test(R[e]) && R.splice(e, 1);
-						N("auth", t, `relay converged (instance ${a})`);
+					if (!h.crashed && h.failures.length === 0) {
+						for (let e = B.length - 1; e >= 0; e--) B[e].startsWith(`${t}:`) && /\(stalled\)/.test(B[e]) && B.splice(e, 1);
+						u(t), L("auth", t, `relay converged (instance ${a})`);
 						continue;
 					}
-					let h = o(f, m, p), _ = {
-						path: f.testFile,
-						content: p
+					let g = c(p, h, m), _ = {
+						path: p.testFile,
+						content: m
 					};
-					for (let e of h) {
+					for (let e of g) {
 						if (!e.cls) continue;
-						let n = Dp(e.cls, Se(), _, le);
-						i.substrateAttempts++, g(e.cls.classKey, n, t), n.status === "fixed" && n.fix && (s((n.fixes?.length ? n.fixes : [n.fix]).map((t) => ({
+						let n = Dp(e.cls, De(), _, z);
+						i.substrateAttempts++, te(e.cls.classKey, n, t), n.status === "fixed" && n.fix && (l((n.fixes?.length ? n.fixes : [n.fix]).map((t) => ({
 							...t,
 							classKey: e.cls.classKey
-						})), t, f.testFile), N("rha", t, `relay substrate: ${e.cls.classKey} → fixed (0 tok)`));
+						})), t, p.testFile), L("rha", t, `relay substrate: ${e.cls.classKey} → fixed (0 tok)`));
 					}
-					let v = await e.runSuite(Se(), {
-						path: f.testFile,
-						content: z.get(t) ?? p
+					let v = await e.runSuite(De(), {
+						path: p.testFile,
+						content: V.get(t) ?? m
 					});
 					if (!v.crashed && v.failures.length === 0) {
-						for (let e = R.length - 1; e >= 0; e--) R[e].startsWith(`${t}:`) && /\(stalled\)/.test(R[e]) && R.splice(e, 1);
-						N("auth", t, `relay converged after mechanical (instance ${a})`);
+						for (let e = B.length - 1; e >= 0; e--) B[e].startsWith(`${t}:`) && /\(stalled\)/.test(B[e]) && B.splice(e, 1);
+						u(t), L("auth", t, `relay converged after mechanical (instance ${a})`);
 					}
 				}
-				if (t = l, !d) break;
+				if (t = s, !f) break;
 			}
-			let a = [...new Set(R.filter((e) => /\(stalled\)/.test(e)).map((e) => e.split(":")[0].trim()))];
+			let a = [...new Set(B.filter((e) => /\(stalled\)/.test(e)).map((e) => e.split(":")[0].trim()))];
 			if (a.length) {
-				N("rha", null, `relay metaloop: [${a.join(", ")}]`);
+				L("rha", null, `relay metaloop: [${a.join(", ")}]`);
 				for (let t of a) {
-					let n = ue.find((e) => e.id === t), r = n ? z.get(t) : void 0;
+					let n = me.find((e) => e.id === t), r = n ? V.get(t) : void 0;
 					if (!n || r == null) continue;
-					M();
-					let i = await e.runSuite(Se(), {
+					ce();
+					let i = await e.runSuite(De(), {
 						path: n.testFile,
 						content: r
 					});
 					if (!i.crashed && i.failures.length === 0) {
-						for (let e = R.length - 1; e >= 0; e--) R[e].startsWith(`${t}:`) && /\(stalled\)/.test(R[e]) && R.splice(e, 1);
-						N("auth", t, "relay metaloop converged");
+						for (let e = B.length - 1; e >= 0; e--) B[e].startsWith(`${t}:`) && /\(stalled\)/.test(B[e]) && B.splice(e, 1);
+						L("auth", t, "relay metaloop converged");
 					}
 				}
 			}
 		}
 		await v();
 		for (let [e, t] of n) {
-			R.some((t) => t.startsWith(`${e}: crash|unattributed`)) || R.push(`${e}: crash|unattributed`);
+			B.some((t) => t.startsWith(`${e}: crash|unattributed`)) || B.push(`${e}: crash|unattributed`);
 			let n = t.sig;
-			ie.add(`crash-sig|${n}`), re.add(`crash-sig|${n}`), oe.add(n);
-			let r = ae.get(n);
-			r || (r = /* @__PURE__ */ new Set(), ae.set(n, r)), r.add(e);
+			P.add(`crash-sig|${n}`), N.add(`crash-sig|${n}`), I.add(n);
+			let r = F.get(n);
+			r || (r = /* @__PURE__ */ new Set(), F.set(n, r)), r.add(e);
 		}
-	} else e.runSuite || (N("auth", null, "no suite runner available — artifact NOT authenticated (frozen suites were not executed)"), R.push("artifact not authenticated: no suite runner in this environment"));
-	let Ce = Se();
-	i.elapsedMs = Date.now() - n, i.bugsObserved = re.size, i.bugsRemaining = ie.size, i.bugsPatched = Math.max(0, i.bugsObserved - i.bugsRemaining), i.artifactFaults = ae.size, i.artifactFaultsRemaining = oe.size, i.artifactFaultsAffectedFeatures = [...ae.values()].reduce((e, t) => e + t.size, 0);
-	let we = [...oe].reduce((e, t) => e + (ae.get(t)?.size ?? 0), 0), Te = i.artifactFaultsRemaining > 0 ? `, ${i.artifactFaultsRemaining} artifact fault${i.artifactFaultsRemaining === 1 ? "" : "s"} affecting ${we} feature${we === 1 ? "" : "s"}` : "", Ee = ve.length > 0 ? `, ${qm(ve.length)}` : "";
-	E.cases + ee.cases > 0 && L("done", null, [Bu(E, ee)]), O.withPage.cases + O.withoutPage.cases > 0 && L("done", null, [zf(O.withPage, O.withoutPage)]), N("done", null, `${ye.size} files built, ${de.length} suites frozen, ${R.length} problems — ${i.passesTotal} cycles, ${i.bugsPatched}/${i.bugsObserved} bugs patched${Te}${Ee}, ${Math.round(i.elapsedMs / 1e3)}s`);
-	for (let e of If(l)) N("done", null, `handler-candidate: ${e.classKey} support=${e.support} shape="${e.editShape}"`);
-	let De = [...u.entries()].map(([e, t]) => {
+	} else e.runSuite || (L("auth", null, "no suite runner available — artifact NOT authenticated (frozen suites were not executed)"), B.push("artifact not authenticated: no suite runner in this environment"));
+	let ke = De();
+	i.elapsedMs = Date.now() - n, i.bugsObserved = N.size, i.bugsRemaining = P.size, i.bugsPatched = Math.max(0, i.bugsObserved - i.bugsRemaining), i.artifactFaults = F.size, i.artifactFaultsRemaining = I.size, i.artifactFaultsAffectedFeatures = [...F.values()].reduce((e, t) => e + t.size, 0);
+	let Ae = [...I].reduce((e, t) => e + (F.get(t)?.size ?? 0), 0), J = i.artifactFaultsRemaining > 0 ? `, ${i.artifactFaultsRemaining} artifact fault${i.artifactFaultsRemaining === 1 ? "" : "s"} affecting ${Ae} feature${Ae === 1 ? "" : "s"}` : "", je = q.length > 0 ? `, ${qm(q.length)}` : "";
+	j.cases + re.cases > 0 && fe("done", null, [Bu(j, re)]), ae.withPage.cases + ae.withoutPage.cases > 0 && fe("done", null, [zf(ae.withPage, ae.withoutPage)]), i.deferredPermanent = p.length + q.length, L("done", null, `${Ce.size} files built, ${he.length} suites frozen, ${B.length} problems — ${i.passesTotal} cycles, ${i.bugsPatched}/${i.bugsObserved} bugs patched${J}${je}, ${Math.round(i.elapsedMs / 1e3)}s`);
+	for (let e of If(g)) L("done", null, `handler-candidate: ${e.classKey} support=${e.support} shape="${e.editShape}"`);
+	let Me = [...y.entries()].map(([e, t]) => {
 		let n = "uncovered";
 		return t.fixed ? n = "mechanical" : t.mechanicalCandidate && (n = "mechanical-candidate"), {
 			classKey: e,
@@ -23938,7 +23967,7 @@ async function Sh(e) {
 			stratum: n
 		};
 	});
-	if (L("done", null, [
+	if (fe("done", null, [
 		Ju(i.parsePoisonIncidents, e.priorParsePoisonIncidents ?? 0),
 		...Zu(await Qu().catch(() => void 0)),
 		Yu({
@@ -23947,23 +23976,23 @@ async function Sh(e) {
 			refusals: i.substrateRefusals,
 			noHandler: i.substrateNoHandler
 		}),
-		...Xu(De)
-	]), s.length) {
-		for (let e of s) R.push(Gu(e.capability));
-		let e = [...new Set(s.map((e) => e.capability))].sort().join(", ");
-		R.push(`${s.length} prompt items excluded (capabilities: ${e}) — see TRACEABILITY.md`);
+		...Xu(Me)
+	]), p.length) {
+		for (let e of p) B.push(Gu(e.capability));
+		let e = [...new Set(p.map((e) => e.capability))].sort().join(", ");
+		B.push(`${p.length} prompt items excluded (capabilities: ${e}) — see TRACEABILITY.md`);
 	}
 	return {
-		spec: le,
-		files: Ce,
-		frozenTests: de,
-		problems: R,
+		spec: z,
+		files: ke,
+		frozenTests: he,
+		problems: B,
 		metrics: i,
-		log: o,
-		provenance: a,
+		log: f,
+		provenance: d,
 		contractVersion: e.contractVersion,
-		deferred: s,
-		evidence: c
+		deferred: p,
+		evidence: m
 	};
 }
 //#endregion
@@ -24481,15 +24510,15 @@ var Eh = /* @__PURE__ */ o(((e, t) => {
 		"%URIErrorPrototype%": ["URIError", "prototype"],
 		"%WeakMapPrototype%": ["WeakMap", "prototype"],
 		"%WeakSetPrototype%": ["WeakSet", "prototype"]
-	}, re = tg(), ie = lg(), ae = re.call(te, Array.prototype.concat), oe = re.call(D, Array.prototype.splice), M = re.call(te, String.prototype.replace), N = re.call(te, String.prototype.slice), P = re.call(te, RegExp.prototype.exec), F = /[^%.[\]]+|\[(?:(-?\d+(?:\.\d+)?)|(["'])((?:(?!\2)[^\\]|\\.)*?)\2)\]|(?=(?:\.|\[\])(?:\.|\[\]|%$))/g, I = /\\(\\)?/g, L = function(e) {
-		var t = N(e, 0, 1), n = N(e, -1);
+	}, re = tg(), ie = lg(), ae = re.call(te, Array.prototype.concat), oe = re.call(D, Array.prototype.splice), M = re.call(te, String.prototype.replace), se = re.call(te, String.prototype.slice), N = re.call(te, RegExp.prototype.exec), P = /[^%.[\]]+|\[(?:(-?\d+(?:\.\d+)?)|(["'])((?:(?!\2)[^\\]|\\.)*?)\2)\]|(?=(?:\.|\[\])(?:\.|\[\]|%$))/g, F = /\\(\\)?/g, I = function(e) {
+		var t = se(e, 0, 1), n = se(e, -1);
 		if (t === "%" && n !== "%") throw new c("invalid intrinsic syntax, expected closing `%`");
 		if (n === "%" && t !== "%") throw new c("invalid intrinsic syntax, expected opening `%`");
 		var r = [];
-		return M(e, F, function(e, t, n, i) {
-			r[r.length] = n ? M(i, I, "$1") : t || e;
+		return M(e, P, function(e, t, n, i) {
+			r[r.length] = n ? M(i, F, "$1") : t || e;
 		}), r;
-	}, se = function(e, t) {
+	}, ce = function(e, t) {
 		var n = e, r;
 		if (ie(j, n) && (r = j[n], n = "%" + r[0] + "%"), ie(k, n)) {
 			var i = k[n];
@@ -24505,11 +24534,11 @@ var Eh = /* @__PURE__ */ o(((e, t) => {
 	t.exports = function(e, t) {
 		if (typeof e != "string" || e.length === 0) throw new l("intrinsic name must be a non-empty string");
 		if (arguments.length > 1 && typeof t != "boolean") throw new l("\"allowMissing\" argument must be a boolean");
-		if (P(/^%?[^%]*%?$/, e) === null) throw new c("`%` may not be present anywhere but at the beginning and end of the intrinsic name");
-		var n = L(e), r = n.length > 0 ? n[0] : "", i = se("%" + r + "%", t), a = i.name, o = i.value, s = !1, u = i.alias;
+		if (N(/^%?[^%]*%?$/, e) === null) throw new c("`%` may not be present anywhere but at the beginning and end of the intrinsic name");
+		var n = I(e), r = n.length > 0 ? n[0] : "", i = ce("%" + r + "%", t), a = i.name, o = i.value, s = !1, u = i.alias;
 		u && (r = u[0], oe(n, ae([0, 1], u)));
 		for (var d = 1, f = !0; d < n.length; d += 1) {
-			var p = n[d], m = N(p, 0, 1), h = N(p, -1);
+			var p = n[d], m = se(p, 0, 1), h = se(p, -1);
 			if ((m === "\"" || m === "'" || m === "`" || h === "\"" || h === "'" || h === "`") && m !== h) throw new c("property names with quotes must have matching quotes");
 			if ((p === "constructor" || !f) && (s = !0), r += "." + p, a = "%" + r + "%", ie(k, a)) o = k[a];
 			else if (o != null) {
@@ -25036,30 +25065,30 @@ var Eh = /* @__PURE__ */ o(((e, t) => {
 		this.static_tree = e, this.extra_bits = t, this.extra_base = n, this.elems = r, this.max_length = i, this.has_stree = e && e.length;
 	}
 	var ae, oe, M;
-	function N(e, t) {
+	function se(e, t) {
 		this.dyn_tree = e, this.max_code = 0, this.stat_desc = t;
 	}
-	function P(e) {
+	function N(e) {
 		return e < 256 ? k[e] : k[256 + (e >>> 7)];
 	}
-	function F(e, t) {
+	function P(e, t) {
 		e.pending_buf[e.pending++] = t & 255, e.pending_buf[e.pending++] = t >>> 8 & 255;
 	}
+	function F(e, t, n) {
+		e.bi_valid > y - n ? (e.bi_buf |= t << e.bi_valid & 65535, P(e, e.bi_buf), e.bi_buf = t >> y - e.bi_valid, e.bi_valid += n - y) : (e.bi_buf |= t << e.bi_valid & 65535, e.bi_valid += n);
+	}
 	function I(e, t, n) {
-		e.bi_valid > y - n ? (e.bi_buf |= t << e.bi_valid & 65535, F(e, e.bi_buf), e.bi_buf = t >> y - e.bi_valid, e.bi_valid += n - y) : (e.bi_buf |= t << e.bi_valid & 65535, e.bi_valid += n);
+		F(e, n[t * 2], n[t * 2 + 1]);
 	}
-	function L(e, t, n) {
-		I(e, n[t * 2], n[t * 2 + 1]);
-	}
-	function se(e, t) {
+	function ce(e, t) {
 		var n = 0;
 		do
 			n |= e & 1, e >>>= 1, n <<= 1;
 		while (--t > 0);
 		return n >>> 1;
 	}
-	function ce(e) {
-		e.bi_valid === 16 ? (F(e, e.bi_buf), e.bi_buf = 0, e.bi_valid = 0) : e.bi_valid >= 8 && (e.pending_buf[e.pending++] = e.bi_buf & 255, e.bi_buf >>= 8, e.bi_valid -= 8);
+	function L(e) {
+		e.bi_valid === 16 ? (P(e, e.bi_buf), e.bi_buf = 0, e.bi_valid = 0) : e.bi_valid >= 8 && (e.pending_buf[e.pending++] = e.bi_buf & 255, e.bi_buf >>= 8, e.bi_valid -= 8);
 	}
 	function le(e, t) {
 		var n = t.dyn_tree, r = t.max_code, i = t.stat_desc.static_tree, a = t.stat_desc.has_stree, o = t.stat_desc.extra_bits, s = t.stat_desc.extra_base, c = t.stat_desc.max_length, l, u, d, f, p, m, h = 0;
@@ -25073,15 +25102,15 @@ var Eh = /* @__PURE__ */ o(((e, t) => {
 			for (f = c; f !== 0; f--) for (u = e.bl_count[f]; u !== 0;) d = e.heap[--l], !(d > r) && (n[d * 2 + 1] !== f && (e.opt_len += (f - n[d * 2 + 1]) * n[d * 2], n[d * 2 + 1] = f), u--);
 		}
 	}
-	function R(e, t, n) {
+	function ue(e, t, n) {
 		var r = Array(v + 1), i = 0, a, o;
 		for (a = 1; a <= v; a++) r[a] = i = i + n[a - 1] << 1;
 		for (o = 0; o <= t; o++) {
 			var s = e[o * 2 + 1];
-			s !== 0 && (e[o * 2] = se(r[s]++, s));
+			s !== 0 && (e[o * 2] = ce(r[s]++, s));
 		}
 	}
-	function ue() {
+	function de() {
 		var e, t, n, r, i, a = Array(v + 1);
 		for (n = 0, r = 0; r < f - 1; r++) for (j[r] = n, e = 0; e < 1 << T[r]; e++) A[n++] = r;
 		for (A[n - 1] = r, i = 0, r = 0; r < 16; r++) for (re[r] = i, e = 0; e < 1 << E[r]; e++) k[i++] = r;
@@ -25091,49 +25120,49 @@ var Eh = /* @__PURE__ */ o(((e, t) => {
 		for (; e <= 255;) O[e * 2 + 1] = 9, e++, a[9]++;
 		for (; e <= 279;) O[e * 2 + 1] = 7, e++, a[7]++;
 		for (; e <= 287;) O[e * 2 + 1] = 8, e++, a[8]++;
-		for (R(O, m + 1, a), e = 0; e < h; e++) ne[e * 2 + 1] = 5, ne[e * 2] = se(e, 5);
+		for (ue(O, m + 1, a), e = 0; e < h; e++) ne[e * 2 + 1] = 5, ne[e * 2] = ce(e, 5);
 		ae = new ie(O, T, p + 1, m, v), oe = new ie(ne, E, 0, h, v), M = new ie([], ee, 0, g, b);
 	}
-	function de(e) {
+	function fe(e) {
 		var t;
 		for (t = 0; t < m; t++) e.dyn_ltree[t * 2] = 0;
 		for (t = 0; t < h; t++) e.dyn_dtree[t * 2] = 0;
 		for (t = 0; t < g; t++) e.bl_tree[t * 2] = 0;
 		e.dyn_ltree[x * 2] = 1, e.opt_len = e.static_len = 0, e.last_lit = e.matches = 0;
 	}
-	function z(e) {
-		e.bi_valid > 8 ? F(e, e.bi_buf) : e.bi_valid > 0 && (e.pending_buf[e.pending++] = e.bi_buf), e.bi_buf = 0, e.bi_valid = 0;
+	function R(e) {
+		e.bi_valid > 8 ? P(e, e.bi_buf) : e.bi_valid > 0 && (e.pending_buf[e.pending++] = e.bi_buf), e.bi_buf = 0, e.bi_valid = 0;
 	}
-	function fe(e, n, r, i) {
-		z(e), i && (F(e, r), F(e, ~r)), t.arraySet(e.pending_buf, e.window, n, r, e.pending), e.pending += r;
+	function pe(e, n, r, i) {
+		R(e), i && (P(e, r), P(e, ~r)), t.arraySet(e.pending_buf, e.window, n, r, e.pending), e.pending += r;
 	}
-	function B(e, t, n, r) {
+	function z(e, t, n, r) {
 		var i = t * 2, a = n * 2;
 		return e[i] < e[a] || e[i] === e[a] && r[t] <= r[n];
 	}
-	function V(e, t, n) {
-		for (var r = e.heap[n], i = n << 1; i <= e.heap_len && (i < e.heap_len && B(t, e.heap[i + 1], e.heap[i], e.depth) && i++, !B(t, r, e.heap[i], e.depth));) e.heap[n] = e.heap[i], n = i, i <<= 1;
+	function B(e, t, n) {
+		for (var r = e.heap[n], i = n << 1; i <= e.heap_len && (i < e.heap_len && z(t, e.heap[i + 1], e.heap[i], e.depth) && i++, !z(t, r, e.heap[i], e.depth));) e.heap[n] = e.heap[i], n = i, i <<= 1;
 		e.heap[n] = r;
 	}
-	function pe(e, t, n) {
+	function me(e, t, n) {
 		var r, i, a = 0, o, s;
 		if (e.last_lit !== 0) do
-			r = e.pending_buf[e.d_buf + a * 2] << 8 | e.pending_buf[e.d_buf + a * 2 + 1], i = e.pending_buf[e.l_buf + a], a++, r === 0 ? L(e, i, t) : (o = A[i], L(e, o + p + 1, t), s = T[o], s !== 0 && (i -= j[o], I(e, i, s)), r--, o = P(r), L(e, o, n), s = E[o], s !== 0 && (r -= re[o], I(e, r, s)));
+			r = e.pending_buf[e.d_buf + a * 2] << 8 | e.pending_buf[e.d_buf + a * 2 + 1], i = e.pending_buf[e.l_buf + a], a++, r === 0 ? I(e, i, t) : (o = A[i], I(e, o + p + 1, t), s = T[o], s !== 0 && (i -= j[o], F(e, i, s)), r--, o = N(r), I(e, o, n), s = E[o], s !== 0 && (r -= re[o], F(e, r, s)));
 		while (a < e.last_lit);
-		L(e, x, t);
+		I(e, x, t);
 	}
-	function me(e, t) {
+	function he(e, t) {
 		var n = t.dyn_tree, r = t.stat_desc.static_tree, i = t.stat_desc.has_stree, a = t.stat_desc.elems, o, s, c = -1, l;
 		for (e.heap_len = 0, e.heap_max = _, o = 0; o < a; o++) n[o * 2] === 0 ? n[o * 2 + 1] = 0 : (e.heap[++e.heap_len] = c = o, e.depth[o] = 0);
 		for (; e.heap_len < 2;) l = e.heap[++e.heap_len] = c < 2 ? ++c : 0, n[l * 2] = 1, e.depth[l] = 0, e.opt_len--, i && (e.static_len -= r[l * 2 + 1]);
-		for (t.max_code = c, o = e.heap_len >> 1; o >= 1; o--) V(e, n, o);
+		for (t.max_code = c, o = e.heap_len >> 1; o >= 1; o--) B(e, n, o);
 		l = a;
 		do
-			o = e.heap[1], e.heap[1] = e.heap[e.heap_len--], V(e, n, 1), s = e.heap[1], e.heap[--e.heap_max] = o, e.heap[--e.heap_max] = s, n[l * 2] = n[o * 2] + n[s * 2], e.depth[l] = (e.depth[o] >= e.depth[s] ? e.depth[o] : e.depth[s]) + 1, n[o * 2 + 1] = n[s * 2 + 1] = l, e.heap[1] = l++, V(e, n, 1);
+			o = e.heap[1], e.heap[1] = e.heap[e.heap_len--], B(e, n, 1), s = e.heap[1], e.heap[--e.heap_max] = o, e.heap[--e.heap_max] = s, n[l * 2] = n[o * 2] + n[s * 2], e.depth[l] = (e.depth[o] >= e.depth[s] ? e.depth[o] : e.depth[s]) + 1, n[o * 2 + 1] = n[s * 2 + 1] = l, e.heap[1] = l++, B(e, n, 1);
 		while (e.heap_len >= 2);
-		e.heap[--e.heap_max] = e.heap[1], le(e, t), R(n, c, e.bl_count);
+		e.heap[--e.heap_max] = e.heap[1], le(e, t), ue(n, c, e.bl_count);
 	}
-	function he(e, t, n) {
+	function V(e, t, n) {
 		var r, i = -1, a, o = t[1], s = 0, c = 7, l = 4;
 		for (o === 0 && (c = 138, l = 3), t[(n + 1) * 2 + 1] = 65535, r = 0; r <= n; r++) a = o, o = t[(r + 1) * 2 + 1], !(++s < c && a === o) && (s < l ? e.bl_tree[a * 2] += s : a === 0 ? s <= 10 ? e.bl_tree[C * 2]++ : e.bl_tree[w * 2]++ : (a !== i && e.bl_tree[a * 2]++, e.bl_tree[S * 2]++), s = 0, i = a, o === 0 ? (c = 138, l = 3) : a === o ? (c = 6, l = 3) : (c = 7, l = 4));
 	}
@@ -25141,20 +25170,20 @@ var Eh = /* @__PURE__ */ o(((e, t) => {
 		var r, i = -1, a, o = t[1], s = 0, c = 7, l = 4;
 		for (o === 0 && (c = 138, l = 3), r = 0; r <= n; r++) if (a = o, o = t[(r + 1) * 2 + 1], !(++s < c && a === o)) {
 			if (s < l) do
-				L(e, a, e.bl_tree);
+				I(e, a, e.bl_tree);
 			while (--s !== 0);
-			else a === 0 ? s <= 10 ? (L(e, C, e.bl_tree), I(e, s - 3, 3)) : (L(e, w, e.bl_tree), I(e, s - 11, 7)) : (a !== i && (L(e, a, e.bl_tree), s--), L(e, S, e.bl_tree), I(e, s - 3, 2));
+			else a === 0 ? s <= 10 ? (I(e, C, e.bl_tree), F(e, s - 3, 3)) : (I(e, w, e.bl_tree), F(e, s - 11, 7)) : (a !== i && (I(e, a, e.bl_tree), s--), I(e, S, e.bl_tree), F(e, s - 3, 2));
 			s = 0, i = a, o === 0 ? (c = 138, l = 3) : a === o ? (c = 6, l = 3) : (c = 7, l = 4);
 		}
 	}
 	function H(e) {
 		var t;
-		for (he(e, e.dyn_ltree, e.l_desc.max_code), he(e, e.dyn_dtree, e.d_desc.max_code), me(e, e.bl_desc), t = g - 1; t >= 3 && e.bl_tree[D[t] * 2 + 1] === 0; t--);
+		for (V(e, e.dyn_ltree, e.l_desc.max_code), V(e, e.dyn_dtree, e.d_desc.max_code), he(e, e.bl_desc), t = g - 1; t >= 3 && e.bl_tree[D[t] * 2 + 1] === 0; t--);
 		return e.opt_len += 3 * (t + 1) + 5 + 5 + 4, t;
 	}
 	function U(e, t, n, r) {
 		var i;
-		for (I(e, t - 257, 5), I(e, n - 1, 5), I(e, r - 4, 4), i = 0; i < r; i++) I(e, e.bl_tree[D[i] * 2 + 1], 3);
+		for (F(e, t - 257, 5), F(e, n - 1, 5), F(e, r - 4, 4), i = 0; i < r; i++) F(e, e.bl_tree[D[i] * 2 + 1], 3);
 		ge(e, e.dyn_ltree, t - 1), ge(e, e.dyn_dtree, n - 1);
 	}
 	function W(e) {
@@ -25166,20 +25195,20 @@ var Eh = /* @__PURE__ */ o(((e, t) => {
 	}
 	var G = !1;
 	function _e(e) {
-		G ||= (ue(), !0), e.l_desc = new N(e.dyn_ltree, ae), e.d_desc = new N(e.dyn_dtree, oe), e.bl_desc = new N(e.bl_tree, M), e.bi_buf = 0, e.bi_valid = 0, de(e);
+		G ||= (de(), !0), e.l_desc = new se(e.dyn_ltree, ae), e.d_desc = new se(e.dyn_dtree, oe), e.bl_desc = new se(e.bl_tree, M), e.bi_buf = 0, e.bi_valid = 0, fe(e);
 	}
 	function ve(e, t, n, r) {
-		I(e, (s << 1) + +!!r, 3), fe(e, t, n, !0);
+		F(e, (s << 1) + +!!r, 3), pe(e, t, n, !0);
 	}
 	function ye(e) {
-		I(e, c << 1, 3), L(e, x, O), ce(e);
+		F(e, c << 1, 3), I(e, x, O), L(e);
 	}
 	function be(e, t, r, i) {
 		var o, s, u = 0;
-		e.level > 0 ? (e.strm.data_type === a && (e.strm.data_type = W(e)), me(e, e.l_desc), me(e, e.d_desc), u = H(e), o = e.opt_len + 3 + 7 >>> 3, s = e.static_len + 3 + 7 >>> 3, s <= o && (o = s)) : o = s = r + 5, r + 4 <= o && t !== -1 ? ve(e, t, r, i) : e.strategy === n || s === o ? (I(e, (c << 1) + +!!i, 3), pe(e, O, ne)) : (I(e, (l << 1) + +!!i, 3), U(e, e.l_desc.max_code + 1, e.d_desc.max_code + 1, u + 1), pe(e, e.dyn_ltree, e.dyn_dtree)), de(e), i && z(e);
+		e.level > 0 ? (e.strm.data_type === a && (e.strm.data_type = W(e)), he(e, e.l_desc), he(e, e.d_desc), u = H(e), o = e.opt_len + 3 + 7 >>> 3, s = e.static_len + 3 + 7 >>> 3, s <= o && (o = s)) : o = s = r + 5, r + 4 <= o && t !== -1 ? ve(e, t, r, i) : e.strategy === n || s === o ? (F(e, (c << 1) + +!!i, 3), me(e, O, ne)) : (F(e, (l << 1) + +!!i, 3), U(e, e.l_desc.max_code + 1, e.d_desc.max_code + 1, u + 1), me(e, e.dyn_ltree, e.dyn_dtree)), fe(e), i && R(e);
 	}
 	function K(e, t, n) {
-		return e.pending_buf[e.d_buf + e.last_lit * 2] = t >>> 8 & 255, e.pending_buf[e.d_buf + e.last_lit * 2 + 1] = t & 255, e.pending_buf[e.l_buf + e.last_lit] = n & 255, e.last_lit++, t === 0 ? e.dyn_ltree[n * 2]++ : (e.matches++, t--, e.dyn_ltree[(A[n] + p + 1) * 2]++, e.dyn_dtree[P(t) * 2]++), e.last_lit === e.lit_bufsize - 1;
+		return e.pending_buf[e.d_buf + e.last_lit * 2] = t >>> 8 & 255, e.pending_buf[e.d_buf + e.last_lit * 2 + 1] = t & 255, e.pending_buf[e.l_buf + e.last_lit] = n & 255, e.last_lit++, t === 0 ? e.dyn_ltree[n * 2]++ : (e.matches++, t--, e.dyn_ltree[(A[n] + p + 1) * 2]++, e.dyn_dtree[N(t) * 2]++), e.last_lit === e.lit_bufsize - 1;
 	}
 	e._tr_init = _e, e._tr_stored_block = ve, e._tr_flush_block = be, e._tr_tally = K, e._tr_align = ye;
 })), jg = /* @__PURE__ */ o(((e, t) => {
@@ -25224,34 +25253,34 @@ var Eh = /* @__PURE__ */ o(((e, t) => {
 		"-6": "incompatible version"
 	};
 })), Pg = /* @__PURE__ */ o(((e) => {
-	var t = kg(), n = Ag(), r = jg(), i = Mg(), a = Ng(), o = 0, s = 1, c = 3, l = 4, u = 5, d = 0, f = 1, p = -2, m = -3, h = -5, g = -1, _ = 1, v = 2, y = 3, b = 4, x = 0, S = 2, C = 8, w = 9, T = 15, E = 8, ee = 286, D = 30, te = 19, O = 2 * ee + 1, ne = 15, k = 3, A = 258, j = A + k + 1, re = 32, ie = 42, ae = 69, oe = 73, M = 91, N = 103, P = 113, F = 666, I = 1, L = 2, se = 3, ce = 4, le = 3;
-	function R(e, t) {
+	var t = kg(), n = Ag(), r = jg(), i = Mg(), a = Ng(), o = 0, s = 1, c = 3, l = 4, u = 5, d = 0, f = 1, p = -2, m = -3, h = -5, g = -1, _ = 1, v = 2, y = 3, b = 4, x = 0, S = 2, C = 8, w = 9, T = 15, E = 8, ee = 286, D = 30, te = 19, O = 2 * ee + 1, ne = 15, k = 3, A = 258, j = A + k + 1, re = 32, ie = 42, ae = 69, oe = 73, M = 91, se = 103, N = 113, P = 666, F = 1, I = 2, ce = 3, L = 4, le = 3;
+	function ue(e, t) {
 		return e.msg = a[t], t;
 	}
-	function ue(e) {
+	function de(e) {
 		return (e << 1) - (e > 4 ? 9 : 0);
 	}
-	function de(e) {
+	function fe(e) {
 		for (var t = e.length; --t >= 0;) e[t] = 0;
 	}
-	function z(e) {
+	function R(e) {
 		var n = e.state, r = n.pending;
 		r > e.avail_out && (r = e.avail_out), r !== 0 && (t.arraySet(e.output, n.pending_buf, n.pending_out, r, e.next_out), e.next_out += r, n.pending_out += r, e.total_out += r, e.avail_out -= r, n.pending -= r, n.pending === 0 && (n.pending_out = 0));
 	}
-	function fe(e, t) {
-		n._tr_flush_block(e, e.block_start >= 0 ? e.block_start : -1, e.strstart - e.block_start, t), e.block_start = e.strstart, z(e.strm);
+	function pe(e, t) {
+		n._tr_flush_block(e, e.block_start >= 0 ? e.block_start : -1, e.strstart - e.block_start, t), e.block_start = e.strstart, R(e.strm);
 	}
-	function B(e, t) {
+	function z(e, t) {
 		e.pending_buf[e.pending++] = t;
 	}
-	function V(e, t) {
+	function B(e, t) {
 		e.pending_buf[e.pending++] = t >>> 8 & 255, e.pending_buf[e.pending++] = t & 255;
 	}
-	function pe(e, n, a, o) {
+	function me(e, n, a, o) {
 		var s = e.avail_in;
 		return s > o && (s = o), s === 0 ? 0 : (e.avail_in -= s, t.arraySet(n, e.input, e.next_in, s, a), e.state.wrap === 1 ? e.adler = r(e.adler, n, s, a) : e.state.wrap === 2 && (e.adler = i(e.adler, n, s, a)), e.next_in += s, e.total_in += s, s);
 	}
-	function me(e, t) {
+	function he(e, t) {
 		var n = e.max_chain_length, r = e.strstart, i, a, o = e.prev_length, s = e.nice_match, c = e.strstart > e.w_size - j ? e.strstart - (e.w_size - j) : 0, l = e.window, u = e.w_mask, d = e.prev, f = e.strstart + A, p = l[r + o - 1], m = l[r + o];
 		e.prev_length >= e.good_match && (n >>= 2), s > e.lookahead && (s = e.lookahead);
 		do {
@@ -25266,7 +25295,7 @@ while (l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] ===
 		} while ((t = d[t & u]) > c && --n !== 0);
 		return o <= e.lookahead ? o : e.lookahead;
 	}
-	function he(e) {
+	function V(e) {
 		var n = e.w_size, r, i, a, o, s;
 		do {
 			if (o = e.window_size - e.lookahead - e.strstart, e.strstart >= n + (n - j)) {
@@ -25281,29 +25310,29 @@ while (l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] ===
 				o += n;
 			}
 			if (e.strm.avail_in === 0) break;
-			if (i = pe(e.strm, e.window, e.strstart + e.lookahead, o), e.lookahead += i, e.lookahead + e.insert >= k) for (s = e.strstart - e.insert, e.ins_h = e.window[s], e.ins_h = (e.ins_h << e.hash_shift ^ e.window[s + 1]) & e.hash_mask; e.insert && (e.ins_h = (e.ins_h << e.hash_shift ^ e.window[s + k - 1]) & e.hash_mask, e.prev[s & e.w_mask] = e.head[e.ins_h], e.head[e.ins_h] = s, s++, e.insert--, !(e.lookahead + e.insert < k)););
+			if (i = me(e.strm, e.window, e.strstart + e.lookahead, o), e.lookahead += i, e.lookahead + e.insert >= k) for (s = e.strstart - e.insert, e.ins_h = e.window[s], e.ins_h = (e.ins_h << e.hash_shift ^ e.window[s + 1]) & e.hash_mask; e.insert && (e.ins_h = (e.ins_h << e.hash_shift ^ e.window[s + k - 1]) & e.hash_mask, e.prev[s & e.w_mask] = e.head[e.ins_h], e.head[e.ins_h] = s, s++, e.insert--, !(e.lookahead + e.insert < k)););
 		} while (e.lookahead < j && e.strm.avail_in !== 0);
 	}
 	function ge(e, t) {
 		var n = 65535;
 		for (n > e.pending_buf_size - 5 && (n = e.pending_buf_size - 5);;) {
 			if (e.lookahead <= 1) {
-				if (he(e), e.lookahead === 0 && t === o) return I;
+				if (V(e), e.lookahead === 0 && t === o) return F;
 				if (e.lookahead === 0) break;
 			}
 			e.strstart += e.lookahead, e.lookahead = 0;
 			var r = e.block_start + n;
-			if ((e.strstart === 0 || e.strstart >= r) && (e.lookahead = e.strstart - r, e.strstart = r, fe(e, !1), e.strm.avail_out === 0) || e.strstart - e.block_start >= e.w_size - j && (fe(e, !1), e.strm.avail_out === 0)) return I;
+			if ((e.strstart === 0 || e.strstart >= r) && (e.lookahead = e.strstart - r, e.strstart = r, pe(e, !1), e.strm.avail_out === 0) || e.strstart - e.block_start >= e.w_size - j && (pe(e, !1), e.strm.avail_out === 0)) return F;
 		}
-		return e.insert = 0, t === l ? (fe(e, !0), e.strm.avail_out === 0 ? se : ce) : (e.strstart > e.block_start && (fe(e, !1), e.strm.avail_out), I);
+		return e.insert = 0, t === l ? (pe(e, !0), e.strm.avail_out === 0 ? ce : L) : (e.strstart > e.block_start && (pe(e, !1), e.strm.avail_out), F);
 	}
 	function H(e, t) {
 		for (var r, i;;) {
 			if (e.lookahead < j) {
-				if (he(e), e.lookahead < j && t === o) return I;
+				if (V(e), e.lookahead < j && t === o) return F;
 				if (e.lookahead === 0) break;
 			}
-			if (r = 0, e.lookahead >= k && (e.ins_h = (e.ins_h << e.hash_shift ^ e.window[e.strstart + k - 1]) & e.hash_mask, r = e.prev[e.strstart & e.w_mask] = e.head[e.ins_h], e.head[e.ins_h] = e.strstart), r !== 0 && e.strstart - r <= e.w_size - j && (e.match_length = me(e, r)), e.match_length >= k) if (i = n._tr_tally(e, e.strstart - e.match_start, e.match_length - k), e.lookahead -= e.match_length, e.match_length <= e.max_lazy_match && e.lookahead >= k) {
+			if (r = 0, e.lookahead >= k && (e.ins_h = (e.ins_h << e.hash_shift ^ e.window[e.strstart + k - 1]) & e.hash_mask, r = e.prev[e.strstart & e.w_mask] = e.head[e.ins_h], e.head[e.ins_h] = e.strstart), r !== 0 && e.strstart - r <= e.w_size - j && (e.match_length = he(e, r)), e.match_length >= k) if (i = n._tr_tally(e, e.strstart - e.match_start, e.match_length - k), e.lookahead -= e.match_length, e.match_length <= e.max_lazy_match && e.lookahead >= k) {
 				e.match_length--;
 				do
 					e.strstart++, e.ins_h = (e.ins_h << e.hash_shift ^ e.window[e.strstart + k - 1]) & e.hash_mask, r = e.prev[e.strstart & e.w_mask] = e.head[e.ins_h], e.head[e.ins_h] = e.strstart;
@@ -25311,32 +25340,32 @@ while (l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] ===
 				e.strstart++;
 			} else e.strstart += e.match_length, e.match_length = 0, e.ins_h = e.window[e.strstart], e.ins_h = (e.ins_h << e.hash_shift ^ e.window[e.strstart + 1]) & e.hash_mask;
 			else i = n._tr_tally(e, 0, e.window[e.strstart]), e.lookahead--, e.strstart++;
-			if (i && (fe(e, !1), e.strm.avail_out === 0)) return I;
+			if (i && (pe(e, !1), e.strm.avail_out === 0)) return F;
 		}
-		return e.insert = e.strstart < k - 1 ? e.strstart : k - 1, t === l ? (fe(e, !0), e.strm.avail_out === 0 ? se : ce) : e.last_lit && (fe(e, !1), e.strm.avail_out === 0) ? I : L;
+		return e.insert = e.strstart < k - 1 ? e.strstart : k - 1, t === l ? (pe(e, !0), e.strm.avail_out === 0 ? ce : L) : e.last_lit && (pe(e, !1), e.strm.avail_out === 0) ? F : I;
 	}
 	function U(e, t) {
 		for (var r, i, a;;) {
 			if (e.lookahead < j) {
-				if (he(e), e.lookahead < j && t === o) return I;
+				if (V(e), e.lookahead < j && t === o) return F;
 				if (e.lookahead === 0) break;
 			}
-			if (r = 0, e.lookahead >= k && (e.ins_h = (e.ins_h << e.hash_shift ^ e.window[e.strstart + k - 1]) & e.hash_mask, r = e.prev[e.strstart & e.w_mask] = e.head[e.ins_h], e.head[e.ins_h] = e.strstart), e.prev_length = e.match_length, e.prev_match = e.match_start, e.match_length = k - 1, r !== 0 && e.prev_length < e.max_lazy_match && e.strstart - r <= e.w_size - j && (e.match_length = me(e, r), e.match_length <= 5 && (e.strategy === _ || e.match_length === k && e.strstart - e.match_start > 4096) && (e.match_length = k - 1)), e.prev_length >= k && e.match_length <= e.prev_length) {
+			if (r = 0, e.lookahead >= k && (e.ins_h = (e.ins_h << e.hash_shift ^ e.window[e.strstart + k - 1]) & e.hash_mask, r = e.prev[e.strstart & e.w_mask] = e.head[e.ins_h], e.head[e.ins_h] = e.strstart), e.prev_length = e.match_length, e.prev_match = e.match_start, e.match_length = k - 1, r !== 0 && e.prev_length < e.max_lazy_match && e.strstart - r <= e.w_size - j && (e.match_length = he(e, r), e.match_length <= 5 && (e.strategy === _ || e.match_length === k && e.strstart - e.match_start > 4096) && (e.match_length = k - 1)), e.prev_length >= k && e.match_length <= e.prev_length) {
 				a = e.strstart + e.lookahead - k, i = n._tr_tally(e, e.strstart - 1 - e.prev_match, e.prev_length - k), e.lookahead -= e.prev_length - 1, e.prev_length -= 2;
 				do
 					++e.strstart <= a && (e.ins_h = (e.ins_h << e.hash_shift ^ e.window[e.strstart + k - 1]) & e.hash_mask, r = e.prev[e.strstart & e.w_mask] = e.head[e.ins_h], e.head[e.ins_h] = e.strstart);
 				while (--e.prev_length !== 0);
-				if (e.match_available = 0, e.match_length = k - 1, e.strstart++, i && (fe(e, !1), e.strm.avail_out === 0)) return I;
+				if (e.match_available = 0, e.match_length = k - 1, e.strstart++, i && (pe(e, !1), e.strm.avail_out === 0)) return F;
 			} else if (e.match_available) {
-				if (i = n._tr_tally(e, 0, e.window[e.strstart - 1]), i && fe(e, !1), e.strstart++, e.lookahead--, e.strm.avail_out === 0) return I;
+				if (i = n._tr_tally(e, 0, e.window[e.strstart - 1]), i && pe(e, !1), e.strstart++, e.lookahead--, e.strm.avail_out === 0) return F;
 			} else e.match_available = 1, e.strstart++, e.lookahead--;
 		}
-		return e.match_available &&= (i = n._tr_tally(e, 0, e.window[e.strstart - 1]), 0), e.insert = e.strstart < k - 1 ? e.strstart : k - 1, t === l ? (fe(e, !0), e.strm.avail_out === 0 ? se : ce) : e.last_lit && (fe(e, !1), e.strm.avail_out === 0) ? I : L;
+		return e.match_available &&= (i = n._tr_tally(e, 0, e.window[e.strstart - 1]), 0), e.insert = e.strstart < k - 1 ? e.strstart : k - 1, t === l ? (pe(e, !0), e.strm.avail_out === 0 ? ce : L) : e.last_lit && (pe(e, !1), e.strm.avail_out === 0) ? F : I;
 	}
 	function W(e, t) {
 		for (var r, i, a, s, c = e.window;;) {
 			if (e.lookahead <= A) {
-				if (he(e), e.lookahead <= A && t === o) return I;
+				if (V(e), e.lookahead <= A && t === o) return F;
 				if (e.lookahead === 0) break;
 			}
 			if (e.match_length = 0, e.lookahead >= k && e.strstart > 0 && (a = e.strstart - 1, i = c[a], i === c[++a] && i === c[++a] && i === c[++a])) {
@@ -25345,19 +25374,19 @@ while (l[++r] === l[++i] && l[++r] === l[++i] && l[++r] === l[++i] && l[++r] ===
 while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && a < s);
 				e.match_length = A - (s - a), e.match_length > e.lookahead && (e.match_length = e.lookahead);
 			}
-			if (e.match_length >= k ? (r = n._tr_tally(e, 1, e.match_length - k), e.lookahead -= e.match_length, e.strstart += e.match_length, e.match_length = 0) : (r = n._tr_tally(e, 0, e.window[e.strstart]), e.lookahead--, e.strstart++), r && (fe(e, !1), e.strm.avail_out === 0)) return I;
+			if (e.match_length >= k ? (r = n._tr_tally(e, 1, e.match_length - k), e.lookahead -= e.match_length, e.strstart += e.match_length, e.match_length = 0) : (r = n._tr_tally(e, 0, e.window[e.strstart]), e.lookahead--, e.strstart++), r && (pe(e, !1), e.strm.avail_out === 0)) return F;
 		}
-		return e.insert = 0, t === l ? (fe(e, !0), e.strm.avail_out === 0 ? se : ce) : e.last_lit && (fe(e, !1), e.strm.avail_out === 0) ? I : L;
+		return e.insert = 0, t === l ? (pe(e, !0), e.strm.avail_out === 0 ? ce : L) : e.last_lit && (pe(e, !1), e.strm.avail_out === 0) ? F : I;
 	}
 	function G(e, t) {
 		for (var r;;) {
-			if (e.lookahead === 0 && (he(e), e.lookahead === 0)) {
-				if (t === o) return I;
+			if (e.lookahead === 0 && (V(e), e.lookahead === 0)) {
+				if (t === o) return F;
 				break;
 			}
-			if (e.match_length = 0, r = n._tr_tally(e, 0, e.window[e.strstart]), e.lookahead--, e.strstart++, r && (fe(e, !1), e.strm.avail_out === 0)) return I;
+			if (e.match_length = 0, r = n._tr_tally(e, 0, e.window[e.strstart]), e.lookahead--, e.strstart++, r && (pe(e, !1), e.strm.avail_out === 0)) return F;
 		}
-		return e.insert = 0, t === l ? (fe(e, !0), e.strm.avail_out === 0 ? se : ce) : e.last_lit && (fe(e, !1), e.strm.avail_out === 0) ? I : L;
+		return e.insert = 0, t === l ? (pe(e, !0), e.strm.avail_out === 0 ? ce : L) : e.last_lit && (pe(e, !1), e.strm.avail_out === 0) ? F : I;
 	}
 	function _e(e, t, n, r, i) {
 		this.good_length = e, this.max_lazy = t, this.nice_length = n, this.max_chain = r, this.func = i;
@@ -25375,14 +25404,14 @@ while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[+
 		new _e(32, 258, 258, 4096, U)
 	];
 	function ye(e) {
-		e.window_size = 2 * e.w_size, de(e.head), e.max_lazy_match = ve[e.level].max_lazy, e.good_match = ve[e.level].good_length, e.nice_match = ve[e.level].nice_length, e.max_chain_length = ve[e.level].max_chain, e.strstart = 0, e.block_start = 0, e.lookahead = 0, e.insert = 0, e.match_length = e.prev_length = k - 1, e.match_available = 0, e.ins_h = 0;
+		e.window_size = 2 * e.w_size, fe(e.head), e.max_lazy_match = ve[e.level].max_lazy, e.good_match = ve[e.level].good_length, e.nice_match = ve[e.level].nice_length, e.max_chain_length = ve[e.level].max_chain, e.strstart = 0, e.block_start = 0, e.lookahead = 0, e.insert = 0, e.match_length = e.prev_length = k - 1, e.match_available = 0, e.ins_h = 0;
 	}
 	function be() {
-		this.strm = null, this.status = 0, this.pending_buf = null, this.pending_buf_size = 0, this.pending_out = 0, this.pending = 0, this.wrap = 0, this.gzhead = null, this.gzindex = 0, this.method = C, this.last_flush = -1, this.w_size = 0, this.w_bits = 0, this.w_mask = 0, this.window = null, this.window_size = 0, this.prev = null, this.head = null, this.ins_h = 0, this.hash_size = 0, this.hash_bits = 0, this.hash_mask = 0, this.hash_shift = 0, this.block_start = 0, this.match_length = 0, this.prev_match = 0, this.match_available = 0, this.strstart = 0, this.match_start = 0, this.lookahead = 0, this.prev_length = 0, this.max_chain_length = 0, this.max_lazy_match = 0, this.level = 0, this.strategy = 0, this.good_match = 0, this.nice_match = 0, this.dyn_ltree = new t.Buf16(O * 2), this.dyn_dtree = new t.Buf16((2 * D + 1) * 2), this.bl_tree = new t.Buf16((2 * te + 1) * 2), de(this.dyn_ltree), de(this.dyn_dtree), de(this.bl_tree), this.l_desc = null, this.d_desc = null, this.bl_desc = null, this.bl_count = new t.Buf16(ne + 1), this.heap = new t.Buf16(2 * ee + 1), de(this.heap), this.heap_len = 0, this.heap_max = 0, this.depth = new t.Buf16(2 * ee + 1), de(this.depth), this.l_buf = 0, this.lit_bufsize = 0, this.last_lit = 0, this.d_buf = 0, this.opt_len = 0, this.static_len = 0, this.matches = 0, this.insert = 0, this.bi_buf = 0, this.bi_valid = 0;
+		this.strm = null, this.status = 0, this.pending_buf = null, this.pending_buf_size = 0, this.pending_out = 0, this.pending = 0, this.wrap = 0, this.gzhead = null, this.gzindex = 0, this.method = C, this.last_flush = -1, this.w_size = 0, this.w_bits = 0, this.w_mask = 0, this.window = null, this.window_size = 0, this.prev = null, this.head = null, this.ins_h = 0, this.hash_size = 0, this.hash_bits = 0, this.hash_mask = 0, this.hash_shift = 0, this.block_start = 0, this.match_length = 0, this.prev_match = 0, this.match_available = 0, this.strstart = 0, this.match_start = 0, this.lookahead = 0, this.prev_length = 0, this.max_chain_length = 0, this.max_lazy_match = 0, this.level = 0, this.strategy = 0, this.good_match = 0, this.nice_match = 0, this.dyn_ltree = new t.Buf16(O * 2), this.dyn_dtree = new t.Buf16((2 * D + 1) * 2), this.bl_tree = new t.Buf16((2 * te + 1) * 2), fe(this.dyn_ltree), fe(this.dyn_dtree), fe(this.bl_tree), this.l_desc = null, this.d_desc = null, this.bl_desc = null, this.bl_count = new t.Buf16(ne + 1), this.heap = new t.Buf16(2 * ee + 1), fe(this.heap), this.heap_len = 0, this.heap_max = 0, this.depth = new t.Buf16(2 * ee + 1), fe(this.depth), this.l_buf = 0, this.lit_bufsize = 0, this.last_lit = 0, this.d_buf = 0, this.opt_len = 0, this.static_len = 0, this.matches = 0, this.insert = 0, this.bi_buf = 0, this.bi_valid = 0;
 	}
 	function K(e) {
 		var t;
-		return !e || !e.state ? R(e, p) : (e.total_in = e.total_out = 0, e.data_type = S, t = e.state, t.pending = 0, t.pending_out = 0, t.wrap < 0 && (t.wrap = -t.wrap), t.status = t.wrap ? ie : P, e.adler = t.wrap === 2 ? 0 : 1, t.last_flush = o, n._tr_init(t), d);
+		return !e || !e.state ? ue(e, p) : (e.total_in = e.total_out = 0, e.data_type = S, t = e.state, t.pending = 0, t.pending_out = 0, t.wrap < 0 && (t.wrap = -t.wrap), t.status = t.wrap ? ie : N, e.adler = t.wrap === 2 ? 0 : 1, t.last_flush = o, n._tr_init(t), d);
 	}
 	function xe(e) {
 		var t = K(e);
@@ -25394,7 +25423,7 @@ while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[+
 	function q(e, n, r, i, a, o) {
 		if (!e) return p;
 		var s = 1;
-		if (n === g && (n = 6), i < 0 ? (s = 0, i = -i) : i > 15 && (s = 2, i -= 16), a < 1 || a > w || r !== C || i < 8 || i > 15 || n < 0 || n > 9 || o < 0 || o > b) return R(e, p);
+		if (n === g && (n = 6), i < 0 ? (s = 0, i = -i) : i > 15 && (s = 2, i -= 16), a < 1 || a > w || r !== C || i < 8 || i > 15 || n < 0 || n > 9 || o < 0 || o > b) return ue(e, p);
 		i === 8 && (i = 9);
 		var c = new be();
 		return e.state = c, c.strm = e, c.wrap = s, c.gzhead = null, c.w_bits = i, c.w_size = 1 << c.w_bits, c.w_mask = c.w_size - 1, c.hash_bits = a + 7, c.hash_size = 1 << c.hash_bits, c.hash_mask = c.hash_size - 1, c.hash_shift = ~~((c.hash_bits + k - 1) / k), c.window = new t.Buf8(c.w_size * 2), c.head = new t.Buf16(c.hash_size), c.prev = new t.Buf16(c.w_size), c.lit_bufsize = 1 << a + 6, c.pending_buf_size = c.lit_bufsize * 4, c.pending_buf = new t.Buf8(c.pending_buf_size), c.d_buf = 1 * c.lit_bufsize, c.l_buf = 3 * c.lit_bufsize, c.level = n, c.strategy = o, c.method = r, xe(e);
@@ -25404,63 +25433,63 @@ while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[+
 	}
 	function we(e, t) {
 		var r, a, m, g;
-		if (!e || !e.state || t > u || t < 0) return e ? R(e, p) : p;
-		if (a = e.state, !e.output || !e.input && e.avail_in !== 0 || a.status === F && t !== l) return R(e, e.avail_out === 0 ? h : p);
-		if (a.strm = e, r = a.last_flush, a.last_flush = t, a.status === ie) if (a.wrap === 2) e.adler = 0, B(a, 31), B(a, 139), B(a, 8), a.gzhead ? (B(a, +!!a.gzhead.text + (a.gzhead.hcrc ? 2 : 0) + (a.gzhead.extra ? 4 : 0) + (a.gzhead.name ? 8 : 0) + (a.gzhead.comment ? 16 : 0)), B(a, a.gzhead.time & 255), B(a, a.gzhead.time >> 8 & 255), B(a, a.gzhead.time >> 16 & 255), B(a, a.gzhead.time >> 24 & 255), B(a, a.level === 9 ? 2 : a.strategy >= v || a.level < 2 ? 4 : 0), B(a, a.gzhead.os & 255), a.gzhead.extra && a.gzhead.extra.length && (B(a, a.gzhead.extra.length & 255), B(a, a.gzhead.extra.length >> 8 & 255)), a.gzhead.hcrc && (e.adler = i(e.adler, a.pending_buf, a.pending, 0)), a.gzindex = 0, a.status = ae) : (B(a, 0), B(a, 0), B(a, 0), B(a, 0), B(a, 0), B(a, a.level === 9 ? 2 : a.strategy >= v || a.level < 2 ? 4 : 0), B(a, le), a.status = P);
+		if (!e || !e.state || t > u || t < 0) return e ? ue(e, p) : p;
+		if (a = e.state, !e.output || !e.input && e.avail_in !== 0 || a.status === P && t !== l) return ue(e, e.avail_out === 0 ? h : p);
+		if (a.strm = e, r = a.last_flush, a.last_flush = t, a.status === ie) if (a.wrap === 2) e.adler = 0, z(a, 31), z(a, 139), z(a, 8), a.gzhead ? (z(a, +!!a.gzhead.text + (a.gzhead.hcrc ? 2 : 0) + (a.gzhead.extra ? 4 : 0) + (a.gzhead.name ? 8 : 0) + (a.gzhead.comment ? 16 : 0)), z(a, a.gzhead.time & 255), z(a, a.gzhead.time >> 8 & 255), z(a, a.gzhead.time >> 16 & 255), z(a, a.gzhead.time >> 24 & 255), z(a, a.level === 9 ? 2 : a.strategy >= v || a.level < 2 ? 4 : 0), z(a, a.gzhead.os & 255), a.gzhead.extra && a.gzhead.extra.length && (z(a, a.gzhead.extra.length & 255), z(a, a.gzhead.extra.length >> 8 & 255)), a.gzhead.hcrc && (e.adler = i(e.adler, a.pending_buf, a.pending, 0)), a.gzindex = 0, a.status = ae) : (z(a, 0), z(a, 0), z(a, 0), z(a, 0), z(a, 0), z(a, a.level === 9 ? 2 : a.strategy >= v || a.level < 2 ? 4 : 0), z(a, le), a.status = N);
 		else {
 			var _ = C + (a.w_bits - 8 << 4) << 8, b = -1;
-			b = a.strategy >= v || a.level < 2 ? 0 : a.level < 6 ? 1 : a.level === 6 ? 2 : 3, _ |= b << 6, a.strstart !== 0 && (_ |= re), _ += 31 - _ % 31, a.status = P, V(a, _), a.strstart !== 0 && (V(a, e.adler >>> 16), V(a, e.adler & 65535)), e.adler = 1;
+			b = a.strategy >= v || a.level < 2 ? 0 : a.level < 6 ? 1 : a.level === 6 ? 2 : 3, _ |= b << 6, a.strstart !== 0 && (_ |= re), _ += 31 - _ % 31, a.status = N, B(a, _), a.strstart !== 0 && (B(a, e.adler >>> 16), B(a, e.adler & 65535)), e.adler = 1;
 		}
 		if (a.status === ae) if (a.gzhead.extra) {
-			for (m = a.pending; a.gzindex < (a.gzhead.extra.length & 65535) && !(a.pending === a.pending_buf_size && (a.gzhead.hcrc && a.pending > m && (e.adler = i(e.adler, a.pending_buf, a.pending - m, m)), z(e), m = a.pending, a.pending === a.pending_buf_size));) B(a, a.gzhead.extra[a.gzindex] & 255), a.gzindex++;
+			for (m = a.pending; a.gzindex < (a.gzhead.extra.length & 65535) && !(a.pending === a.pending_buf_size && (a.gzhead.hcrc && a.pending > m && (e.adler = i(e.adler, a.pending_buf, a.pending - m, m)), R(e), m = a.pending, a.pending === a.pending_buf_size));) z(a, a.gzhead.extra[a.gzindex] & 255), a.gzindex++;
 			a.gzhead.hcrc && a.pending > m && (e.adler = i(e.adler, a.pending_buf, a.pending - m, m)), a.gzindex === a.gzhead.extra.length && (a.gzindex = 0, a.status = oe);
 		} else a.status = oe;
 		if (a.status === oe) if (a.gzhead.name) {
 			m = a.pending;
 			do {
-				if (a.pending === a.pending_buf_size && (a.gzhead.hcrc && a.pending > m && (e.adler = i(e.adler, a.pending_buf, a.pending - m, m)), z(e), m = a.pending, a.pending === a.pending_buf_size)) {
+				if (a.pending === a.pending_buf_size && (a.gzhead.hcrc && a.pending > m && (e.adler = i(e.adler, a.pending_buf, a.pending - m, m)), R(e), m = a.pending, a.pending === a.pending_buf_size)) {
 					g = 1;
 					break;
 				}
-				g = a.gzindex < a.gzhead.name.length ? a.gzhead.name.charCodeAt(a.gzindex++) & 255 : 0, B(a, g);
+				g = a.gzindex < a.gzhead.name.length ? a.gzhead.name.charCodeAt(a.gzindex++) & 255 : 0, z(a, g);
 			} while (g !== 0);
 			a.gzhead.hcrc && a.pending > m && (e.adler = i(e.adler, a.pending_buf, a.pending - m, m)), g === 0 && (a.gzindex = 0, a.status = M);
 		} else a.status = M;
 		if (a.status === M) if (a.gzhead.comment) {
 			m = a.pending;
 			do {
-				if (a.pending === a.pending_buf_size && (a.gzhead.hcrc && a.pending > m && (e.adler = i(e.adler, a.pending_buf, a.pending - m, m)), z(e), m = a.pending, a.pending === a.pending_buf_size)) {
+				if (a.pending === a.pending_buf_size && (a.gzhead.hcrc && a.pending > m && (e.adler = i(e.adler, a.pending_buf, a.pending - m, m)), R(e), m = a.pending, a.pending === a.pending_buf_size)) {
 					g = 1;
 					break;
 				}
-				g = a.gzindex < a.gzhead.comment.length ? a.gzhead.comment.charCodeAt(a.gzindex++) & 255 : 0, B(a, g);
+				g = a.gzindex < a.gzhead.comment.length ? a.gzhead.comment.charCodeAt(a.gzindex++) & 255 : 0, z(a, g);
 			} while (g !== 0);
-			a.gzhead.hcrc && a.pending > m && (e.adler = i(e.adler, a.pending_buf, a.pending - m, m)), g === 0 && (a.status = N);
-		} else a.status = N;
-		if (a.status === N && (a.gzhead.hcrc ? (a.pending + 2 > a.pending_buf_size && z(e), a.pending + 2 <= a.pending_buf_size && (B(a, e.adler & 255), B(a, e.adler >> 8 & 255), e.adler = 0, a.status = P)) : a.status = P), a.pending !== 0) {
-			if (z(e), e.avail_out === 0) return a.last_flush = -1, d;
-		} else if (e.avail_in === 0 && ue(t) <= ue(r) && t !== l) return R(e, h);
-		if (a.status === F && e.avail_in !== 0) return R(e, h);
-		if (e.avail_in !== 0 || a.lookahead !== 0 || t !== o && a.status !== F) {
+			a.gzhead.hcrc && a.pending > m && (e.adler = i(e.adler, a.pending_buf, a.pending - m, m)), g === 0 && (a.status = se);
+		} else a.status = se;
+		if (a.status === se && (a.gzhead.hcrc ? (a.pending + 2 > a.pending_buf_size && R(e), a.pending + 2 <= a.pending_buf_size && (z(a, e.adler & 255), z(a, e.adler >> 8 & 255), e.adler = 0, a.status = N)) : a.status = N), a.pending !== 0) {
+			if (R(e), e.avail_out === 0) return a.last_flush = -1, d;
+		} else if (e.avail_in === 0 && de(t) <= de(r) && t !== l) return ue(e, h);
+		if (a.status === P && e.avail_in !== 0) return ue(e, h);
+		if (e.avail_in !== 0 || a.lookahead !== 0 || t !== o && a.status !== P) {
 			var x = a.strategy === v ? G(a, t) : a.strategy === y ? W(a, t) : ve[a.level].func(a, t);
-			if ((x === se || x === ce) && (a.status = F), x === I || x === se) return e.avail_out === 0 && (a.last_flush = -1), d;
-			if (x === L && (t === s ? n._tr_align(a) : t !== u && (n._tr_stored_block(a, 0, 0, !1), t === c && (de(a.head), a.lookahead === 0 && (a.strstart = 0, a.block_start = 0, a.insert = 0))), z(e), e.avail_out === 0)) return a.last_flush = -1, d;
+			if ((x === ce || x === L) && (a.status = P), x === F || x === ce) return e.avail_out === 0 && (a.last_flush = -1), d;
+			if (x === I && (t === s ? n._tr_align(a) : t !== u && (n._tr_stored_block(a, 0, 0, !1), t === c && (fe(a.head), a.lookahead === 0 && (a.strstart = 0, a.block_start = 0, a.insert = 0))), R(e), e.avail_out === 0)) return a.last_flush = -1, d;
 		}
-		return t === l ? a.wrap <= 0 ? f : (a.wrap === 2 ? (B(a, e.adler & 255), B(a, e.adler >> 8 & 255), B(a, e.adler >> 16 & 255), B(a, e.adler >> 24 & 255), B(a, e.total_in & 255), B(a, e.total_in >> 8 & 255), B(a, e.total_in >> 16 & 255), B(a, e.total_in >> 24 & 255)) : (V(a, e.adler >>> 16), V(a, e.adler & 65535)), z(e), a.wrap > 0 && (a.wrap = -a.wrap), a.pending === 0 ? f : d) : d;
+		return t === l ? a.wrap <= 0 ? f : (a.wrap === 2 ? (z(a, e.adler & 255), z(a, e.adler >> 8 & 255), z(a, e.adler >> 16 & 255), z(a, e.adler >> 24 & 255), z(a, e.total_in & 255), z(a, e.total_in >> 8 & 255), z(a, e.total_in >> 16 & 255), z(a, e.total_in >> 24 & 255)) : (B(a, e.adler >>> 16), B(a, e.adler & 65535)), R(e), a.wrap > 0 && (a.wrap = -a.wrap), a.pending === 0 ? f : d) : d;
 	}
 	function Te(e) {
 		var t;
-		return !e || !e.state ? p : (t = e.state.status, t !== ie && t !== ae && t !== oe && t !== M && t !== N && t !== P && t !== F ? R(e, p) : (e.state = null, t === P ? R(e, m) : d));
+		return !e || !e.state ? p : (t = e.state.status, t !== ie && t !== ae && t !== oe && t !== M && t !== se && t !== N && t !== P ? ue(e, p) : (e.state = null, t === N ? ue(e, m) : d));
 	}
 	function Ee(e, n) {
 		var i = n.length, a, o, s, c, l, u, f, m;
 		if (!e || !e.state || (a = e.state, c = a.wrap, c === 2 || c === 1 && a.status !== ie || a.lookahead)) return p;
-		for (c === 1 && (e.adler = r(e.adler, n, i, 0)), a.wrap = 0, i >= a.w_size && (c === 0 && (de(a.head), a.strstart = 0, a.block_start = 0, a.insert = 0), m = new t.Buf8(a.w_size), t.arraySet(m, n, i - a.w_size, a.w_size, 0), n = m, i = a.w_size), l = e.avail_in, u = e.next_in, f = e.input, e.avail_in = i, e.next_in = 0, e.input = n, he(a); a.lookahead >= k;) {
+		for (c === 1 && (e.adler = r(e.adler, n, i, 0)), a.wrap = 0, i >= a.w_size && (c === 0 && (fe(a.head), a.strstart = 0, a.block_start = 0, a.insert = 0), m = new t.Buf8(a.w_size), t.arraySet(m, n, i - a.w_size, a.w_size, 0), n = m, i = a.w_size), l = e.avail_in, u = e.next_in, f = e.input, e.avail_in = i, e.next_in = 0, e.input = n, V(a); a.lookahead >= k;) {
 			o = a.strstart, s = a.lookahead - (k - 1);
 			do
 				a.ins_h = (a.ins_h << a.hash_shift ^ a.window[o + k - 1]) & a.hash_mask, a.prev[o & a.w_mask] = a.head[a.ins_h], a.head[a.ins_h] = o, o++;
 			while (--s);
-			a.strstart = o, a.lookahead = k - 1, he(a);
+			a.strstart = o, a.lookahead = k - 1, V(a);
 		}
 		return a.strstart += a.lookahead, a.block_start = a.strstart, a.insert = a.lookahead, a.lookahead = 0, a.match_length = a.prev_length = k - 1, a.match_available = 0, e.next_in = u, e.input = f, e.avail_in = l, a.wrap = c, d;
 	}
@@ -25788,7 +25817,7 @@ while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[+
 		64
 	];
 	t.exports = function(e, t, p, m, h, g, _, v) {
-		var y = v.bits, b = 0, x = 0, S = 0, C = 0, w = 0, T = 0, E = 0, ee = 0, D = 0, te = 0, O, ne, k, A, j, re = null, ie = 0, ae, oe = new n.Buf16(r + 1), M = new n.Buf16(r + 1), N = null, P = 0, F, I, L;
+		var y = v.bits, b = 0, x = 0, S = 0, C = 0, w = 0, T = 0, E = 0, ee = 0, D = 0, te = 0, O, ne, k, A, j, re = null, ie = 0, ae, oe = new n.Buf16(r + 1), M = new n.Buf16(r + 1), se = null, N = 0, P, F, I;
 		for (b = 0; b <= r; b++) oe[b] = 0;
 		for (x = 0; x < m; x++) oe[t[p + x]]++;
 		for (w = y, C = r; C >= 1 && oe[C] === 0; C--);
@@ -25798,11 +25827,11 @@ while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[+
 		if (ee > 0 && (e === o || C !== 1)) return -1;
 		for (M[1] = 0, b = 1; b < r; b++) M[b + 1] = M[b] + oe[b];
 		for (x = 0; x < m; x++) t[p + x] !== 0 && (_[M[t[p + x]]++] = x);
-		if (e === o ? (re = N = _, ae = 19) : e === s ? (re = l, ie -= 257, N = u, P -= 257, ae = 256) : (re = d, N = f, ae = -1), te = 0, x = 0, b = S, j = g, T = w, E = 0, k = -1, D = 1 << w, A = D - 1, e === s && D > i || e === c && D > a) return 1;
+		if (e === o ? (re = se = _, ae = 19) : e === s ? (re = l, ie -= 257, se = u, N -= 257, ae = 256) : (re = d, se = f, ae = -1), te = 0, x = 0, b = S, j = g, T = w, E = 0, k = -1, D = 1 << w, A = D - 1, e === s && D > i || e === c && D > a) return 1;
 		for (;;) {
-			F = b - E, _[x] < ae ? (I = 0, L = _[x]) : _[x] > ae ? (I = N[P + _[x]], L = re[ie + _[x]]) : (I = 96, L = 0), O = 1 << b - E, ne = 1 << T, S = ne;
+			P = b - E, _[x] < ae ? (F = 0, I = _[x]) : _[x] > ae ? (F = se[N + _[x]], I = re[ie + _[x]]) : (F = 96, I = 0), O = 1 << b - E, ne = 1 << T, S = ne;
 			do
-				ne -= O, h[j + (te >> E) + ne] = F << 24 | I << 16 | L | 0;
+				ne -= O, h[j + (te >> E) + ne] = P << 24 | F << 16 | I | 0;
 			while (ne !== 0);
 			for (O = 1 << b - 1; te & O;) O >>= 1;
 			if (O === 0 ? te = 0 : (te &= O - 1, te += O), x++, --oe[b] === 0) {
@@ -25818,20 +25847,20 @@ while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[+
 		return te !== 0 && (h[j + te] = b - E << 24 | 4194304), v.bits = w, 0;
 	};
 })), Bg = /* @__PURE__ */ o(((e) => {
-	var t = kg(), n = jg(), r = Mg(), i = Rg(), a = zg(), o = 0, s = 1, c = 2, l = 4, u = 5, d = 6, f = 0, p = 1, m = 2, h = -2, g = -3, _ = -4, v = -5, y = 8, b = 1, x = 2, S = 3, C = 4, w = 5, T = 6, E = 7, ee = 8, D = 9, te = 10, O = 11, ne = 12, k = 13, A = 14, j = 15, re = 16, ie = 17, ae = 18, oe = 19, M = 20, N = 21, P = 22, F = 23, I = 24, L = 25, se = 26, ce = 27, le = 28, R = 29, ue = 30, de = 31, z = 32, fe = 852, B = 592, V = 15;
-	function pe(e) {
+	var t = kg(), n = jg(), r = Mg(), i = Rg(), a = zg(), o = 0, s = 1, c = 2, l = 4, u = 5, d = 6, f = 0, p = 1, m = 2, h = -2, g = -3, _ = -4, v = -5, y = 8, b = 1, x = 2, S = 3, C = 4, w = 5, T = 6, E = 7, ee = 8, D = 9, te = 10, O = 11, ne = 12, k = 13, A = 14, j = 15, re = 16, ie = 17, ae = 18, oe = 19, M = 20, se = 21, N = 22, P = 23, F = 24, I = 25, ce = 26, L = 27, le = 28, ue = 29, de = 30, fe = 31, R = 32, pe = 852, z = 592, B = 15;
+	function me(e) {
 		return (e >>> 24 & 255) + (e >>> 8 & 65280) + ((e & 65280) << 8) + ((e & 255) << 24);
 	}
-	function me() {
+	function he() {
 		this.mode = 0, this.last = !1, this.wrap = 0, this.havedict = !1, this.flags = 0, this.dmax = 0, this.check = 0, this.total = 0, this.head = null, this.wbits = 0, this.wsize = 0, this.whave = 0, this.wnext = 0, this.window = null, this.hold = 0, this.bits = 0, this.length = 0, this.offset = 0, this.extra = 0, this.lencode = null, this.distcode = null, this.lenbits = 0, this.distbits = 0, this.ncode = 0, this.nlen = 0, this.ndist = 0, this.have = 0, this.next = null, this.lens = new t.Buf16(320), this.work = new t.Buf16(288), this.lendyn = null, this.distdyn = null, this.sane = 0, this.back = 0, this.was = 0;
 	}
-	function he(e) {
+	function V(e) {
 		var n;
-		return !e || !e.state ? h : (n = e.state, e.total_in = e.total_out = n.total = 0, e.msg = "", n.wrap && (e.adler = n.wrap & 1), n.mode = b, n.last = 0, n.havedict = 0, n.dmax = 32768, n.head = null, n.hold = 0, n.bits = 0, n.lencode = n.lendyn = new t.Buf32(fe), n.distcode = n.distdyn = new t.Buf32(B), n.sane = 1, n.back = -1, f);
+		return !e || !e.state ? h : (n = e.state, e.total_in = e.total_out = n.total = 0, e.msg = "", n.wrap && (e.adler = n.wrap & 1), n.mode = b, n.last = 0, n.havedict = 0, n.dmax = 32768, n.head = null, n.hold = 0, n.bits = 0, n.lencode = n.lendyn = new t.Buf32(pe), n.distcode = n.distdyn = new t.Buf32(z), n.sane = 1, n.back = -1, f);
 	}
 	function ge(e) {
 		var t;
-		return !e || !e.state ? h : (t = e.state, t.wsize = 0, t.whave = 0, t.wnext = 0, he(e));
+		return !e || !e.state ? h : (t = e.state, t.wsize = 0, t.whave = 0, t.wnext = 0, V(e));
 	}
 	function H(e, t) {
 		var n, r;
@@ -25839,10 +25868,10 @@ while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[+
 	}
 	function U(e, t) {
 		var n, r;
-		return e ? (r = new me(), e.state = r, r.window = null, n = H(e, t), n !== f && (e.state = null), n) : h;
+		return e ? (r = new he(), e.state = r, r.window = null, n = H(e, t), n !== f && (e.state = null), n) : h;
 	}
 	function W(e) {
-		return U(e, V);
+		return U(e, B);
 	}
 	var G = !0, _e, ve;
 	function ye(e) {
@@ -25861,8 +25890,8 @@ while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[+
 		var a, o = e.state;
 		return o.window === null && (o.wsize = 1 << o.wbits, o.wnext = 0, o.whave = 0, o.window = new t.Buf8(o.wsize)), i >= o.wsize ? (t.arraySet(o.window, n, r - o.wsize, o.wsize, 0), o.wnext = 0, o.whave = o.wsize) : (a = o.wsize - o.wnext, a > i && (a = i), t.arraySet(o.window, n, r - i, a, o.wnext), i -= a, i ? (t.arraySet(o.window, n, r - i, i, 0), o.wnext = i, o.whave = o.wsize) : (o.wnext += a, o.wnext === o.wsize && (o.wnext = 0), o.whave < o.wsize && (o.whave += a))), 0;
 	}
-	function K(e, fe) {
-		var B, V, me, he, ge, H, U, W, G, _e, ve, K, xe, Se, q = 0, Ce, we, Te, Ee, De, Oe, ke, Ae, J = new t.Buf8(4), je, Me, Ne = [
+	function K(e, pe) {
+		var z, B, he, V, ge, H, U, W, G, _e, ve, K, xe, Se, q = 0, Ce, we, Te, Ee, De, Oe, ke, Ae, J = new t.Buf8(4), je, Me, Ne = [
 			16,
 			17,
 			18,
@@ -25884,364 +25913,364 @@ while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[+
 			15
 		];
 		if (!e || !e.state || !e.output || !e.input && e.avail_in !== 0) return h;
-		B = e.state, B.mode === ne && (B.mode = k), ge = e.next_out, me = e.output, U = e.avail_out, he = e.next_in, V = e.input, H = e.avail_in, W = B.hold, G = B.bits, _e = H, ve = U, Ae = f;
-		inf_leave: for (;;) switch (B.mode) {
+		z = e.state, z.mode === ne && (z.mode = k), ge = e.next_out, he = e.output, U = e.avail_out, V = e.next_in, B = e.input, H = e.avail_in, W = z.hold, G = z.bits, _e = H, ve = U, Ae = f;
+		inf_leave: for (;;) switch (z.mode) {
 			case b:
-				if (B.wrap === 0) {
-					B.mode = k;
+				if (z.wrap === 0) {
+					z.mode = k;
 					break;
 				}
 				for (; G < 16;) {
 					if (H === 0) break inf_leave;
-					H--, W += V[he++] << G, G += 8;
+					H--, W += B[V++] << G, G += 8;
 				}
-				if (B.wrap & 2 && W === 35615) {
-					B.check = 0, J[0] = W & 255, J[1] = W >>> 8 & 255, B.check = r(B.check, J, 2, 0), W = 0, G = 0, B.mode = x;
+				if (z.wrap & 2 && W === 35615) {
+					z.check = 0, J[0] = W & 255, J[1] = W >>> 8 & 255, z.check = r(z.check, J, 2, 0), W = 0, G = 0, z.mode = x;
 					break;
 				}
-				if (B.flags = 0, B.head && (B.head.done = !1), !(B.wrap & 1) || (((W & 255) << 8) + (W >> 8)) % 31) {
-					e.msg = "incorrect header check", B.mode = ue;
+				if (z.flags = 0, z.head && (z.head.done = !1), !(z.wrap & 1) || (((W & 255) << 8) + (W >> 8)) % 31) {
+					e.msg = "incorrect header check", z.mode = de;
 					break;
 				}
 				if ((W & 15) !== y) {
-					e.msg = "unknown compression method", B.mode = ue;
+					e.msg = "unknown compression method", z.mode = de;
 					break;
 				}
-				if (W >>>= 4, G -= 4, ke = (W & 15) + 8, B.wbits === 0) B.wbits = ke;
-				else if (ke > B.wbits) {
-					e.msg = "invalid window size", B.mode = ue;
+				if (W >>>= 4, G -= 4, ke = (W & 15) + 8, z.wbits === 0) z.wbits = ke;
+				else if (ke > z.wbits) {
+					e.msg = "invalid window size", z.mode = de;
 					break;
 				}
-				B.dmax = 1 << ke, e.adler = B.check = 1, B.mode = W & 512 ? te : ne, W = 0, G = 0;
+				z.dmax = 1 << ke, e.adler = z.check = 1, z.mode = W & 512 ? te : ne, W = 0, G = 0;
 				break;
 			case x:
 				for (; G < 16;) {
 					if (H === 0) break inf_leave;
-					H--, W += V[he++] << G, G += 8;
+					H--, W += B[V++] << G, G += 8;
 				}
-				if (B.flags = W, (B.flags & 255) !== y) {
-					e.msg = "unknown compression method", B.mode = ue;
+				if (z.flags = W, (z.flags & 255) !== y) {
+					e.msg = "unknown compression method", z.mode = de;
 					break;
 				}
-				if (B.flags & 57344) {
-					e.msg = "unknown header flags set", B.mode = ue;
+				if (z.flags & 57344) {
+					e.msg = "unknown header flags set", z.mode = de;
 					break;
 				}
-				B.head && (B.head.text = W >> 8 & 1), B.flags & 512 && (J[0] = W & 255, J[1] = W >>> 8 & 255, B.check = r(B.check, J, 2, 0)), W = 0, G = 0, B.mode = S;
+				z.head && (z.head.text = W >> 8 & 1), z.flags & 512 && (J[0] = W & 255, J[1] = W >>> 8 & 255, z.check = r(z.check, J, 2, 0)), W = 0, G = 0, z.mode = S;
 			case S:
 				for (; G < 32;) {
 					if (H === 0) break inf_leave;
-					H--, W += V[he++] << G, G += 8;
+					H--, W += B[V++] << G, G += 8;
 				}
-				B.head && (B.head.time = W), B.flags & 512 && (J[0] = W & 255, J[1] = W >>> 8 & 255, J[2] = W >>> 16 & 255, J[3] = W >>> 24 & 255, B.check = r(B.check, J, 4, 0)), W = 0, G = 0, B.mode = C;
+				z.head && (z.head.time = W), z.flags & 512 && (J[0] = W & 255, J[1] = W >>> 8 & 255, J[2] = W >>> 16 & 255, J[3] = W >>> 24 & 255, z.check = r(z.check, J, 4, 0)), W = 0, G = 0, z.mode = C;
 			case C:
 				for (; G < 16;) {
 					if (H === 0) break inf_leave;
-					H--, W += V[he++] << G, G += 8;
+					H--, W += B[V++] << G, G += 8;
 				}
-				B.head && (B.head.xflags = W & 255, B.head.os = W >> 8), B.flags & 512 && (J[0] = W & 255, J[1] = W >>> 8 & 255, B.check = r(B.check, J, 2, 0)), W = 0, G = 0, B.mode = w;
+				z.head && (z.head.xflags = W & 255, z.head.os = W >> 8), z.flags & 512 && (J[0] = W & 255, J[1] = W >>> 8 & 255, z.check = r(z.check, J, 2, 0)), W = 0, G = 0, z.mode = w;
 			case w:
-				if (B.flags & 1024) {
+				if (z.flags & 1024) {
 					for (; G < 16;) {
 						if (H === 0) break inf_leave;
-						H--, W += V[he++] << G, G += 8;
+						H--, W += B[V++] << G, G += 8;
 					}
-					B.length = W, B.head && (B.head.extra_len = W), B.flags & 512 && (J[0] = W & 255, J[1] = W >>> 8 & 255, B.check = r(B.check, J, 2, 0)), W = 0, G = 0;
-				} else B.head && (B.head.extra = null);
-				B.mode = T;
+					z.length = W, z.head && (z.head.extra_len = W), z.flags & 512 && (J[0] = W & 255, J[1] = W >>> 8 & 255, z.check = r(z.check, J, 2, 0)), W = 0, G = 0;
+				} else z.head && (z.head.extra = null);
+				z.mode = T;
 			case T:
-				if (B.flags & 1024 && (K = B.length, K > H && (K = H), K && (B.head && (ke = B.head.extra_len - B.length, B.head.extra || (B.head.extra = Array(B.head.extra_len)), t.arraySet(B.head.extra, V, he, K, ke)), B.flags & 512 && (B.check = r(B.check, V, K, he)), H -= K, he += K, B.length -= K), B.length)) break inf_leave;
-				B.length = 0, B.mode = E;
+				if (z.flags & 1024 && (K = z.length, K > H && (K = H), K && (z.head && (ke = z.head.extra_len - z.length, z.head.extra || (z.head.extra = Array(z.head.extra_len)), t.arraySet(z.head.extra, B, V, K, ke)), z.flags & 512 && (z.check = r(z.check, B, K, V)), H -= K, V += K, z.length -= K), z.length)) break inf_leave;
+				z.length = 0, z.mode = E;
 			case E:
-				if (B.flags & 2048) {
+				if (z.flags & 2048) {
 					if (H === 0) break inf_leave;
 					K = 0;
 					do
-						ke = V[he + K++], B.head && ke && B.length < 65536 && (B.head.name += String.fromCharCode(ke));
+						ke = B[V + K++], z.head && ke && z.length < 65536 && (z.head.name += String.fromCharCode(ke));
 					while (ke && K < H);
-					if (B.flags & 512 && (B.check = r(B.check, V, K, he)), H -= K, he += K, ke) break inf_leave;
-				} else B.head && (B.head.name = null);
-				B.length = 0, B.mode = ee;
+					if (z.flags & 512 && (z.check = r(z.check, B, K, V)), H -= K, V += K, ke) break inf_leave;
+				} else z.head && (z.head.name = null);
+				z.length = 0, z.mode = ee;
 			case ee:
-				if (B.flags & 4096) {
+				if (z.flags & 4096) {
 					if (H === 0) break inf_leave;
 					K = 0;
 					do
-						ke = V[he + K++], B.head && ke && B.length < 65536 && (B.head.comment += String.fromCharCode(ke));
+						ke = B[V + K++], z.head && ke && z.length < 65536 && (z.head.comment += String.fromCharCode(ke));
 					while (ke && K < H);
-					if (B.flags & 512 && (B.check = r(B.check, V, K, he)), H -= K, he += K, ke) break inf_leave;
-				} else B.head && (B.head.comment = null);
-				B.mode = D;
+					if (z.flags & 512 && (z.check = r(z.check, B, K, V)), H -= K, V += K, ke) break inf_leave;
+				} else z.head && (z.head.comment = null);
+				z.mode = D;
 			case D:
-				if (B.flags & 512) {
+				if (z.flags & 512) {
 					for (; G < 16;) {
 						if (H === 0) break inf_leave;
-						H--, W += V[he++] << G, G += 8;
+						H--, W += B[V++] << G, G += 8;
 					}
-					if (W !== (B.check & 65535)) {
-						e.msg = "header crc mismatch", B.mode = ue;
+					if (W !== (z.check & 65535)) {
+						e.msg = "header crc mismatch", z.mode = de;
 						break;
 					}
 					W = 0, G = 0;
 				}
-				B.head && (B.head.hcrc = B.flags >> 9 & 1, B.head.done = !0), e.adler = B.check = 0, B.mode = ne;
+				z.head && (z.head.hcrc = z.flags >> 9 & 1, z.head.done = !0), e.adler = z.check = 0, z.mode = ne;
 				break;
 			case te:
 				for (; G < 32;) {
 					if (H === 0) break inf_leave;
-					H--, W += V[he++] << G, G += 8;
+					H--, W += B[V++] << G, G += 8;
 				}
-				e.adler = B.check = pe(W), W = 0, G = 0, B.mode = O;
+				e.adler = z.check = me(W), W = 0, G = 0, z.mode = O;
 			case O:
-				if (B.havedict === 0) return e.next_out = ge, e.avail_out = U, e.next_in = he, e.avail_in = H, B.hold = W, B.bits = G, m;
-				e.adler = B.check = 1, B.mode = ne;
-			case ne: if (fe === u || fe === d) break inf_leave;
+				if (z.havedict === 0) return e.next_out = ge, e.avail_out = U, e.next_in = V, e.avail_in = H, z.hold = W, z.bits = G, m;
+				e.adler = z.check = 1, z.mode = ne;
+			case ne: if (pe === u || pe === d) break inf_leave;
 			case k:
-				if (B.last) {
-					W >>>= G & 7, G -= G & 7, B.mode = ce;
+				if (z.last) {
+					W >>>= G & 7, G -= G & 7, z.mode = L;
 					break;
 				}
 				for (; G < 3;) {
 					if (H === 0) break inf_leave;
-					H--, W += V[he++] << G, G += 8;
+					H--, W += B[V++] << G, G += 8;
 				}
-				switch (B.last = W & 1, W >>>= 1, --G, W & 3) {
+				switch (z.last = W & 1, W >>>= 1, --G, W & 3) {
 					case 0:
-						B.mode = A;
+						z.mode = A;
 						break;
 					case 1:
-						if (ye(B), B.mode = M, fe === d) {
+						if (ye(z), z.mode = M, pe === d) {
 							W >>>= 2, G -= 2;
 							break inf_leave;
 						}
 						break;
 					case 2:
-						B.mode = ie;
+						z.mode = ie;
 						break;
-					case 3: e.msg = "invalid block type", B.mode = ue;
+					case 3: e.msg = "invalid block type", z.mode = de;
 				}
 				W >>>= 2, G -= 2;
 				break;
 			case A:
 				for (W >>>= G & 7, G -= G & 7; G < 32;) {
 					if (H === 0) break inf_leave;
-					H--, W += V[he++] << G, G += 8;
+					H--, W += B[V++] << G, G += 8;
 				}
 				if ((W & 65535) != (W >>> 16 ^ 65535)) {
-					e.msg = "invalid stored block lengths", B.mode = ue;
+					e.msg = "invalid stored block lengths", z.mode = de;
 					break;
 				}
-				if (B.length = W & 65535, W = 0, G = 0, B.mode = j, fe === d) break inf_leave;
-			case j: B.mode = re;
+				if (z.length = W & 65535, W = 0, G = 0, z.mode = j, pe === d) break inf_leave;
+			case j: z.mode = re;
 			case re:
-				if (K = B.length, K) {
+				if (K = z.length, K) {
 					if (K > H && (K = H), K > U && (K = U), K === 0) break inf_leave;
-					t.arraySet(me, V, he, K, ge), H -= K, he += K, U -= K, ge += K, B.length -= K;
+					t.arraySet(he, B, V, K, ge), H -= K, V += K, U -= K, ge += K, z.length -= K;
 					break;
 				}
-				B.mode = ne;
+				z.mode = ne;
 				break;
 			case ie:
 				for (; G < 14;) {
 					if (H === 0) break inf_leave;
-					H--, W += V[he++] << G, G += 8;
+					H--, W += B[V++] << G, G += 8;
 				}
-				if (B.nlen = (W & 31) + 257, W >>>= 5, G -= 5, B.ndist = (W & 31) + 1, W >>>= 5, G -= 5, B.ncode = (W & 15) + 4, W >>>= 4, G -= 4, B.nlen > 286 || B.ndist > 30) {
-					e.msg = "too many length or distance symbols", B.mode = ue;
+				if (z.nlen = (W & 31) + 257, W >>>= 5, G -= 5, z.ndist = (W & 31) + 1, W >>>= 5, G -= 5, z.ncode = (W & 15) + 4, W >>>= 4, G -= 4, z.nlen > 286 || z.ndist > 30) {
+					e.msg = "too many length or distance symbols", z.mode = de;
 					break;
 				}
-				B.have = 0, B.mode = ae;
+				z.have = 0, z.mode = ae;
 			case ae:
-				for (; B.have < B.ncode;) {
+				for (; z.have < z.ncode;) {
 					for (; G < 3;) {
 						if (H === 0) break inf_leave;
-						H--, W += V[he++] << G, G += 8;
+						H--, W += B[V++] << G, G += 8;
 					}
-					B.lens[Ne[B.have++]] = W & 7, W >>>= 3, G -= 3;
+					z.lens[Ne[z.have++]] = W & 7, W >>>= 3, G -= 3;
 				}
-				for (; B.have < 19;) B.lens[Ne[B.have++]] = 0;
-				if (B.lencode = B.lendyn, B.lenbits = 7, je = { bits: B.lenbits }, Ae = a(o, B.lens, 0, 19, B.lencode, 0, B.work, je), B.lenbits = je.bits, Ae) {
-					e.msg = "invalid code lengths set", B.mode = ue;
+				for (; z.have < 19;) z.lens[Ne[z.have++]] = 0;
+				if (z.lencode = z.lendyn, z.lenbits = 7, je = { bits: z.lenbits }, Ae = a(o, z.lens, 0, 19, z.lencode, 0, z.work, je), z.lenbits = je.bits, Ae) {
+					e.msg = "invalid code lengths set", z.mode = de;
 					break;
 				}
-				B.have = 0, B.mode = oe;
+				z.have = 0, z.mode = oe;
 			case oe:
-				for (; B.have < B.nlen + B.ndist;) {
-					for (; q = B.lencode[W & (1 << B.lenbits) - 1], Ce = q >>> 24, we = q >>> 16 & 255, Te = q & 65535, !(Ce <= G);) {
+				for (; z.have < z.nlen + z.ndist;) {
+					for (; q = z.lencode[W & (1 << z.lenbits) - 1], Ce = q >>> 24, we = q >>> 16 & 255, Te = q & 65535, !(Ce <= G);) {
 						if (H === 0) break inf_leave;
-						H--, W += V[he++] << G, G += 8;
+						H--, W += B[V++] << G, G += 8;
 					}
-					if (Te < 16) W >>>= Ce, G -= Ce, B.lens[B.have++] = Te;
+					if (Te < 16) W >>>= Ce, G -= Ce, z.lens[z.have++] = Te;
 					else {
 						if (Te === 16) {
 							for (Me = Ce + 2; G < Me;) {
 								if (H === 0) break inf_leave;
-								H--, W += V[he++] << G, G += 8;
+								H--, W += B[V++] << G, G += 8;
 							}
-							if (W >>>= Ce, G -= Ce, B.have === 0) {
-								e.msg = "invalid bit length repeat", B.mode = ue;
+							if (W >>>= Ce, G -= Ce, z.have === 0) {
+								e.msg = "invalid bit length repeat", z.mode = de;
 								break;
 							}
-							ke = B.lens[B.have - 1], K = 3 + (W & 3), W >>>= 2, G -= 2;
+							ke = z.lens[z.have - 1], K = 3 + (W & 3), W >>>= 2, G -= 2;
 						} else if (Te === 17) {
 							for (Me = Ce + 3; G < Me;) {
 								if (H === 0) break inf_leave;
-								H--, W += V[he++] << G, G += 8;
+								H--, W += B[V++] << G, G += 8;
 							}
 							W >>>= Ce, G -= Ce, ke = 0, K = 3 + (W & 7), W >>>= 3, G -= 3;
 						} else {
 							for (Me = Ce + 7; G < Me;) {
 								if (H === 0) break inf_leave;
-								H--, W += V[he++] << G, G += 8;
+								H--, W += B[V++] << G, G += 8;
 							}
 							W >>>= Ce, G -= Ce, ke = 0, K = 11 + (W & 127), W >>>= 7, G -= 7;
 						}
-						if (B.have + K > B.nlen + B.ndist) {
-							e.msg = "invalid bit length repeat", B.mode = ue;
+						if (z.have + K > z.nlen + z.ndist) {
+							e.msg = "invalid bit length repeat", z.mode = de;
 							break;
 						}
-						for (; K--;) B.lens[B.have++] = ke;
+						for (; K--;) z.lens[z.have++] = ke;
 					}
 				}
-				if (B.mode === ue) break;
-				if (B.lens[256] === 0) {
-					e.msg = "invalid code -- missing end-of-block", B.mode = ue;
+				if (z.mode === de) break;
+				if (z.lens[256] === 0) {
+					e.msg = "invalid code -- missing end-of-block", z.mode = de;
 					break;
 				}
-				if (B.lenbits = 9, je = { bits: B.lenbits }, Ae = a(s, B.lens, 0, B.nlen, B.lencode, 0, B.work, je), B.lenbits = je.bits, Ae) {
-					e.msg = "invalid literal/lengths set", B.mode = ue;
+				if (z.lenbits = 9, je = { bits: z.lenbits }, Ae = a(s, z.lens, 0, z.nlen, z.lencode, 0, z.work, je), z.lenbits = je.bits, Ae) {
+					e.msg = "invalid literal/lengths set", z.mode = de;
 					break;
 				}
-				if (B.distbits = 6, B.distcode = B.distdyn, je = { bits: B.distbits }, Ae = a(c, B.lens, B.nlen, B.ndist, B.distcode, 0, B.work, je), B.distbits = je.bits, Ae) {
-					e.msg = "invalid distances set", B.mode = ue;
+				if (z.distbits = 6, z.distcode = z.distdyn, je = { bits: z.distbits }, Ae = a(c, z.lens, z.nlen, z.ndist, z.distcode, 0, z.work, je), z.distbits = je.bits, Ae) {
+					e.msg = "invalid distances set", z.mode = de;
 					break;
 				}
-				if (B.mode = M, fe === d) break inf_leave;
-			case M: B.mode = N;
-			case N:
+				if (z.mode = M, pe === d) break inf_leave;
+			case M: z.mode = se;
+			case se:
 				if (H >= 6 && U >= 258) {
-					e.next_out = ge, e.avail_out = U, e.next_in = he, e.avail_in = H, B.hold = W, B.bits = G, i(e, ve), ge = e.next_out, me = e.output, U = e.avail_out, he = e.next_in, V = e.input, H = e.avail_in, W = B.hold, G = B.bits, B.mode === ne && (B.back = -1);
+					e.next_out = ge, e.avail_out = U, e.next_in = V, e.avail_in = H, z.hold = W, z.bits = G, i(e, ve), ge = e.next_out, he = e.output, U = e.avail_out, V = e.next_in, B = e.input, H = e.avail_in, W = z.hold, G = z.bits, z.mode === ne && (z.back = -1);
 					break;
 				}
-				for (B.back = 0; q = B.lencode[W & (1 << B.lenbits) - 1], Ce = q >>> 24, we = q >>> 16 & 255, Te = q & 65535, !(Ce <= G);) {
+				for (z.back = 0; q = z.lencode[W & (1 << z.lenbits) - 1], Ce = q >>> 24, we = q >>> 16 & 255, Te = q & 65535, !(Ce <= G);) {
 					if (H === 0) break inf_leave;
-					H--, W += V[he++] << G, G += 8;
+					H--, W += B[V++] << G, G += 8;
 				}
 				if (we && !(we & 240)) {
-					for (Ee = Ce, De = we, Oe = Te; q = B.lencode[Oe + ((W & (1 << Ee + De) - 1) >> Ee)], Ce = q >>> 24, we = q >>> 16 & 255, Te = q & 65535, !(Ee + Ce <= G);) {
+					for (Ee = Ce, De = we, Oe = Te; q = z.lencode[Oe + ((W & (1 << Ee + De) - 1) >> Ee)], Ce = q >>> 24, we = q >>> 16 & 255, Te = q & 65535, !(Ee + Ce <= G);) {
 						if (H === 0) break inf_leave;
-						H--, W += V[he++] << G, G += 8;
+						H--, W += B[V++] << G, G += 8;
 					}
-					W >>>= Ee, G -= Ee, B.back += Ee;
+					W >>>= Ee, G -= Ee, z.back += Ee;
 				}
-				if (W >>>= Ce, G -= Ce, B.back += Ce, B.length = Te, we === 0) {
-					B.mode = se;
+				if (W >>>= Ce, G -= Ce, z.back += Ce, z.length = Te, we === 0) {
+					z.mode = ce;
 					break;
 				}
 				if (we & 32) {
-					B.back = -1, B.mode = ne;
+					z.back = -1, z.mode = ne;
 					break;
 				}
 				if (we & 64) {
-					e.msg = "invalid literal/length code", B.mode = ue;
+					e.msg = "invalid literal/length code", z.mode = de;
 					break;
 				}
-				B.extra = we & 15, B.mode = P;
-			case P:
-				if (B.extra) {
-					for (Me = B.extra; G < Me;) {
+				z.extra = we & 15, z.mode = N;
+			case N:
+				if (z.extra) {
+					for (Me = z.extra; G < Me;) {
 						if (H === 0) break inf_leave;
-						H--, W += V[he++] << G, G += 8;
+						H--, W += B[V++] << G, G += 8;
 					}
-					B.length += W & (1 << B.extra) - 1, W >>>= B.extra, G -= B.extra, B.back += B.extra;
+					z.length += W & (1 << z.extra) - 1, W >>>= z.extra, G -= z.extra, z.back += z.extra;
 				}
-				B.was = B.length, B.mode = F;
-			case F:
-				for (; q = B.distcode[W & (1 << B.distbits) - 1], Ce = q >>> 24, we = q >>> 16 & 255, Te = q & 65535, !(Ce <= G);) {
+				z.was = z.length, z.mode = P;
+			case P:
+				for (; q = z.distcode[W & (1 << z.distbits) - 1], Ce = q >>> 24, we = q >>> 16 & 255, Te = q & 65535, !(Ce <= G);) {
 					if (H === 0) break inf_leave;
-					H--, W += V[he++] << G, G += 8;
+					H--, W += B[V++] << G, G += 8;
 				}
 				if (!(we & 240)) {
-					for (Ee = Ce, De = we, Oe = Te; q = B.distcode[Oe + ((W & (1 << Ee + De) - 1) >> Ee)], Ce = q >>> 24, we = q >>> 16 & 255, Te = q & 65535, !(Ee + Ce <= G);) {
+					for (Ee = Ce, De = we, Oe = Te; q = z.distcode[Oe + ((W & (1 << Ee + De) - 1) >> Ee)], Ce = q >>> 24, we = q >>> 16 & 255, Te = q & 65535, !(Ee + Ce <= G);) {
 						if (H === 0) break inf_leave;
-						H--, W += V[he++] << G, G += 8;
+						H--, W += B[V++] << G, G += 8;
 					}
-					W >>>= Ee, G -= Ee, B.back += Ee;
+					W >>>= Ee, G -= Ee, z.back += Ee;
 				}
-				if (W >>>= Ce, G -= Ce, B.back += Ce, we & 64) {
-					e.msg = "invalid distance code", B.mode = ue;
+				if (W >>>= Ce, G -= Ce, z.back += Ce, we & 64) {
+					e.msg = "invalid distance code", z.mode = de;
 					break;
 				}
-				B.offset = Te, B.extra = we & 15, B.mode = I;
+				z.offset = Te, z.extra = we & 15, z.mode = F;
+			case F:
+				if (z.extra) {
+					for (Me = z.extra; G < Me;) {
+						if (H === 0) break inf_leave;
+						H--, W += B[V++] << G, G += 8;
+					}
+					z.offset += W & (1 << z.extra) - 1, W >>>= z.extra, G -= z.extra, z.back += z.extra;
+				}
+				if (z.offset > z.dmax) {
+					e.msg = "invalid distance too far back", z.mode = de;
+					break;
+				}
+				z.mode = I;
 			case I:
-				if (B.extra) {
-					for (Me = B.extra; G < Me;) {
-						if (H === 0) break inf_leave;
-						H--, W += V[he++] << G, G += 8;
-					}
-					B.offset += W & (1 << B.extra) - 1, W >>>= B.extra, G -= B.extra, B.back += B.extra;
-				}
-				if (B.offset > B.dmax) {
-					e.msg = "invalid distance too far back", B.mode = ue;
-					break;
-				}
-				B.mode = L;
-			case L:
 				if (U === 0) break inf_leave;
-				if (K = ve - U, B.offset > K) {
-					if (K = B.offset - K, K > B.whave && B.sane) {
-						e.msg = "invalid distance too far back", B.mode = ue;
+				if (K = ve - U, z.offset > K) {
+					if (K = z.offset - K, K > z.whave && z.sane) {
+						e.msg = "invalid distance too far back", z.mode = de;
 						break;
 					}
-					K > B.wnext ? (K -= B.wnext, xe = B.wsize - K) : xe = B.wnext - K, K > B.length && (K = B.length), Se = B.window;
-				} else Se = me, xe = ge - B.offset, K = B.length;
-				K > U && (K = U), U -= K, B.length -= K;
+					K > z.wnext ? (K -= z.wnext, xe = z.wsize - K) : xe = z.wnext - K, K > z.length && (K = z.length), Se = z.window;
+				} else Se = he, xe = ge - z.offset, K = z.length;
+				K > U && (K = U), U -= K, z.length -= K;
 				do
-					me[ge++] = Se[xe++];
+					he[ge++] = Se[xe++];
 				while (--K);
-				B.length === 0 && (B.mode = N);
-				break;
-			case se:
-				if (U === 0) break inf_leave;
-				me[ge++] = B.length, U--, B.mode = N;
+				z.length === 0 && (z.mode = se);
 				break;
 			case ce:
-				if (B.wrap) {
+				if (U === 0) break inf_leave;
+				he[ge++] = z.length, U--, z.mode = se;
+				break;
+			case L:
+				if (z.wrap) {
 					for (; G < 32;) {
 						if (H === 0) break inf_leave;
-						H--, W |= V[he++] << G, G += 8;
+						H--, W |= B[V++] << G, G += 8;
 					}
-					if (ve -= U, e.total_out += ve, B.total += ve, ve && (e.adler = B.check = B.flags ? r(B.check, me, ve, ge - ve) : n(B.check, me, ve, ge - ve)), ve = U, (B.flags ? W : pe(W)) !== B.check) {
-						e.msg = "incorrect data check", B.mode = ue;
+					if (ve -= U, e.total_out += ve, z.total += ve, ve && (e.adler = z.check = z.flags ? r(z.check, he, ve, ge - ve) : n(z.check, he, ve, ge - ve)), ve = U, (z.flags ? W : me(W)) !== z.check) {
+						e.msg = "incorrect data check", z.mode = de;
 						break;
 					}
 					W = 0, G = 0;
 				}
-				B.mode = le;
+				z.mode = le;
 			case le:
-				if (B.wrap && B.flags) {
+				if (z.wrap && z.flags) {
 					for (; G < 32;) {
 						if (H === 0) break inf_leave;
-						H--, W += V[he++] << G, G += 8;
+						H--, W += B[V++] << G, G += 8;
 					}
-					if (W !== (B.total & 4294967295)) {
-						e.msg = "incorrect length check", B.mode = ue;
+					if (W !== (z.total & 4294967295)) {
+						e.msg = "incorrect length check", z.mode = de;
 						break;
 					}
 					W = 0, G = 0;
 				}
-				B.mode = R;
-			case R:
+				z.mode = ue;
+			case ue:
 				Ae = p;
 				break inf_leave;
-			case ue:
+			case de:
 				Ae = g;
 				break inf_leave;
-			case de: return _;
-			case z:
+			case fe: return _;
+			case R:
 			default: return h;
 		}
-		return e.next_out = ge, e.avail_out = U, e.next_in = he, e.avail_in = H, B.hold = W, B.bits = G, (B.wsize || ve !== e.avail_out && B.mode < ue && (B.mode < ce || fe !== l)) && be(e, e.output, e.next_out, ve - e.avail_out) ? (B.mode = de, _) : (_e -= e.avail_in, ve -= e.avail_out, e.total_in += _e, e.total_out += ve, B.total += ve, B.wrap && ve && (e.adler = B.check = B.flags ? r(B.check, me, ve, e.next_out - ve) : n(B.check, me, ve, e.next_out - ve)), e.data_type = B.bits + (B.last ? 64 : 0) + (B.mode === ne ? 128 : 0) + (B.mode === M || B.mode === j ? 256 : 0), (_e === 0 && ve === 0 || fe === l) && Ae === f && (Ae = v), Ae);
+		return e.next_out = ge, e.avail_out = U, e.next_in = V, e.avail_in = H, z.hold = W, z.bits = G, (z.wsize || ve !== e.avail_out && z.mode < de && (z.mode < L || pe !== l)) && be(e, e.output, e.next_out, ve - e.avail_out) ? (z.mode = fe, _) : (_e -= e.avail_in, ve -= e.avail_out, e.total_in += _e, e.total_out += ve, z.total += ve, z.wrap && ve && (e.adler = z.check = z.flags ? r(z.check, he, ve, e.next_out - ve) : n(z.check, he, ve, e.next_out - ve)), e.data_type = z.bits + (z.last ? 64 : 0) + (z.mode === ne ? 128 : 0) + (z.mode === M || z.mode === j ? 256 : 0), (_e === 0 && ve === 0 || pe === l) && Ae === f && (Ae = v), Ae);
 	}
 	function xe(e) {
 		if (!e || !e.state) return h;
@@ -26254,9 +26283,9 @@ while (i === c[++a] && i === c[++a] && i === c[++a] && i === c[++a] && i === c[+
 	}
 	function q(e, t) {
 		var r = t.length, i, a, o;
-		return !e || !e.state || (i = e.state, i.wrap !== 0 && i.mode !== O) ? h : i.mode === O && (a = 1, a = n(a, t, r, 0), a !== i.check) ? g : (o = be(e, t, r, r), o ? (i.mode = de, _) : (i.havedict = 1, f));
+		return !e || !e.state || (i = e.state, i.wrap !== 0 && i.mode !== O) ? h : i.mode === O && (a = 1, a = n(a, t, r, 0), a !== i.check) ? g : (o = be(e, t, r, r), o ? (i.mode = fe, _) : (i.havedict = 1, f));
 	}
-	e.inflateReset = ge, e.inflateReset2 = H, e.inflateResetKeep = he, e.inflateInit = W, e.inflateInit2 = U, e.inflate = K, e.inflateEnd = xe, e.inflateGetHeader = Se, e.inflateSetDictionary = q, e.inflateInfo = "pako inflate (from Nodeca project)";
+	e.inflateReset = ge, e.inflateReset2 = H, e.inflateResetKeep = V, e.inflateInit = W, e.inflateInit2 = U, e.inflate = K, e.inflateEnd = xe, e.inflateGetHeader = Se, e.inflateSetDictionary = q, e.inflateInfo = "pako inflate (from Nodeca project)";
 })), Vg = /* @__PURE__ */ o(((e, t) => {
 	t.exports = {
 		Z_NO_FLUSH: 0,
@@ -31266,7 +31295,7 @@ async function zx({ fs: e, cache: t, http: n, onProgress: r, onMessage: i, onAut
 	let oe = await Tx.read({
 		fs: e,
 		gitdir: c
-	}), M = te.capabilities.has("shallow") ? [...oe] : [], N = Rx({
+	}), M = te.capabilities.has("shallow") ? [...oe] : [], se = Rx({
 		capabilities: j,
 		wants: re,
 		haves: ae,
@@ -31274,18 +31303,18 @@ async function zx({ fs: e, cache: t, http: n, onProgress: r, onMessage: i, onAut
 		depth: m,
 		since: h,
 		exclude: g
-	}), P = Buffer.from(await dx(N)), F = await D.connect({
+	}), N = Buffer.from(await dx(se)), P = await D.connect({
 		http: n,
 		onProgress: r,
 		corsProxy: p,
 		service: "git-upload-pack",
 		url: E,
 		auth: O,
-		body: [P],
+		body: [N],
 		headers: b
-	}), I = await Lx(F.body);
-	F.headers && (I.headers = F.headers);
-	for (let n of I.shallows) if (!oe.has(n)) try {
+	}), F = await Lx(P.body);
+	P.headers && (F.headers = P.headers);
+	for (let n of F.shallows) if (!oe.has(n)) try {
 		let { object: r } = await Yv({
 			fs: e,
 			cache: t,
@@ -31301,7 +31330,7 @@ async function zx({ fs: e, cache: t, http: n, onProgress: r, onMessage: i, onAut
 	} catch {
 		oe.add(n);
 	}
-	for (let e of I.unshallows) oe.delete(e);
+	for (let e of F.unshallows) oe.delete(e);
 	if (await Tx.write({
 		fs: e,
 		gitdir: c,
@@ -31324,7 +31353,7 @@ async function zx({ fs: e, cache: t, http: n, onProgress: r, onMessage: i, onAut
 			tags: v,
 			prune: x
 		});
-		x && (I.pruned = o);
+		x && (F.pruned = o);
 	} else {
 		let { pruned: t } = await Q.updateRemoteRefs({
 			fs: e,
@@ -31336,22 +31365,22 @@ async function zx({ fs: e, cache: t, http: n, onProgress: r, onMessage: i, onAut
 			prune: x,
 			pruneTags: S
 		});
-		x && (I.pruned = t);
+		x && (F.pruned = t);
 	}
-	if (I.HEAD = te.symrefs.get("HEAD"), I.HEAD === void 0) {
+	if (F.HEAD = te.symrefs.get("HEAD"), F.HEAD === void 0) {
 		let { oid: e } = Q.resolveAgainstMap({
 			ref: "HEAD",
 			map: ne
 		});
 		for (let [t, n] of ne.entries()) if (t !== "HEAD" && n === e) {
-			I.HEAD = t;
+			F.HEAD = t;
 			break;
 		}
 	}
-	I.FETCH_HEAD = {
+	F.FETCH_HEAD = {
 		oid: k,
 		description: `${A.startsWith("refs/tags") ? "tag" : "branch"} '${ox(A)}' of ${E}`
-	}, (r || i) && ux(Fx(I.progress), async (e) => {
+	}, (r || i) && ux(Fx(F.progress), async (e) => {
 		if (i && await i(e), r) {
 			let t = e.match(/([^:]*).*\((\d+?)\/(\d+?)\)/);
 			t && await r({
@@ -31361,19 +31390,19 @@ async function zx({ fs: e, cache: t, http: n, onProgress: r, onMessage: i, onAut
 			});
 		}
 	});
-	let L = Buffer.from(await dx(I.packfile));
-	if (F.body.error) throw F.body.error;
-	let se = L.slice(-20).toString("hex"), ce = {
-		defaultBranch: I.HEAD,
-		fetchHead: I.FETCH_HEAD.oid,
-		fetchHeadDescription: I.FETCH_HEAD.description
+	let I = Buffer.from(await dx(F.packfile));
+	if (P.body.error) throw P.body.error;
+	let ce = I.slice(-20).toString("hex"), L = {
+		defaultBranch: F.HEAD,
+		fetchHead: F.FETCH_HEAD.oid,
+		fetchHeadDescription: F.FETCH_HEAD.description
 	};
-	if (I.headers && (ce.headers = I.headers), x && (ce.pruned = I.pruned), se !== "" && !Ax(L)) {
-		ce.packfile = `objects/pack/pack-${se}.pack`;
-		let n = Z(c, ce.packfile);
-		await e.write(n, L);
+	if (F.headers && (L.headers = F.headers), x && (L.pruned = F.pruned), ce !== "" && !Ax(I)) {
+		L.packfile = `objects/pack/pack-${ce}.pack`;
+		let n = Z(c, L.packfile);
+		await e.write(n, I);
 		let i = await Uv.fromPack({
-			pack: L,
+			pack: I,
 			getExternalRefDelta: (n) => Yv({
 				fs: e,
 				cache: t,
@@ -31384,7 +31413,7 @@ async function zx({ fs: e, cache: t, http: n, onProgress: r, onMessage: i, onAut
 		});
 		await e.write(n.replace(/\.pack$/, ".idx"), await i.toBuffer());
 	}
-	return ce;
+	return L;
 }
 async function Bx({ fs: e, bare: t = !1, dir: n, gitdir: r = t ? n : Z(n, ".git"), defaultBranch: i = "master" }) {
 	if (await e.exists(r + "/config")) return;
@@ -34642,18 +34671,18 @@ var mw = /*#__PURE__*/ dw(fw, 9, 0), hw = /*#__PURE__*/ dw(pw, 5, 0), gw = funct
 		for (var w = 0; w < D; ++w) bw(t, u + 3 * w, E[tw[w]]);
 		u += 3 * D;
 		for (var ae = [v, x], oe = 0; oe < 2; ++oe) for (var M = ae[oe], w = 0; w < M.length; ++w) {
-			var N = M[w] & 31;
-			bw(t, u, ie[N]), u += E[N], N > 15 && (bw(t, u, M[w] >> 5 & 127), u += M[w] >> 12);
+			var se = M[w] & 31;
+			bw(t, u, ie[se]), u += E[se], se > 15 && (bw(t, u, M[w] >> 5 & 127), u += M[w] >> 12);
 		}
 	} else k = mw, A = fw, j = hw, re = pw;
 	for (var w = 0; w < s; ++w) {
-		var P = r[w];
-		if (P > 255) {
-			var N = P >> 18 & 31;
-			xw(t, u, k[N + 257]), u += A[N + 257], N > 7 && (bw(t, u, P >> 23 & 31), u += $C[N]);
-			var F = P & 31;
-			xw(t, u, j[F]), u += re[F], F > 3 && (xw(t, u, P >> 5 & 8191), u += ew[F]);
-		} else xw(t, u, k[P]), u += A[P];
+		var N = r[w];
+		if (N > 255) {
+			var se = N >> 18 & 31;
+			xw(t, u, k[se + 257]), u += A[se + 257], se > 7 && (bw(t, u, N >> 23 & 31), u += $C[se]);
+			var P = N & 31;
+			xw(t, u, j[P]), u += re[P], P > 3 && (xw(t, u, N >> 5 & 8191), u += ew[P]);
+		} else xw(t, u, k[N]), u += A[N];
 	}
 	return xw(t, u, k[256]), u + A[256];
 }, Ow = /*#__PURE__*/ new QC([
@@ -34682,14 +34711,14 @@ var mw = /*#__PURE__*/ dw(fw, 9, 0), hw = /*#__PURE__*/ dw(pw, 5, 0), gw = funct
 					for (var A = 0; A < 30; ++A) S[A] = 0;
 				}
 				var j = 2, re = 0, ie = p, ae = O - ne & 32767;
-				if (k > 2 && te == y(T - ae)) for (var oe = Math.min(f, k) - 1, M = Math.min(32767, T), N = Math.min(258, k); ae <= M && --ie && O != ne;) {
+				if (k > 2 && te == y(T - ae)) for (var oe = Math.min(f, k) - 1, M = Math.min(32767, T), se = Math.min(258, k); ae <= M && --ie && O != ne;) {
 					if (e[T + j] == e[T + j - ae]) {
-						for (var P = 0; P < N && e[T + P] == e[T + P - ae]; ++P);
-						if (P > j) {
-							if (j = P, re = ae, P > oe) break;
-							for (var F = Math.min(ae, P - 2), I = 0, A = 0; A < F; ++A) {
-								var L = T - ae + A & 32767, se = L - h[L] & 32767;
-								se > I && (I = se, ne = L);
+						for (var N = 0; N < se && e[T + N] == e[T + N - ae]; ++N);
+						if (N > j) {
+							if (j = N, re = ae, N > oe) break;
+							for (var P = Math.min(ae, N - 2), F = 0, A = 0; A < P; ++A) {
+								var I = T - ae + A & 32767, ce = I - h[I] & 32767;
+								ce > F && (F = ce, ne = I);
 							}
 						}
 					}
@@ -34697,8 +34726,8 @@ var mw = /*#__PURE__*/ dw(fw, 9, 0), hw = /*#__PURE__*/ dw(pw, 5, 0), gw = funct
 				}
 				if (re) {
 					b[E++] = 268435456 | aw[j] << 18 | sw[re];
-					var ce = aw[j] & 31, le = sw[re] & 31;
-					w += $C[ce] + ew[le], ++x[257 + ce], ++S[le], ee = T + j, ++C;
+					var L = aw[j] & 31, le = sw[re] & 31;
+					w += $C[L] + ew[le], ++x[257 + L], ++S[le], ee = T + j, ++C;
 				} else b[E++] = e[T], ++x[e[T]];
 			}
 		}
@@ -34706,8 +34735,8 @@ var mw = /*#__PURE__*/ dw(fw, 9, 0), hw = /*#__PURE__*/ dw(pw, 5, 0), gw = funct
 		u = Dw(e, c, l, b, x, S, w, E, D, T - D, u), l || (a.r = u & 7 | c[u / 8 | 0] << 3, u -= 7, a.h = g, a.p = h, a.i = T, a.w = ee);
 	} else {
 		for (var T = a.w || 0; T < o + l; T += 65535) {
-			var R = T + 65535;
-			R >= o && (c[u / 8 | 0] = l, R = o), u = Ew(c, u + 1, e.subarray(T, R));
+			var ue = T + 65535;
+			ue >= o && (c[u / 8 | 0] = l, ue = o), u = Ew(c, u + 1, e.subarray(T, ue));
 		}
 		a.i = o;
 	}
@@ -36258,6 +36287,27 @@ function EE(e) {
 		artifactFaults: 0,
 		artifactFaultsRemaining: 0,
 		artifactFaultsAffectedFeatures: 0,
+		featuresTotal: 0,
+		featuresFrozenWithoutRedraw: 0,
+		irRedraws: 0,
+		nodesTotal: 0,
+		nodesBuiltCleanFirstPass: 0,
+		boundedLoopNodes: 0,
+		boundedLoopIterations: 0,
+		candidatesDrawn: 0,
+		candidatesAccepted: 0,
+		errorsTotal: 0,
+		errorsParse: 0,
+		errorsConformance: 0,
+		errorsExecution: 0,
+		errorsCrash: 0,
+		deferredTotal: 0,
+		deferredRelitigated: 0,
+		deferredResolvedAfterRelitigation: 0,
+		deferredPermanent: 0,
+		nodesHealed: 0,
+		fixesUnsuccessful: 0,
+		fixesUnparseable: 0,
 		...e
 	};
 }

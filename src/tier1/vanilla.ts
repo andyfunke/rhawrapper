@@ -75,6 +75,14 @@ function emptyMetrics(partial?: Partial<Tier1Metrics>): Tier1Metrics {
     artifactFaults: 0,
     artifactFaultsRemaining: 0,
     artifactFaultsAffectedFeatures: 0,
+    featuresTotal: 0, featuresFrozenWithoutRedraw: 0, irRedraws: 0,
+    nodesTotal: 0, nodesBuiltCleanFirstPass: 0,
+    boundedLoopNodes: 0, boundedLoopIterations: 0,
+    candidatesDrawn: 0, candidatesAccepted: 0,
+    errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
+    deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
+    deferredPermanent: 0,
+    nodesHealed: 0, fixesUnsuccessful: 0, fixesUnparseable: 0,
     ...partial,
   };
 }

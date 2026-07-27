@@ -16,6 +16,7 @@ import {
 import { AdminView } from './AdminView';
 import { InstallStatsPanel } from './InstallStatsPanel';
 import { MetricsGridTable } from './MetricsGridTable';
+import { RunReport } from './RunReport';
 import {
   shouldShowStaleBundleBanner,
   parseWebVersion,
@@ -636,6 +637,30 @@ interface Tier1Metrics {
   substrateFixes?: number;
   substrateRefusals?: number;
   substrateNoHandler?: number;
+  /** SET 57a — run-report counters (see RunReportMetrics). */
+  featuresTotal?: number;
+  featuresFrozenWithoutRedraw?: number;
+  irRedraws?: number;
+  nodesTotal?: number;
+  nodesBuiltCleanFirstPass?: number;
+  boundedLoopNodes?: number;
+  boundedLoopIterations?: number;
+  candidatesDrawn?: number;
+  candidatesAccepted?: number;
+  errorsTotal?: number;
+  errorsParse?: number;
+  errorsConformance?: number;
+  errorsExecution?: number;
+  errorsCrash?: number;
+  deferredTotal?: number;
+  deferredRelitigated?: number;
+  deferredResolvedAfterRelitigation?: number;
+  deferredPermanent?: number;
+  nodesHealed?: number;
+  fixesUnsuccessful?: number;
+  fixesUnparseable?: number;
+  minIn?: number;
+  minOut?: number;
 }
 
 interface RunCostSnapshot {
@@ -760,6 +785,7 @@ type Tier1LogEvent = { ts: string; phase: string; featureId: string | null; mess
 /** SET 56b S6 — collapse defaults: pipeline log open, prompt collapsed. */
 const COLLAPSE_PIPELINE_KEY = 'rha.collapse.pipelineLog';
 const COLLAPSE_PROMPT_KEY = 'rha.collapse.prompt';
+const COLLAPSE_RUN_REPORT_KEY = 'rha.collapse.runReport';
 
 function readCollapseOpen(key: string, defaultOpen: boolean): boolean {
   try {
@@ -814,6 +840,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   // SET 56b S6 — collapsibles persist in localStorage.
   const [logOpen, setLogOpen] = useState(() => readCollapseOpen(COLLAPSE_PIPELINE_KEY, true));
   const [promptLogOpen, setPromptLogOpen] = useState(() => readCollapseOpen(COLLAPSE_PROMPT_KEY, false));
+  const [runReportOpen, setRunReportOpen] = useState(() => readCollapseOpen(COLLAPSE_RUN_REPORT_KEY, true));
   const [reportOpen, setReportOpen] = useState(false);
   const [reportConsent, setReportConsent] = useState(false);
   const [reportContact, setReportContact] = useState('');
@@ -1378,6 +1405,27 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
         </div>
       </details>
 
+      {/* SET 57c — Run Report: scorecard + six categories, this run only. */}
+      {t1?.metrics && (
+        <details
+          className="card"
+          style={{ marginBottom: 14 }}
+          open={runReportOpen}
+          onToggle={e => {
+            const open = (e.target as HTMLDetailsElement).open;
+            setRunReportOpen(open);
+            writeCollapseOpen(COLLAPSE_RUN_REPORT_KEY, open);
+          }}
+        >
+          <summary>
+            <b>Run report</b> <span className="dim small">— this run only</span>
+          </summary>
+          <div style={{ marginTop: 8 }}>
+            <RunReport metrics={t1.metrics} costUsd={t1.cost?.usdTotal} />
+          </div>
+        </details>
+      )}
+
       {/* Run metrics — time, cycles, tokens, bugs; live during the run. */}
       {t1?.metrics && (() => {
         const m = t1.metrics!;
@@ -1548,7 +1596,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                   <span className="dim"> — excludes electricity</span>
                 )}
               </p>
-              {t1.cost.comparative.length > 0 && (
+              {(t1.cost.comparative?.length ?? 0) > 0 && (
                 <>
                   <p className="dim small" style={{ margin: '0 0 4px' }}>This run would have cost…</p>
                   <table className="authtable" style={{ fontSize: 12 }}>
@@ -1561,7 +1609,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                       </tr>
                     </thead>
                     <tbody>
-                      {t1.cost.comparative.map(row => (
+                      {(t1.cost.comparative ?? []).map(row => (
                         <tr key={row.id}>
                           <td>{row.label}</td>
                           <td><code style={{ fontSize: 11 }}>{row.id}</code></td>
@@ -3132,7 +3180,10 @@ function Stepper({ step, phase }: { step: number; phase: string }) {
 
 // --- IR-level escalations (partial success) ----------------------------------
 
-type Escalation = {
+// SET 57f — was a duplicate `Escalation` declaration (the known pre-existing
+// web typecheck errors); the IR-gate shape gets its own name so App.tsx is
+// importable by tests (vite hard-fails duplicate declarations).
+type IrEscalation = {
   featureId: string;
   featureName: string;
   diagnostics: string[];
@@ -3155,7 +3206,7 @@ const GATE_COPY: Record<'spec' | 'stub' | 'ir', { title: (n: number) => string; 
   },
 };
 
-function IrEscalations({ items }: { items: Escalation[] }) {
+function IrEscalations({ items }: { items: IrEscalation[] }) {
   const collateral = items.filter(e => e.collateralOf);
   const byGate = (g: 'spec' | 'stub' | 'ir') =>
     items.filter(e => (e.gate ?? 'ir') === g && !e.collateralOf);

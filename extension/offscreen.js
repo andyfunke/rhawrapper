@@ -725,6 +725,7 @@ function aggregateUsage(usage) {
   const perStage = {};
   let tokensIn = 0, tokensOut = 0;
   let maxIn = 0, maxOut = 0;
+  let minIn = null, minOut = null;
   for (const u of usage) {
     const tin = u.inputTokens || 0;
     const tout = u.outputTokens || 0;
@@ -732,6 +733,8 @@ function aggregateUsage(usage) {
     tokensOut += tout;
     if (tin > maxIn) maxIn = tin;
     if (tout > maxOut) maxOut = tout;
+    if (minIn == null || tin < minIn) minIn = tin;
+    if (minOut == null || tout < minOut) minOut = tout;
     const s = perStage[u.op] ?? (perStage[u.op] = { calls: 0, tokensIn: 0, tokensOut: 0 });
     s.calls += 1;
     s.tokensIn += tin;
@@ -742,6 +745,8 @@ function aggregateUsage(usage) {
     llmCalls: n, tokensIn, tokensOut, perStage,
     maxIn: n ? maxIn : 0,
     maxOut: n ? maxOut : 0,
+    minIn: n ? (minIn ?? 0) : 0,
+    minOut: n ? (minOut ?? 0) : 0,
     avgIn: n ? Math.round(tokensIn / n) : 0,
     avgOut: n ? Math.round(tokensOut / n) : 0,
     // Modular per-agent split: a web run has ONE operator today; the array

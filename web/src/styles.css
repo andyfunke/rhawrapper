@@ -454,3 +454,32 @@ a { color: var(--accent); }
 }
 .pause-banner b { color: var(--ink); }
 .pause-banner .pause-actions { display: flex; gap: 8px; }
+
+/* SET 57b — Run Report: scorecard tiles + category groups */
+.scorecard { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.scoretile {
+  flex: 1 1 140px; border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 12px; text-align: center;
+}
+.scoretile-label { font-size: 11px; letter-spacing: 0.08em; color: var(--dim); }
+.scoretile-pct { font-size: 24px; font-weight: 700; margin: 2px 0; }
+.scoretile-sub { font-size: 10.5px; line-height: 1.4; }
+.score-ok { border-color: var(--ok); } .score-ok .scoretile-pct { color: var(--ok); }
+.score-warn { border-color: var(--warn); } .score-warn .scoretile-pct { color: var(--warn); }
+.score-friction { border-color: var(--tone-friction); }
+.score-friction .scoretile-pct { color: var(--tone-friction); }
+.score-bad { border-color: var(--bad); } .score-bad .scoretile-pct { color: var(--bad); }
+.score-dim .scoretile-pct { color: var(--dim); }
+.report-groups {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px;
+}
+.report-group { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.report-group-title {
+  font-size: 10.5px; letter-spacing: 0.08em; color: var(--accent); margin-bottom: 6px;
+}
+.report-row {
+  display: flex; justify-content: space-between; gap: 8px;
+  font-size: 12px; line-height: 1.7; font-variant-numeric: tabular-nums;
+}
+.report-value.ok { color: var(--ok); }
+.report-value.bad { color: var(--bad); }

@@ -4,6 +4,7 @@
  */
 import { zipSync, strToU8 } from 'fflate';
 import { collectReportEvidence } from '../../src/tier1/reportEvidence';
+import { REPORT_COUNTER_KEYS, reportScoresFromMetrics } from '../../src/tier1/statsAggregate';
 
 export type ExportLogEvent = {
   ts: string;
@@ -100,12 +101,22 @@ export function buildRunLogTxt(input: ExportRunLogInput): string {
 
   lines.push('', '--- metrics ---');
   if (input.metrics && Object.keys(input.metrics).length) {
-    lines.push(JSON.stringify(input.metrics, null, 2));
+    lines.push(JSON.stringify(exportMetricsWithScores(input.metrics), null, 2));
   } else {
     lines.push('(none)');
   }
   lines.push('');
   return lines.join('\n');
+}
+
+/** SET 57e — export carries the three function ratings next to the counters
+ * so the UI and the exported log can never disagree (same formula source).
+ * Records predating the SET 57 counters export unchanged. */
+export function exportMetricsWithScores(
+  metrics: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!REPORT_COUNTER_KEYS.some(k => metrics[k] != null)) return metrics;
+  return { ...metrics, ...reportScoresFromMetrics(metrics) };
 }
 
 export function buildRunLogJson(input: ExportRunLogInput): string {
@@ -121,7 +132,7 @@ export function buildRunLogJson(input: ExportRunLogInput): string {
       events: input.events,
       problems: input.problems,
       evidence,
-      metrics: input.metrics ?? null,
+      metrics: input.metrics ? exportMetricsWithScores(input.metrics) : null,
       epochs: input.epochs ?? [],
     },
     null,

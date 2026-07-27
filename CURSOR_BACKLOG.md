@@ -43,6 +43,54 @@ Epigraph moved between `.finalbloc` and `<footer>`; wording `Beware of he who…
 
 ---
 
+## SET 57 — SHIPPED in 1.7.35 (executed by Claude at Andy's explicit instruction)
+
+57a counters (runner.ts, event-site increments, conformance-tested) · 57b/c RunReport.tsx scorecard + six groups under the Pipeline log · 57d mirror in statsAggregate GRID_SPEC + SW JS aggregator (`stats:local`) · 57e export passthrough (scores injected only when counters present) · 57f liveness integration test (jsdom mounts the REAL App against a scripted extension seam, asserts mid-run render). Bonus fixes forced by 57f: the duplicate `Escalation` declaration is resolved (`IrEscalation`) — web typecheck now at **0 errors** (the 11 "known pre-existing" are gone) and App.tsx is finally importable by tests; `t1.cost.comparative` render crash guarded (an undefined comparative blanked the whole page); offscreen usage meter gains `minIn/minOut`; vitest include widened to `.tsx`.
+
+### Original enumerated instructions (retained for audit)
+
+(release 1.7.35)
+
+**Context, not instruction:** Andy's specified report has never shipped. This set creates it. It requires new tier1 counters → tier1 bundle rebuild IS required.
+
+### 57a — instrumentation counters (`src/tier1`)
+
+Add to the run metrics object (exact names): `featuresTotal`, `featuresFrozenWithoutRedraw`, `irRedraws`, `nodesTotal`, `nodesBuiltCleanFirstPass`, `boundedLoopNodes`, `boundedLoopIterations`, `candidatesDrawn`, `candidatesAccepted`, `errorsTotal`, `errorsParse`, `errorsConformance`, `errorsExecution`, `errorsCrash`, `deferredTotal`, `deferredRelitigated`, `deferredResolvedAfterRelitigation`, `deferredPermanent`, `nodesHealed`, `fixesUnsuccessful`, `fixesUnparseable`. Rules: (1) each counter increments at the same code site that emits its corresponding pipeline event — healed↔`healed`, unsuccessful↔`rejected-draw` in repair, unparseable↔parse-rejection kinds, deferrals↔`deferral`/`excluded` kinds, candidates↔draw/accept events, loop entry/iteration↔rha episode events — never derived by re-parsing log text; (2) emitted in the run record so UI and exported logs read identical numbers; (3) mock-e2e conformance test asserts each counter equals the count of its paired events in the same run.
+
+### 57b — `web/src/RunReport.tsx` (new file, pure props in)
+
+**Scorecard strip (first, largest):** three tiles with deterministic ratios — `IR CONTRACT = featuresFrozenWithoutRedraw / featuresTotal`; `BUILD = nodesBuiltCleanFirstPass / nodesTotal`; `RHA = nodesHealed / boundedLoopNodes` (0/0 renders `—`, dim, never NaN). Percentage + band tone from exported `SCORE_BANDS = { ok: 0.85, warn: 0.6, friction: 0.35 }` (≥ok green, ≥warn yellow, ≥friction friction, else red).
+
+**Six category groups below, exact order and rows:**
+1. `SUBSTRATE` — attempts, fixes, refusals, no-handler candidates, hit-rate % (fixes ÷ attempts).
+2. `BOUNDED LOOPS` — nodes entered, iterations, candidates drawn, candidates accepted as fills, acceptance % (accepted ÷ drawn), avg iterations/node.
+3. `TOKENS` — sent and received: avg / min / max per call + run totals + est. USD.
+4. `ERRORS` — total, then parse / conformance / execution / crash rows.
+5. `DEFERRED` — total, relitigated, resolved after relitigation, permanent.
+6. `RHA EFFICACY` — healed, unsuccessful, unparseable, heal % .
+
+### 57c — placement
+
+Run view, directly beneath the Pipeline log module, as collapsible `rha.collapse.runReport` (default open). This-run scope only; the `lifetime` source-string ban (56c T3) extends to `RunReport.tsx`.
+
+### 57d — Admin mirror
+
+AdminView gains the same six-category taxonomy + scorecard aggregated avg/min/max/lifetime across runs. Identical row labels — one vocabulary everywhere.
+
+### 57e — export
+
+All 57a counters and the three ratios serialize under `metrics` in the run-log export (`exportRunLog.ts` passes them through — verify presence in the `.json` with a test, no format fork).
+
+### 57f — reporting liveness integration test (closes the "green tests, blank app" seam)
+
+New `tests/set57-liveness.test.tsx` using jsdom + @testing-library/react (add as devDependencies if absent): mount `App` with the extension messaging seam mocked (stub the module-level send function — export it from App.tsx or a new `web/src/extBridge.ts` if needed to make it injectable). Script: `tier1:live` → `{ liveId: 'X', running: true }`; `tier1:status` → `{ id: 'X', running: true, events: [encode, build, build] fixtures }`; runs list containing 'X'. Assert MID-RUN (running still true): 3 log rows rendered with tone classes, stepper shows exactly one `stage-active`, RunReport renders with numbers from fixture metrics. Then script completion and assert terminal state. This test failing = release blocked, regardless of all other suites.
+
+### Gates + release
+
+`npx tsc -p tsconfig.web.json` = 11 baseline errors; `npx vitest run tests` all green incl. 57a conformance + 57f; `npm run build:web` ends `check-web-boot OK`; tier1 bundle rebuild (`npx vite build --config vite.tier1.config.ts`) REQUIRED before build:web; bump 1.7.35; duties A/A2/A3/B; no deploy while `tier1:live.running` is true.
+
+---
+
 ## SET 42a — OPEN: Bot Fight Mode still injecting challenge bootstrap (Andy-only)
 
 **Status.** Code for 42b/d/e/f/g/h + 43–45 + 47–53 is in 1.7.30. Live `/app` HTML may still contain `window.__CF$cv$params` + `/cdn-cgi/challenge-platform` — Edge remains broken until the zone challenge is off. Wrangler OAuth / CF MCP tokens lack `Zone Bot Management` / zone settings write (API 10000).

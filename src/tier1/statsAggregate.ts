@@ -71,6 +71,44 @@ export interface StatsTotals {
   surgeries: { irCase: number; crash: number };
   duration: { sumMs: number; maxMs: number; minMs: number | null; runsWith: number };
   cost: { sum: number; count: number; max: number; min: number | null };
+  /** SET 57d — run-report counter buckets keyed by REPORT_FACET_KEYS.
+   * Optional: persisted totals predating SET 57 lack it. */
+  report?: Record<string, ReportBucket>;
+}
+
+/** SET 57d — per-facet aggregation bucket for run-report counters/scores. */
+export interface ReportBucket {
+  sum: number; max: number; min: number | null; runsWith: number;
+}
+
+/** SET 57a/d — the run-report counter facets (identical labels everywhere). */
+export const REPORT_COUNTER_KEYS = [
+  'featuresTotal', 'featuresFrozenWithoutRedraw', 'irRedraws',
+  'nodesTotal', 'nodesBuiltCleanFirstPass',
+  'boundedLoopNodes', 'boundedLoopIterations',
+  'candidatesDrawn', 'candidatesAccepted',
+  'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
+  'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
+  'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
+] as const;
+
+export const REPORT_SCORE_KEYS = ['scoreIr', 'scoreBuild', 'scoreRha'] as const;
+
+function reportRatio(numv: number, den: number): number | null {
+  if (den <= 0) return null;
+  return Math.max(0, Math.min(1, numv / den));
+}
+
+/** SET 57b/d — the three function ratings; single source of truth for the
+ * Run Report tiles, the Admin mirror, and the export. */
+export function reportScoresFromMetrics(m: Record<string, unknown>): {
+  scoreIr: number | null; scoreBuild: number | null; scoreRha: number | null;
+} {
+  return {
+    scoreIr: reportRatio(num(m.featuresFrozenWithoutRedraw), num(m.featuresTotal)),
+    scoreBuild: reportRatio(num(m.nodesBuiltCleanFirstPass), num(m.nodesTotal)),
+    scoreRha: reportRatio(num(m.nodesHealed), num(m.boundedLoopNodes)),
+  };
 }
 
 export interface FacetCell {
@@ -221,6 +259,7 @@ export function emptyStatsTotals(): StatsTotals {
     surgeries: { irCase: 0, crash: 0 },
     duration: { sumMs: 0, maxMs: 0, minMs: null, runsWith: 0 },
     cost: { sum: 0, count: 0, max: 0, min: null },
+    report: {},
   };
 }
 
@@ -310,6 +349,9 @@ export function runSnapshot(rec: RunRecordLike): Record<string, number | null> {
     surgeryCrash: numOrNull(m.crashSurgeries) ?? null,
     durationMs: numOrNull(m.elapsedMs),
     costUsd: cost,
+    // SET 57d — run-report counters + function scores.
+    ...Object.fromEntries(REPORT_COUNTER_KEYS.map(k => [k, numOrNull(m[k])])),
+    ...reportScoresFromMetrics(m),
   };
 }
 
@@ -425,6 +467,26 @@ export function contributeRunToTotals(totals: StatsTotals, rec: RunRecordLike): 
     t.cost.count += 1;
     t.cost.max = Math.max(t.cost.max, cost);
     t.cost.min = bumpMin(t.cost.min, cost);
+  }
+
+  // SET 57d — run-report counters + function scores (records without the
+  // SET 57 counters simply do not contribute to these buckets).
+  const rep = (t.report ??= {});
+  const bump = (key: string, v: number | null) => {
+    if (v == null || !Number.isFinite(v)) return;
+    const b = rep[key] ?? (rep[key] = { sum: 0, max: 0, min: null, runsWith: 0 });
+    b.sum += v;
+    b.max = Math.max(b.max, v);
+    b.min = bumpMin(b.min, v);
+    b.runsWith += 1;
+  };
+  const hasReportCounters = REPORT_COUNTER_KEYS.some(k => m[k] != null);
+  if (hasReportCounters) {
+    for (const k of REPORT_COUNTER_KEYS) bump(k, numOrNull(m[k]));
+    const scores = reportScoresFromMetrics(m);
+    bump('scoreIr', scores.scoreIr);
+    bump('scoreBuild', scores.scoreBuild);
+    bump('scoreRha', scores.scoreRha);
   }
   return t;
 }
@@ -632,6 +694,30 @@ export function aggregateInstallStats(
   }
   facets.latestVsAvgPct = cell(latestVsAvgPct, null, null, null, null);
 
+  // SET 57d — run-report facets (counters keep a summed history column;
+  // scores keep avg/min/max only — a summed ratio is meaningless).
+  const rep = life.report ?? {};
+  for (const k of REPORT_COUNTER_KEYS) {
+    const b = rep[k];
+    facets[k] = cell(
+      snap?.[k] ?? null,
+      b ? avg(b.sum, b.runsWith) : null,
+      b?.min ?? null,
+      b ? b.max : null,
+      b ? b.sum : null,
+    );
+  }
+  for (const k of REPORT_SCORE_KEYS) {
+    const b = rep[k];
+    facets[k] = cell(
+      snap?.[k] ?? null,
+      b ? avg(b.sum, b.runsWith) : null,
+      b?.min ?? null,
+      b ? b.max : null,
+      null,
+    );
+  }
+
   return {
     runs: { ...life.runs },
     byMode: { ...life.byMode },
@@ -772,6 +858,56 @@ const GRID_SPEC: {
     rows: [
       { key: 'costUsd', label: 'Est. USD (priced runs)', format: 'usd' },
       { key: 'latestVsAvgPct', label: 'Latest vs own avg', format: 'pct' },
+    ],
+  },
+  // SET 57d — run-report mirror: identical labels to the RunReport module.
+  {
+    category: 'Scorecard',
+    rows: [
+      { key: 'scoreIr', label: 'IR contract', format: 'ratio', tone: 'ok' },
+      { key: 'scoreBuild', label: 'Build', format: 'ratio', tone: 'ok' },
+      { key: 'scoreRha', label: 'RHA', format: 'ratio', tone: 'ok' },
+      { key: 'featuresTotal', label: 'Features total', format: 'int' },
+      { key: 'featuresFrozenWithoutRedraw', label: 'Frozen w/o redraw', format: 'int', tone: 'ok' },
+      { key: 'irRedraws', label: 'IR redraws', format: 'int' },
+      { key: 'nodesTotal', label: 'Nodes total', format: 'int' },
+      { key: 'nodesBuiltCleanFirstPass', label: 'Built clean first pass', format: 'int', tone: 'ok' },
+    ],
+  },
+  {
+    category: 'Bounded loops',
+    rows: [
+      { key: 'boundedLoopNodes', label: 'Nodes entered', format: 'int' },
+      { key: 'boundedLoopIterations', label: 'Iterations', format: 'int' },
+      { key: 'candidatesDrawn', label: 'Candidates drawn', format: 'int' },
+      { key: 'candidatesAccepted', label: 'Accepted as fills', format: 'int', tone: 'ok' },
+    ],
+  },
+  {
+    category: 'Errors',
+    rows: [
+      { key: 'errorsTotal', label: 'Total', format: 'int', tone: 'bad' },
+      { key: 'errorsParse', label: 'Parse', format: 'int' },
+      { key: 'errorsConformance', label: 'Conformance', format: 'int' },
+      { key: 'errorsExecution', label: 'Execution', format: 'int' },
+      { key: 'errorsCrash', label: 'Crash-quarantined', format: 'int' },
+    ],
+  },
+  {
+    category: 'Deferred',
+    rows: [
+      { key: 'deferredTotal', label: 'Total', format: 'int' },
+      { key: 'deferredRelitigated', label: 'Relitigated', format: 'int' },
+      { key: 'deferredResolvedAfterRelitigation', label: 'Resolved after relitigation', format: 'int', tone: 'ok' },
+      { key: 'deferredPermanent', label: 'Permanent', format: 'int' },
+    ],
+  },
+  {
+    category: 'RHA efficacy',
+    rows: [
+      { key: 'nodesHealed', label: 'Nodes healed', format: 'int', tone: 'ok' },
+      { key: 'fixesUnsuccessful', label: 'Unsuccessful fixes', format: 'int', tone: 'warn' },
+      { key: 'fixesUnparseable', label: 'Unparseable fixes', format: 'int', tone: 'bad' },
     ],
   },
 ];
