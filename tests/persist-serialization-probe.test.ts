@@ -68,7 +68,7 @@ describe('persist-path serialization probe', () => {
         id: 'probe', ts: new Date().toISOString(), model: 'mock', prompt: 'adder',
         events: res.log, problems: res.problems, metrics: res.metrics,
         result: { spec: res.spec, files: res.files, frozenTests: res.frozenTests },
-        provenance: res.provenance, escalations: (res as Record<string, unknown>).escalations ?? null,
+        provenance: res.provenance, escalations: (res as unknown as Record<string, unknown>).escalations ?? null,
       };
       const offenders = findUnserializable(record);
       expect(offenders, offenders.join('; ')).toEqual([]);

@@ -103,7 +103,17 @@ beforeEach(() => {
     runtime: {
       lastError: undefined,
       sendMessage: (_id: string, msg: { action?: string }, cb: (r: unknown) => void) => {
-        setTimeout(() => cb(scriptedResponse(msg)), 0);
+        try {
+          const r = scriptedResponse(msg);
+          setTimeout(() => cb(r), 0);
+        } catch (e) {
+          const rt = (window as unknown as { chrome: { runtime: { lastError?: unknown } } }).chrome.runtime;
+          setTimeout(() => {
+            rt.lastError = { message: e instanceof Error ? e.message : String(e) };
+            cb(undefined);
+            rt.lastError = undefined;
+          }, 0);
+        }
       },
     },
   };

@@ -1,0 +1,215 @@
+/**
+ * SET 58 — the run surface, Andy's standing spec, from scratch:
+ *   1. Pipeline log (top, open)   — stepper + tone-coded, substrate-marked,
+ *                                   unbounded, autoscrolling event rows.
+ *   2. Run report (middle, open)  — 3-function scorecard + six categories.
+ *   3. Prompt (bottom, collapsed) — read-only submitted prompt.
+ * THIS RUN ONLY — aggregate/install/site numbers live on Admin, never here.
+ *
+ * Live run renders from tier1:status; any other run renders from its record.
+ * Missing data states are explicit and tone-coded — never a lying "starting…".
+ */
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { t1EventToneCss, isSubstrateEvent } from '../../../src/tier1/eventTone';
+import { stageProgress } from '../stagePipeline';
+import { formatRelOffset } from '../exportRunLog';
+import { RunReport } from '../RunReport';
+import {
+  cancelRun, exportRun, getSnapshot, refreshRecord, subscribe,
+  type ShellEvent, type ShellRecord, type ShellStatus,
+} from './store';
+
+const COLLAPSE_LOG = 'rha.shell.collapse.log';
+const COLLAPSE_REPORT = 'rha.shell.collapse.report';
+const COLLAPSE_PROMPT = 'rha.shell.collapse.prompt';
+
+function readOpen(key: string, dflt: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key);
+    return v == null ? dflt : v === '1';
+  } catch { return dflt; }
+}
+
+function writeOpen(key: string, open: boolean): void {
+  try { localStorage.setItem(key, open ? '1' : '0'); } catch { /* private mode */ }
+}
+
+function Section({ storageKey, dflt, summary, children, marker }: {
+  storageKey: string; dflt: boolean; summary: React.ReactNode;
+  children: React.ReactNode; marker: string;
+}) {
+  const [open, setOpen] = useState(() => readOpen(storageKey, dflt));
+  return (
+    <details
+      className="card sh-section"
+      data-rha-shell={marker}
+      open={open}
+      onToggle={e => {
+        const v = (e.target as HTMLDetailsElement).open;
+        setOpen(v);
+        writeOpen(storageKey, v);
+      }}
+    >
+      <summary>{summary}</summary>
+      <div className="sh-section-body">{children}</div>
+    </details>
+  );
+}
+
+function StageStrip({ events, running }: { events: ShellEvent[]; running: boolean }) {
+  const stages = stageProgress(events, running);
+  return (
+    <div className="sh-stages">
+      {stages.map(st => (
+        <span key={st.phase} className={`sh-stage stage-${st.status}`}>
+          {st.label}
+          {st.elapsedMs != null && (
+            <em className="dim"> {Math.round(st.elapsedMs / 1000)}s</em>
+          )}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function LogRows({ events, startTs }: { events: ShellEvent[]; startTs: string }) {
+  return (
+    <>
+      {events.map((e, i) => {
+        const prevPhase = i > 0 ? events[i - 1]!.phase : null;
+        const substrate = isSubstrateEvent({ phase: e.phase, message: e.message });
+        return (
+          <div key={i} style={{ display: 'contents' }}>
+            {e.phase !== prevPhase && (
+              <div className="logrow stage-break sh-stage-break">— {e.phase} —</div>
+            )}
+            <div
+              className={`logrow tone-${t1EventToneCss(e)}${substrate ? ' substrate-mark' : ''}`}
+              title={e.phase}
+            >
+              <span className="logts">{formatRelOffset(startTs, e.ts)}</span>
+              <span className="loglabel">
+                [{e.phase}] {e.featureId ? `${e.featureId} · ` : ''}{e.message}
+              </span>
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+export function RunPane() {
+  const s = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const pinnedRef = useRef(true);
+
+  const viewId = s.viewingId ?? (s.liveRunning ? s.liveId : (s.status?.id ?? null));
+  const isLiveView = viewId != null && viewId === s.liveId && s.liveRunning
+    ? true
+    : viewId != null && viewId === s.status?.id; // last live run, offscreen may still hold it
+  const record: ShellRecord | 'missing' | 'loading' | null =
+    viewId && viewId !== s.status?.id ? (s.records[viewId] ?? null) : null;
+  const source: ShellStatus | ShellRecord | null =
+    isLiveView && s.status ? s.status
+      : (record && record !== 'missing' && record !== 'loading' ? record : null);
+  const events: ShellEvent[] = Array.isArray(source?.events) ? source!.events! : [];
+  const running = !!(viewId === s.liveId && s.liveRunning);
+  const startTs = events[0]?.ts ?? new Date().toISOString();
+
+  useEffect(() => {
+    if (!running || !pinnedRef.current || !logRef.current) return;
+    logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [events.length, running]);
+
+  if (!viewId) {
+    return (
+      <div className="sh-main" data-rha-shell="run">
+        <h2>No job selected</h2>
+        <p className="dim">
+          Compile a spec from the left, or open a run from the list. The pipeline
+          log, the run report, and the prompt render here — this run only.
+        </p>
+      </div>
+    );
+  }
+
+  const persistError = (source as ShellRecord | null)?.persistError ?? null;
+
+  return (
+    <div className="sh-main" data-rha-shell="run">
+      <div className="sh-runhead">
+        <h2>Run</h2>
+        <span className="jid dim">{viewId}</span>
+        {running && <span className="warn small">· live</span>}
+        {source?.model ? <span className="dim small">· {source.model}</span> : null}
+        <span className="sh-runhead-actions">
+          {running && (
+            <button type="button" className="btn" onClick={() => void cancelRun().catch(() => {})}>
+              Cancel job
+            </button>
+          )}
+          <button type="button" className="btn" onClick={() => void exportRun().catch(() => {})}>
+            Export log
+          </button>
+        </span>
+      </div>
+
+      <Section
+        storageKey={COLLAPSE_LOG}
+        dflt
+        marker="pipeline-log"
+        summary={<><b>Pipeline log</b> — {events.length} event{events.length === 1 ? '' : 's'}</>}
+      >
+        {events.length > 0 && <StageStrip events={events} running={running} />}
+        <div
+          className="logbody sh-logbody"
+          ref={logRef}
+          onScroll={e => {
+            const el = e.currentTarget;
+            pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          }}
+        >
+          {events.length > 0 ? (
+            <LogRows events={events} startTs={startTs} />
+          ) : record === 'loading' ? (
+            <div className="dim small">loading record…</div>
+          ) : record === 'missing' ? (
+            <div className="bad small">
+              no record saved for this run{persistError ? ` — ${persistError}` : ' (persist failed or never saved)'}
+              {' '}<button type="button" className="sh-linkbtn" onClick={() => refreshRecord(viewId)}>retry</button>
+            </div>
+          ) : running ? (
+            <div className="dim small">waiting for first event…</div>
+          ) : (
+            <div className="bad small">no events available for this run</div>
+          )}
+        </div>
+      </Section>
+
+      <Section
+        storageKey={COLLAPSE_REPORT}
+        dflt
+        marker="run-report"
+        summary={<><b>Run report</b> <span className="dim small">— this run only</span></>}
+      >
+        {source?.metrics ? (
+          <RunReport metrics={source.metrics} costUsd={source.cost?.usdTotal} />
+        ) : (
+          <div className="dim small">no metrics captured for this run</div>
+        )}
+      </Section>
+
+      <Section
+        storageKey={COLLAPSE_PROMPT}
+        dflt={false}
+        marker="prompt"
+        summary={<b>Prompt</b>}
+      >
+        {source?.prompt
+          ? <pre className="sh-prompt">{source.prompt}</pre>
+          : <div className="dim small">prompt not captured for this run</div>}
+      </Section>
+    </div>
+  );
+}

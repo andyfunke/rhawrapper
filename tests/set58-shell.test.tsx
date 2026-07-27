@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+/**
+ * SET 58 — the new shell's liveness proof: live → finished → record-only, plus
+ * the first law (a render crash shows a crash card, never a blank page).
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { Shell } from '../web/src/shell/Shell';
+import { CrashCard } from '../web/src/shell/ErrorShield';
+
+const T0 = '2026-07-27T10:00:00.000Z';
+const EVENTS = [
+  { ts: '2026-07-27T10:00:00.000Z', phase: 'encode', featureId: null, message: 'encoding prompt into feature-coded spec' },
+  { ts: '2026-07-27T10:00:05.000Z', phase: 'ir', featureId: 'F1', message: 'frozen suite tests/f1.test.ts (clades 2:0; aggregate 2:0)' },
+  { ts: '2026-07-27T10:00:09.000Z', phase: 'build', featureId: 'F1', message: 'built 1/1 owned files' },
+];
+const METRICS = {
+  elapsedMs: 9000,
+  featuresTotal: 2, featuresFrozenWithoutRedraw: 1, irRedraws: 1,
+  nodesTotal: 2, nodesBuiltCleanFirstPass: 1,
+  boundedLoopNodes: 1, boundedLoopIterations: 3,
+  candidatesDrawn: 6, candidatesAccepted: 2,
+  errorsTotal: 1, errorsParse: 1, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
+  deferredTotal: 1, deferredRelitigated: 1, deferredResolvedAfterRelitigation: 0, deferredPermanent: 1,
+  nodesHealed: 1, fixesUnsuccessful: 2, fixesUnparseable: 0,
+  tokensIn: 1200, tokensOut: 800, avgIn: 300, avgOut: 200, minIn: 100, minOut: 50, maxIn: 500, maxOut: 400,
+};
+
+let phase: 'live' | 'finished' | 'record-only' = 'live';
+
+function scripted(msg: { action?: string }): unknown {
+  switch (msg.action) {
+    case 'tier1:meta':
+      return {
+        unlocked: true, running: phase === 'live', vaultVersion: '1.7.36',
+        active: { name: 'mock', type: 'local', model: 'mock-model', mode: 'chat' },
+      };
+    case 'tier1:live':
+      return phase === 'live' ? { liveId: 'X', running: true } : { liveId: null, running: false };
+    case 'tier1:status':
+      if (phase === 'record-only') throw new Error('no offscreen document');
+      return {
+        id: 'X', running: phase === 'live', hasResult: phase === 'finished',
+        prompt: 'demo prompt', model: 'mock-model', mode: 'rha',
+        events: EVENTS, metrics: METRICS, cost: { usdTotal: 0.01 }, error: null,
+      };
+    case 'tier1:record':
+      return {
+        id: 'X', ts: T0, model: 'mock-model', prompt: 'demo prompt', mode: 'rha',
+        events: EVENTS, metrics: METRICS, status: 'complete', finalized: true,
+        running: false, cost: { usdTotal: 0.01 },
+      };
+    case 'tier1:runs':
+      return {
+        runs: [{
+          id: 'X', ts: T0, prompt: 'demo prompt', model: 'mock-model',
+          status: phase === 'live' ? 'running' : 'complete',
+        }],
+      };
+    default:
+      return {};
+  }
+}
+
+beforeEach(() => {
+  phase = 'live';
+  (globalThis as Record<string, unknown>).fetch = async () => ({
+    ok: true, status: 200, json: async () => ({}), text: async () => '{}',
+  }) as unknown as Response;
+  window.__RHA_EXT__ = { version: '9.9.9', extensionId: 'test-ext' };
+  (window as unknown as Record<string, unknown>).chrome = {
+    runtime: {
+      lastError: undefined,
+      sendMessage: (_id: string, msg: { action?: string }, cb: (r: unknown) => void) => {
+        try {
+          const r = scripted(msg);
+          setTimeout(() => cb(r), 0);
+        } catch (e) {
+          // chrome reports handler throws via lastError + undefined response
+          const rt = (window as unknown as { chrome: { runtime: { lastError?: unknown } } }).chrome.runtime;
+          setTimeout(() => {
+            rt.lastError = { message: e instanceof Error ? e.message : String(e) };
+            cb(undefined);
+            rt.lastError = undefined;
+          }, 0);
+        }
+      },
+    },
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  delete window.__RHA_EXT__;
+  delete (window as unknown as Record<string, unknown>).chrome;
+});
+
+describe('SET 58 — shell liveness', () => {
+  it('live → finished → record-only all keep the full log + report on screen', async () => {
+    const { container } = render(<Shell />);
+
+    // LIVE: rows, tones, one active stage, report numbers.
+    await waitFor(() => {
+      const texts = [...container.querySelectorAll('.logrow')].map(r => r.textContent ?? '');
+      expect(texts.some(t => t.includes('encoding prompt into feature-coded spec'))).toBe(true);
+      expect(texts.some(t => t.includes('built 1/1 owned files'))).toBe(true);
+      expect(container.querySelectorAll('.stage-active').length).toBe(1);
+      expect(container.querySelector('[data-rha-shell="run-report"]')?.textContent).toContain('IR CONTRACT');
+    }, { timeout: 5000 });
+
+    // FINISHED (offscreen still up): log intact, no lying empty labels.
+    phase = 'finished';
+    await waitFor(() => {
+      const texts = [...container.querySelectorAll('.logrow')].map(r => r.textContent ?? '');
+      expect(texts.some(t => t.includes('built 1/1 owned files'))).toBe(true);
+      expect(screen.queryByText(/waiting for first event/i)).toBeNull();
+    }, { timeout: 6000 });
+
+    // RECORD-ONLY (offscreen dead): the persisted record carries the screen.
+    phase = 'record-only';
+    await new Promise(r => setTimeout(r, 2600));
+    const texts = [...container.querySelectorAll('.logrow')].map(r => r.textContent ?? '');
+    expect(texts.some(t => t.includes('encoding prompt into feature-coded spec'))).toBe(true);
+    expect(texts.some(t => t.includes('built 1/1 owned files'))).toBe(true);
+    // And the failing status channel is VISIBLE, not swallowed.
+    expect(container.querySelector('[data-rha-shell="diagnostics"]')?.textContent).toContain('no offscreen document');
+  });
+
+  it('first law: a crash renders the crash card with the error text', () => {
+    const { container } = render(<CrashCard error={new Error('boom: synthetic render failure')} />);
+    expect(container.querySelector('[data-rha-shell="crash"]')).toBeTruthy();
+    expect(container.textContent).toContain('boom: synthetic render failure');
+  });
+});
