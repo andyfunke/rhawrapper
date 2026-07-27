@@ -49,6 +49,11 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'built-files': 'green',
   // SET 60 — a losing candidate's validated case composed into the suite.
   'salvaged': 'green',
+  // SET 66 — test-RHA at freeze.
+  'test-rha-fix': 'green',
+  'test-rha-redraw': 'yellow',
+  'test-rha-sick': 'friction',
+  'test-rha-drop': 'dim',
 
   // YELLOW — operational
   'llm-call': 'yellow',
@@ -263,6 +268,10 @@ export function classifyEventKind(input: {
   if (/healed via |→ fixed \(0 tok\)|outcome.?healed|: healed/.test(m)) return 'healed';
   if (/rebound via clade/.test(m)) return 'rebound';
   if (/salvaged from candidate/.test(m)) return 'salvaged';
+  if (/^test-rha: .*suite-side fix/.test(m)) return 'test-rha-fix';
+  if (/^test-rha: case ".*" redrawn at freeze-gate/.test(m)) return 'test-rha-redraw';
+  if (/^test-rha: case ".*" dropped at freeze-gate/.test(m)) return 'test-rha-drop';
+  if (/^test-rha: \d+ sick-red/.test(m)) return 'test-rha-sick';
   if (/suite re-frozen after (quarantine|surgery)/i.test(m)) return 'surgery-refrozen';
   // hyphenated "un-parked" and compact "unparked"
   if (/^un-?parked —/.test(m)) return 'unparked';

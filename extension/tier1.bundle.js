@@ -22369,6 +22369,10 @@ async function wh(e) {
 		fillCandidatesDrawn: 0,
 		repairCandidatesDrawn: 0,
 		salvagedCases: 0,
+		sickRedCases: 0,
+		testRhaSubstrateFixes: 0,
+		testRhaDraws: 0,
+		irSurgeriesInRha: 0,
 		errorsTotal: 0,
 		errorsParse: 0,
 		errorsConformance: 0,
@@ -22982,13 +22986,18 @@ async function wh(e) {
 				reason: "suite failed validation"
 			};
 		}
-		if (a = E, s = {
+		a = E, s = {
 			..._,
 			cases: _.cases.map((e) => ({
 				...e,
 				clade: e.clade ?? Yl(e)
 			}))
-		}, e.runSuite && s.cases.length > 0) {
+		};
+		{
+			let e = Nf(a, n.testFile, z);
+			e.injected.length && (a = e.content, L("ir", n.id, `suite scaffold-wire: injected ${e.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += e.injected.length, i.substrateFixes += e.injected.length);
+		}
+		if (e.runSuite && s.cases.length > 0) {
 			let t = Xd(z), r = await e.runSuite(t, {
 				path: n.testFile,
 				content: a
@@ -23017,7 +23026,7 @@ async function wh(e) {
 						!C(d).length && !kd(d) && (s = {
 							imports: s.imports,
 							cases: u
-						}, a = d, E = d, i.irSurgeries++, r = await e.runSuite(t, {
+						}, a = Nf(d, n.testFile, z).content, E = a, i.irSurgeries++, r = await e.runSuite(t, {
 							path: n.testFile,
 							content: a
 						}), o = Zd(r));
@@ -23030,11 +23039,102 @@ async function wh(e) {
 				status: "deferred",
 				reason: "born-red vacuous suite"
 			};
+			let c = /* @__PURE__ */ new Set([
+				"is-not-a-function",
+				"unresolved-import",
+				"undefined-symbol"
+			]), l = () => {
+				let e = [];
+				if (r.crashed) {
+					let t = sp("__suite__", r.crashed);
+					return (c.has(t.kind) || t.kind === "transpile") && e.push({
+						caseName: null,
+						cls: t
+					}), e;
+				}
+				for (let t of r.failures) {
+					let n = sp(t.name, t.message);
+					c.has(n.kind) && !/not implemented|stub/i.test(n.message) && e.push({
+						caseName: t.name,
+						cls: n
+					});
+				}
+				return e;
+			}, u = l(), d = (e) => {
+				if (!e) return;
+				let t;
+				for (let n of s.cases) e.includes(n.name) && (!t || n.name.length > t.name.length) && (t = n);
+				return t;
+			}, f = /* @__PURE__ */ new Set();
+			u.length && (i.sickRedCases += u.length, L("ir", n.id, `test-rha: ${u.length} sick-red case(s) [${[...new Set(u.map((e) => e.cls.classKey))].join(", ")}] — freeze-gate repair`));
+			for (let c = 0; c < 2 && u.length; c++) {
+				let c = !1;
+				for (let { cls: e } of u) {
+					let r = kp(e, t, {
+						path: n.testFile,
+						content: a
+					}, z), o = r.status === "fixed" ? r.fixes?.length ? r.fixes : r.fix ? [r.fix] : [] : [];
+					for (let t of o) t.path !== n.testFile || t.content === a || (a = t.content, c = !0, i.testRhaSubstrateFixes++, L("ir", n.id, `test-rha: ${e.classKey} → suite-side fix (0 tok)`));
+				}
+				if (!c && u[0]) {
+					let t = u.find((e) => {
+						let t = d(e.caseName);
+						return t && !f.has(t.name);
+					}) ?? u[0], r = d(t.caseName);
+					if (r && !f.has(r.name)) {
+						f.add(r.name), i.testRhaDraws++;
+						try {
+							let i = (await e.llm.fixTestCases(z, n, [{
+								name: r.name,
+								kind: r.kind,
+								errors: [`Sick-red at freeze: ${t.cls.classKey} — ${t.cls.message.split("\n")[0]}`, "The frozen contract is the stub: call ONLY symbols and shapes the stubs export."]
+							}], [], s.imports, {
+								purpose: `test-rha: ${n.id}`,
+								rescue: !0
+							})).cases[0]?.body ?? "";
+							i.trim() && Np(i) && (s = {
+								imports: s.imports,
+								cases: s.cases.map((e) => e.name === r.name ? {
+									...e,
+									body: i
+								} : e)
+							}, a = Nf(ne(n, s.imports, s.cases), n.testFile, z).content, L("ir", n.id, `test-rha: case "${r.name}" redrawn at freeze-gate`));
+						} catch {}
+					}
+				}
+				r = await e.runSuite(t, {
+					path: n.testFile,
+					content: a
+				}), o = Zd(r), u = l();
+			}
+			if (u.length) {
+				let i = new Set(u.map((e) => d(e.caseName)?.name).filter((e) => !!e));
+				for (let e of i) B.push(`${n.id}: case "${e}" dropped at freeze-gate — sick-red unrepairable`), L("ir", n.id, `test-rha: case "${e}" dropped at freeze-gate — sick-red unrepairable`);
+				if (i.size) {
+					if (s = {
+						imports: s.imports,
+						cases: s.cases.filter((e) => !i.has(e.name))
+					}, !s.cases.length) return {
+						status: "deferred",
+						reason: "all cases sick-red at freeze"
+					};
+					a = Nf(ne(n, s.imports, s.cases), n.testFile, z).content, r = await e.runSuite(t, {
+						path: n.testFile,
+						content: a
+					}), o = Zd(r);
+				} else if (r.crashed) return {
+					status: "deferred",
+					reason: `sick-red suite crash at freeze: ${r.crashed.slice(0, 80)}`
+				};
+				else L("ir", n.id, `test-rha: ${u.length} sick-red case(s) unattributed — freezing with disclosure`);
+				if (!o.isRed) return L("ir", n.id, "born-red: suite not red after freeze-gate repair — freeze refused"), {
+					status: "deferred",
+					reason: "born-red vacuous suite"
+				};
+			}
 		}
 		let j = Zl(s.cases);
-		oe += j.schemad, M += j.freeform, i.cladeRatio = `${oe}:${M}`;
-		let re = Nf(a, n.testFile, z);
-		return a = re.content, re.injected.length && (L("ir", n.id, `suite scaffold-wire: injected ${re.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += re.injected.length, i.substrateFixes += re.injected.length), he.push({
+		return oe += j.schemad, M += j.freeform, i.cladeRatio = `${oe}:${M}`, he.push({
 			path: n.testFile,
 			content: a
 		}), V.set(n.id, a), s && ge.set(n.id, s), (_e.get(n.id) ?? 1) <= 1 && !o.has(n.id) && i.featuresFrozenWithoutRedraw++, L("ir", n.id, `frozen suite ${n.testFile} (clades ${j.schemad}:${j.freeform}; aggregate ${i.cladeRatio})`), { status: "frozen" };
@@ -23804,14 +23904,14 @@ async function wh(e) {
 									imports: m.imports,
 									cases: a
 								};
-								let s = ne(r, m.imports, m.cases);
+								let s = Nf(ne(r, m.imports, m.cases), r.testFile, z).content;
 								if (!C(s).length) {
 									p = s, V.set(r.id, s);
 									let e = he.findIndex((e) => e.path === r.testFile);
 									e >= 0 && (he[e] = {
 										path: r.testFile,
 										content: s
-									}), ge.set(r.id, m), i.irSurgeries++;
+									}), ge.set(r.id, m), i.irSurgeries++, i.irSurgeriesInRha++;
 									for (let e of n) {
 										let n = t.get(e.name) ?? "", i = m.cases.find((t) => t.name === e.name)?.body ?? "";
 										if (!i || i === n) continue;
@@ -36488,6 +36588,10 @@ function OE(e) {
 		fillCandidatesDrawn: 0,
 		repairCandidatesDrawn: 0,
 		salvagedCases: 0,
+		sickRedCases: 0,
+		testRhaSubstrateFixes: 0,
+		testRhaDraws: 0,
+		irSurgeriesInRha: 0,
 		errorsTotal: 0,
 		errorsParse: 0,
 		errorsConformance: 0,

@@ -88,6 +88,7 @@ export const REPORT_COUNTER_KEYS = [
   'boundedLoopNodes', 'boundedLoopIterations',
   'candidatesDrawn', 'candidatesAccepted',
   'fillCandidatesDrawn', 'repairCandidatesDrawn', 'salvagedCases',
+  'sickRedCases', 'testRhaSubstrateFixes', 'testRhaDraws', 'irSurgeriesInRha',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
@@ -912,6 +913,10 @@ const GRID_SPEC: {
       { key: 'nodesHealed', label: 'Nodes healed', format: 'int', tone: 'ok' },
       { key: 'fixesUnsuccessful', label: 'Unsuccessful fixes', format: 'int', tone: 'warn' },
       { key: 'fixesUnparseable', label: 'Unparseable fixes', format: 'int', tone: 'bad' },
+      { key: 'sickRedCases', label: 'Sick-red at freeze', format: 'int' },
+      { key: 'testRhaSubstrateFixes', label: 'Freeze-gate fixes', format: 'int', tone: 'ok' },
+      { key: 'testRhaDraws', label: 'Freeze-gate redraws', format: 'int' },
+      { key: 'irSurgeriesInRha', label: 'IR surgeries in RHA', format: 'int', tone: 'bad' },
     ],
   },
 ];

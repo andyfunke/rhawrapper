@@ -627,6 +627,7 @@ const REPORT_COUNTER_KEYS = [
   'boundedLoopNodes', 'boundedLoopIterations',
   'candidatesDrawn', 'candidatesAccepted',
   'fillCandidatesDrawn', 'repairCandidatesDrawn', 'salvagedCases',
+  'sickRedCases', 'testRhaSubstrateFixes', 'testRhaDraws', 'irSurgeriesInRha',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',

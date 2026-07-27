@@ -26,6 +26,10 @@ export interface RunReportMetrics {
   fillCandidatesDrawn?: number;
   repairCandidatesDrawn?: number;
   salvagedCases?: number;
+  sickRedCases?: number;
+  testRhaSubstrateFixes?: number;
+  testRhaDraws?: number;
+  irSurgeriesInRha?: number;
   errorsTotal?: number;
   errorsParse?: number;
   errorsConformance?: number;
@@ -188,6 +192,14 @@ export function RunReport({ metrics, costUsd }: {
           <Row label="unsuccessful fixes" value={fmt(m.fixesUnsuccessful)} />
           <Row label="unparseable fixes" value={fmt(m.fixesUnparseable)} />
           <Row label="heal rate" value={pct(healRate)} />
+          <Row label="sick-red at freeze" value={fmt(m.sickRedCases)} />
+          <Row label="freeze-gate fixes (0 tok)" value={fmt(m.testRhaSubstrateFixes)} tone="ok" />
+          <Row label="freeze-gate redraws" value={fmt(m.testRhaDraws)} />
+          <Row
+            label="IR surgeries in RHA"
+            value={fmt(m.irSurgeriesInRha)}
+            tone={nz(m.irSurgeriesInRha) > 0 ? 'bad' : 'ok'}
+          />
         </Group>
       </div>
     </div>

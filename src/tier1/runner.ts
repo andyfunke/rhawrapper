@@ -264,6 +264,12 @@ export interface Tier1Metrics {
   repairCandidatesDrawn: number;
   /** SET 60 — losing candidates' validated cases composed into the suite. */
   salvagedCases: number;
+  /** SET 66 — test-RHA at freeze: red-for-the-wrong-reason cases and their
+   * freeze-gate repairs; RHA-phase IR surgery is metered separately (target 0). */
+  sickRedCases: number;
+  testRhaSubstrateFixes: number;
+  testRhaDraws: number;
+  irSurgeriesInRha: number;
   errorsTotal: number;
   errorsParse: number;
   errorsConformance: number;
@@ -412,6 +418,7 @@ export async function runTier1Job(opts: {
     boundedLoopNodes: 0, boundedLoopIterations: 0,
     candidatesDrawn: 0, candidatesAccepted: 0,
     fillCandidatesDrawn: 0, repairCandidatesDrawn: 0, salvagedCases: 0,
+    sickRedCases: 0, testRhaSubstrateFixes: 0, testRhaDraws: 0, irSurgeriesInRha: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
@@ -1354,6 +1361,20 @@ export async function runTier1Job(opts: {
       })),
     };
 
+    // SET 66 — scaffold-wire BEFORE born-red: free scaffold identifiers are a
+    // known deterministic fix; measuring the unwired suite manufactures
+    // sick-red that the wire was always going to cure.
+    {
+      const wired0 = wireSuiteScaffoldImports(content, feature.testFile, spec);
+      if (wired0.injected.length) {
+        content = wired0.content;
+        emit('ir', feature.id,
+          `suite scaffold-wire: injected ${wired0.injected.map(i => i.symbol).join(', ')} (0 tok)`);
+        metrics.mechanicalFixes += wired0.injected.length;
+        metrics.substrateFixes += wired0.injected.length;
+      }
+    }
+
     // SET 40d — born-red: measure against STUB artifact before freeze.
     // Green-on-stubs = vacuous → IR-case surgery once; still green → never freeze.
     if (opts.runSuite && parts.cases.length > 0) {
@@ -1392,8 +1413,10 @@ export async function runTier1Job(opts: {
             const nextContent = assembleTestFile(feature, parts.imports, nextCases);
             if (!validateSuiteShape(nextContent).length && !suiteSyntaxError(nextContent)) {
               parts = { imports: parts.imports, cases: nextCases };
-              content = nextContent;
-              trialContent = nextContent;
+              // SET 66b — every reassembly re-runs scaffold-wire.
+              const rwSurg = wireSuiteScaffoldImports(nextContent, feature.testFile, spec);
+              content = rwSurg.content;
+              trialContent = content;
               metrics.irSurgeries++;
               brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
               br = scoreBornRed(brRun);
@@ -1410,21 +1433,150 @@ export async function runTier1Job(opts: {
           'born-red: suite still vacuous after surgery — freeze refused');
         return { status: 'deferred', reason: 'born-red vacuous suite' };
       }
+
+      // ── SET 66 — test-RHA at freeze ─────────────────────────────────────
+      // Red is REQUIRED, but red for the RIGHT reason. Sick-red = the case's
+      // own defect (contract-shape misuse, broken import, case-side crash),
+      // not the stub's honest throw or an assertion awaiting an impl. Sick
+      // cases are repaired HERE — substrate first, one guided redraw second,
+      // honest pre-freeze drop last. The frozen contract stops being editable
+      // in the RHA phase.
+      const SICK_KINDS = new Set(['is-not-a-function', 'unresolved-import', 'undefined-symbol']);
+      const partitionSick = () => {
+        const out: { caseName: string | null; cls: ClassifiedFailure }[] = [];
+        if (brRun.crashed) {
+          const cls = classifyFailure('__suite__', brRun.crashed);
+          if (SICK_KINDS.has(cls.kind) || cls.kind === 'transpile') {
+            out.push({ caseName: null, cls });
+          }
+          return out;
+        }
+        for (const f of brRun.failures) {
+          const cls = classifyFailure(f.name, f.message);
+          if (SICK_KINDS.has(cls.kind) && !/not implemented|stub/i.test(cls.message)) {
+            out.push({ caseName: f.name, cls });
+          }
+        }
+        return out;
+      };
+      let sick = partitionSick();
+      // Case attribution: failure titles embed the describe name, so match
+      // the LONGEST case name contained in the title — never first-substring.
+      const caseForFailure = (failName: string | null): IRCaseGen | undefined => {
+        if (!failName) return undefined;
+        let best: IRCaseGen | undefined;
+        for (const c of parts!.cases) {
+          if (!failName.includes(c.name)) continue;
+          if (!best || c.name.length > best.name.length) best = c;
+        }
+        return best;
+      };
+      const redrawnAtGate = new Set<string>();
+      if (sick.length) {
+        metrics.sickRedCases += sick.length;
+        emit('ir', feature.id,
+          `test-rha: ${sick.length} sick-red case(s) [${[...new Set(sick.map(s => s.cls.classKey))].join(', ')}] — freeze-gate repair`);
+      }
+      for (let trPass = 0; trPass < 2 && sick.length; trPass++) {
+        // L1 — suite-side mechanical repair; the stub contract is the truth
+        // and is NEVER mutated at the freeze gate.
+        let changed = false;
+        for (const { cls } of sick) {
+          const attempt = attemptMechanicalFix(cls, stubs, { path: feature.testFile, content }, spec);
+          const fixes = attempt.status === 'fixed'
+            ? (attempt.fixes?.length ? attempt.fixes : (attempt.fix ? [attempt.fix] : []))
+            : [];
+          for (const fx of fixes) {
+            if (fx.path !== feature.testFile || fx.content === content) continue;
+            content = fx.content;
+            changed = true;
+            metrics.testRhaSubstrateFixes++;
+            emit('ir', feature.id, `test-rha: ${cls.classKey} → suite-side fix (0 tok)`);
+          }
+        }
+        // One guided redraw per still-sick case when L1 is out.
+        if (!changed && sick[0]) {
+          const target = sick.find(s => {
+            const hit = caseForFailure(s.caseName);
+            return hit && !redrawnAtGate.has(hit.name);
+          }) ?? sick[0];
+          const caseHit: IRCaseGen | undefined = caseForFailure(target.caseName);
+          if (caseHit && !redrawnAtGate.has(caseHit.name)) {
+            redrawnAtGate.add(caseHit.name);
+            metrics.testRhaDraws++;
+            try {
+              const fixed = await opts.llm.fixTestCases(
+                spec, feature,
+                [{
+                  name: caseHit.name,
+                  kind: caseHit.kind as IRCaseGen['kind'],
+                  errors: [
+                    `Sick-red at freeze: ${target.cls.classKey} — ${target.cls.message.split('\n')[0]}`,
+                    'The frozen contract is the stub: call ONLY symbols and shapes the stubs export.',
+                  ],
+                }],
+                [], parts.imports,
+                { purpose: `test-rha: ${feature.id}`, rescue: true },
+              );
+              const body = fixed.cases[0]?.body ?? '';
+              if (body.trim() && acceptCaseBody(body)) {
+                parts = {
+                  imports: parts.imports,
+                  cases: parts.cases.map(c => (c.name === caseHit.name ? { ...c, body } : c)),
+                };
+                const asm = assembleTestFile(feature, parts.imports, parts.cases);
+                content = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
+                emit('ir', feature.id, `test-rha: case "${caseHit.name}" redrawn at freeze-gate`);
+              }
+            } catch { /* draw failed — next pass or honest drop */ }
+          }
+        }
+        brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
+        br = scoreBornRed(brRun);
+        sick = partitionSick();
+      }
+      // Still sick → the contract never freezes a lie: drop those cases now.
+      if (sick.length) {
+        const dropNames = new Set(
+          sick.map(s => caseForFailure(s.caseName)?.name)
+            .filter((n): n is string => !!n),
+        );
+        for (const nm of dropNames) {
+          problems.push(`${feature.id}: case "${nm}" dropped at freeze-gate — sick-red unrepairable`);
+          emit('ir', feature.id, `test-rha: case "${nm}" dropped at freeze-gate — sick-red unrepairable`);
+        }
+        if (dropNames.size) {
+          parts = { imports: parts.imports, cases: parts.cases.filter(c => !dropNames.has(c.name)) };
+          if (!parts.cases.length) {
+            return { status: 'deferred', reason: 'all cases sick-red at freeze' };
+          }
+          const asm2 = assembleTestFile(feature, parts.imports, parts.cases);
+          content = wireSuiteScaffoldImports(asm2, feature.testFile, spec).content;
+          brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
+          br = scoreBornRed(brRun);
+        } else if (brRun.crashed) {
+          // Suite-level crash we couldn't attribute to a case and couldn't
+          // repair — never freeze a crashing contract.
+          return { status: 'deferred', reason: `sick-red suite crash at freeze: ${brRun.crashed.slice(0, 80)}` };
+        } else {
+          // Unattributable sick-red — freeze with full disclosure rather than
+          // defer everything; RHA inherits it knowingly, not silently.
+          emit('ir', feature.id,
+            `test-rha: ${sick.length} sick-red case(s) unattributed — freezing with disclosure`);
+        }
+        if (!br.isRed) {
+          emit('ir', feature.id, 'born-red: suite not red after freeze-gate repair — freeze refused');
+          return { status: 'deferred', reason: 'born-red vacuous suite' };
+        }
+      }
     }
 
     const ratio = cladeRatio(parts.cases);
     cladeSchemadTotal += ratio.schemad;
     cladeFreeformTotal += ratio.freeform;
     metrics.cladeRatio = `${cladeSchemadTotal}:${cladeFreeformTotal}`;
-    // SET 47b — freeze-time scaffold-owned free-ident → import (0 tok).
-    const wired = wireSuiteScaffoldImports(content, feature.testFile, spec);
-    content = wired.content;
-    if (wired.injected.length) {
-      emit('ir', feature.id,
-        `suite scaffold-wire: injected ${wired.injected.map(i => i.symbol).join(', ')} (0 tok)`);
-      metrics.mechanicalFixes += wired.injected.length;
-      metrics.substrateFixes += wired.injected.length;
-    }
+    // SET 66 — scaffold-wire now runs BEFORE born-red (and after every
+    // reassembly); by this point `content` is already wired.
     frozenTests.push({ path: feature.testFile, content });
     frozenByFeature.set(feature.id, content);
     if (parts) irPartsByFeature.set(feature.id, parts);
@@ -2690,7 +2842,10 @@ export async function runTier1Job(opts: {
                   }
                 }
                 parts = { imports: parts.imports, cases: nextCases };
-                const content = assembleTestFile(feature, parts.imports, parts.cases);
+                // SET 66b — every re-freeze re-runs scaffold-wire; the surgery
+                // that dropped injections caused the fix-three-times churn.
+                const asmContent = assembleTestFile(feature, parts.imports, parts.cases);
+                const content = wireSuiteScaffoldImports(asmContent, feature.testFile, spec).content;
                 if (!validateSuiteShape(content).length) {
                   frozen = content;
                   frozenByFeature.set(feature.id, content);
@@ -2698,6 +2853,7 @@ export async function runTier1Job(opts: {
                   if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content };
                   irPartsByFeature.set(feature.id, parts);
                   metrics.irSurgeries++;
+                  metrics.irSurgeriesInRha++;
                   // SET 62 — mine each surged case's delta into the flywheel.
                   for (const b of brokenCases) {
                     const beforeBody = preSurgeryBodies.get(b.name) ?? '';

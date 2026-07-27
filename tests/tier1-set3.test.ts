@@ -82,6 +82,7 @@ describe('SET 3c TRACEABILITY.md', () => {
         boundedLoopNodes: 0, boundedLoopIterations: 0,
         candidatesDrawn: 0, candidatesAccepted: 0,
         fillCandidatesDrawn: 0, repairCandidatesDrawn: 0, salvagedCases: 0,
+        sickRedCases: 0, testRhaSubstrateFixes: 0, testRhaDraws: 0, irSurgeriesInRha: 0,
         errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
         deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
         deferredPermanent: 0,
