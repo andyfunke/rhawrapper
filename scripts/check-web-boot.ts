@@ -72,11 +72,6 @@ export function checkWebBootSource(appSrcPath: string = APP_SRC): BootCheckResul
     return fail('AdminView appears in main without adminOpen gate');
   }
 
-  // SET 48 helper must drive run-entry clicks.
-  if (!src.includes('flagsAfterRunEntryClick')) {
-    return fail('run-entry click must use flagsAfterRunEntryClick (SET 48)');
-  }
-
   const boot = resolveMainSurface(bootSurfaceFlags());
   if (boot !== 'empty') {
     return fail(`boot surface must be empty (control panel), got ${boot}`);

@@ -6,28 +6,10 @@ import {
   collectReportEvidence,
   SEED_SOLUTION_STRATA,
 } from '../../src/tier1/reportEvidence';
-import { isSubstrateEvent, jobEventToneCss, t1EventToneCss } from '../../src/tier1/eventTone';
-import {
-  emptyPipelineLogLabel,
-  formatCheckpointHeader,
-  isCheckpointedUnfinalized,
-  RUN_RECORD_MISSING,
-} from '../../src/tier1/persistSafe';
+import { jobEventToneCss, t1EventToneCss } from '../../src/tier1/eventTone';
 import { AdminView } from './AdminView';
 import { InstallStatsPanel } from './InstallStatsPanel';
 import { MetricsGridTable } from './MetricsGridTable';
-import {
-  flagsAfterAdminClick,
-  flagsAfterInstallSummaryClick,
-  flagsAfterRunEntryClick,
-} from './mainSurface';
-import {
-  shouldShowStaleBundleBanner,
-  parseWebVersion,
-  STALE_BUNDLE_BANNER,
-  STALE_BUNDLE_POLL_MS,
-} from './staleBundle';
-import { WEB_BUILD_ID } from './generated/webVersion';
 import {
   CyclesPerFeatureChart,
   StageTokensChart,
@@ -588,8 +570,6 @@ interface ExtRuntime {
   active: { name: string; type: string; model: string; baseURL?: string; mode: string } | null;
   running: boolean;
   hasResult: boolean;
-  /** SET 47d — chrome.runtime.getManifest().version from the LIVE SW. */
-  vaultVersion?: string;
 }
 
 interface Tier1Metrics {
@@ -602,10 +582,6 @@ interface Tier1Metrics {
   irSurgeries?: number;
   irGenAttempts?: number;
   mechanicalFixes?: number;
-  substrateAttempts?: number;
-  substrateFixes?: number;
-  substrateRefusals?: number;
-  substrateNoHandler?: number;
   templatedCases?: number;
   /** @deprecated SET 14g — prefer permBatches / permCandidates / permImproved */
   permutationDraws?: number;
@@ -675,8 +651,6 @@ interface Tier1Status {
   projectId?: string | null;
   corpus?: { appVersion?: string; generatedAt?: string; offline?: boolean; error?: string } | null;
   contractVersion?: string | null;
-  /** SET 47d — running extension manifest version (from SW getManifest). */
-  vaultVersion?: string | null;
   events: { ts: string; phase: string; featureId: string | null; message: string }[];
   error?: string | null;
   hasResult?: boolean;
@@ -690,7 +664,7 @@ function fmtUsd(n: number | null | undefined, digits = 4): string {
   return `$${n.toFixed(digits)}`;
 }
 
-/** SET 37i / 42g — Tier 1 tone from eventTone.ts (single source of truth). */
+/** SET 37i — Tier 1 tone from eventTone.ts (single source of truth). */
 function t1Tone(e: { phase: string; message: string }): 'ok' | 'bad' | 'warn' | 'friction' | 'dim' | 'neutral' {
   return t1EventToneCss(e);
 }
@@ -733,8 +707,6 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   const logRef = useRef<HTMLDivElement | null>(null);
   const faviconFrameRef = useRef(0);
   const [priorEvents, setPriorEvents] = useState<Record<string, Tier1LogEvent[]>>({});
-  /** SET 41c — prior epochs whose tier1:record fetch failed (not merely empty). */
-  const [missingPriorRecords, setMissingPriorRecords] = useState<Record<string, true>>({});
   // SET 33b.2 — "this project" metrics scope needs the full stats-shape of
   // every prior epoch (metrics/cost/mode/problems), not just its events.
   const [priorRunRecords, setPriorRunRecords] = useState<Record<string, RunRecordLike>>({});
@@ -853,17 +825,9 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
           });
           if (cancelled) return;
           setPriorEvents(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: r.events ?? [] }));
-          setMissingPriorRecords(prev => {
-            if (!prev[ep.id]) return prev;
-            const next = { ...prev };
-            delete next[ep.id];
-            return next;
-          });
         } catch {
           if (cancelled) return;
-          // SET 41c — distinguish "record missing" from "empty events".
           setPriorEvents(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: [] }));
-          setMissingPriorRecords(prev => (prev[ep.id] ? prev : { ...prev, [ep.id]: true }));
         }
       }
     };
@@ -882,7 +846,6 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
             ts?: string; mode?: string | null; problems?: number | null; error?: string | null;
             metrics?: Record<string, unknown> | null; cost?: { usdTotal?: number | null } | null;
             projectId?: string | null;
-            status?: string | null; checkpointAt?: string | null; finalized?: boolean; running?: boolean;
           }>({ action: 'tier1:record', runId: ep.id });
           if (cancelled) return;
           setPriorRunRecords(prev => (prev[ep.id] ? prev : {
@@ -896,10 +859,6 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
               metrics: r.metrics ?? null,
               cost: r.cost ?? null,
               projectId: r.projectId ?? null,
-              status: r.status ?? null,
-              running: !!r.running,
-              checkpointAt: r.checkpointAt ?? null,
-              finalized: r.finalized === true,
             },
           }));
         } catch {
@@ -988,7 +947,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   }, [pid, t1, events, priorRunRecords]);
   const dot = <span style={{ color: 'var(--accent)', margin: '0 6px' }}>·</span>;
   return (
-    <div style={{ flex: 1, overflow: 'auto' }} data-rha-boot="run">
+    <div style={{ flex: 1, overflow: 'auto' }}>
       <div className="jobhead">
         <h2>Web compile</h2>
         {t1?.id ? <span className="jid">{t1.id}</span> : null}
@@ -1109,9 +1068,6 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
               {reportEvidence.continueProjectNote && (
                 <div className="evidence-line">{reportEvidence.continueProjectNote}</div>
               )}
-              {reportEvidence.hangLines.map((line, i) => (
-                <div key={`hang-${i}`} className="evidence-line">{line}</div>
-              ))}
               {(reportEvidence.attributionMiss.length > 0 || reportEvidence.seamDumps.length > 0) && (
                 <div className="evidence-block">
                   {reportEvidence.attributionMiss.map((line, i) => (
@@ -1197,66 +1153,23 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                     {new Date(ep.ts).toLocaleString()}{ep.model ? ` · ${ep.model}` : ''}
                   </span>
                 </div>
-                {(() => {
-                  // SET 51a — truncated checkpoint honesty (prior epochs only).
-                  const priorRec = !ep.isCurrent ? priorRunRecords[ep.id] : null;
-                  const ckptHeader = priorRec && isCheckpointedUnfinalized(priorRec)
-                    ? formatCheckpointHeader(priorRec.checkpointAt || priorRec.ts || ep.ts)
-                    : null;
-                  return (
-                    <>
-                      {ckptHeader ? (
-                        <div className="small tone-friction" style={{ paddingLeft: 8, marginBottom: 4 }}>
-                          {ckptHeader}
-                        </div>
-                      ) : null}
-                      {epEvents === null ? (
-                        <div className="dim small" style={{ paddingLeft: 8 }}>loading…</div>
-                      ) : epEvents.length ? epEvents.map((e, i) => {
-                        const substrate = isSubstrateEvent({ phase: e.phase, message: e.message });
-                        return (
-                        <div
-                          key={`${ep.id}-${i}`}
-                          className={`logrow tone-${t1Tone(e)}${substrate ? ' substrate-mark' : ''}`}
-                        >
-                          <span className="logts">{relTime(epStart, e.ts)}</span>
-                          <span className="loglabel">
-                            {e.featureId ? `${e.featureId} · ` : ''}{displayPipelineMessage(e.message)}
-                          </span>
-                        </div>
-                        );
-                      }) : !ckptHeader ? (
-                        <div
-                          className={`small${
-                            (!ep.isCurrent && missingPriorRecords[ep.id]) || (ep.isCurrent && !t1?.running)
-                              ? ' bad'
-                              : ' dim'
-                          }`}
-                          style={{ paddingLeft: 8 }}
-                        >
-                          {emptyPipelineLogLabel({
-                            isCurrent: !!ep.isCurrent,
-                            running: !!t1?.running,
-                            recordMissing: !!missingPriorRecords[ep.id],
-                          })}
-                        </div>
-                      ) : null}
-                    </>
-                  );
-                })()}
+                {epEvents === null ? (
+                  <div className="dim small" style={{ paddingLeft: 8 }}>loading…</div>
+                ) : epEvents.length ? epEvents.map((e, i) => (
+                  <div key={`${ep.id}-${i}`} className={`logrow tone-${t1Tone(e)}`}>
+                    <span className="logts">{relTime(epStart, e.ts)}</span>
+                    <span className="loglabel">
+                      {e.featureId ? `${e.featureId} · ` : ''}{displayPipelineMessage(e.message)}
+                    </span>
+                  </div>
+                )) : (
+                  <div className="dim small" style={{ paddingLeft: 8 }}>
+                    {ep.isCurrent ? 'starting…' : 'no events saved for this epoch'}
+                  </div>
+                )}
               </div>
             );
-          }) : (
-            <div
-              className={`small${t1?.id && !t1?.running ? ' bad' : ' dim'}`}
-              style={{ paddingLeft: 8 }}
-            >
-              {emptyPipelineLogLabel({
-                isCurrent: true,
-                running: !!t1?.running || !t1?.id,
-              })}
-            </div>
-          )}
+          }) : <div className="dim small">starting…</div>}
         </div>
       </details>
 
@@ -1323,13 +1236,6 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
             )}
             {(m.mechanicalFixes ?? 0) > 0 && (
               <span><b className="ok">{m.mechanicalFixes}</b> substrate fixes <span className="dim">(0 tok)</span></span>
-            )}
-            {((m.substrateAttempts ?? 0) > 0 || (m.mechanicalFixes ?? 0) > 0) && (
-              <span className="dim" title="SET 45a — deterministic substrate actions">
-                substrate: {(m.substrateAttempts ?? m.mechanicalFixes ?? 0)} actions
-                {' '}({m.substrateFixes ?? m.mechanicalFixes ?? 0} fixes · {m.substrateAttempts ?? 0} attempts ·{' '}
-                {m.substrateRefusals ?? 0} refusals · {m.substrateNoHandler ?? 0} candidates)
-              </span>
             )}
             {(m.templatedCases ?? 0) > 0 && (
               <span><b className="ok">{m.templatedCases}</b> templated cases</span>
@@ -1475,12 +1381,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
               <div className="cardhead">
                 <b style={{ fontSize: 12.5 }}>this project</b>
                 <span className="dim small">
-                  {projectStats.liveEpochInProgress && projectStats.totalsRuns <= 1
-                    ? 'epoch in progress'
-                    : `${projectStats.totalsRuns} epoch${projectStats.totalsRuns === 1 ? '' : 's'} in this project`}
-                  {projectStats.liveEpochInProgress && projectStats.totalsRuns > 1
-                    ? ' · epoch in progress'
-                    : ''}
+                  {projectStats.totalsRuns} epoch{projectStats.totalsRuns === 1 ? '' : 's'} in this project
                 </span>
               </div>
               <MetricsGridTable
@@ -1730,9 +1631,6 @@ export function App() {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [extStatus, setExtStatus] = useState<ExtStatus>('unknown');
   const [extBannerDismissed, setExtBannerDismissed] = useState(false);
-  // SET 50 — web runtime stale-bundle (dismiss until the next remote buildId).
-  const [remoteBuildId, setRemoteBuildId] = useState<string | null>(null);
-  const [dismissedRemoteBuildId, setDismissedRemoteBuildId] = useState<string | null>(null);
   const [controlOpen, setControlOpen] = useState(false);
   const [advancedMode, setAdvancedMode] = useState(false);
   const [supBanner, setSupBanner] = useState<string | null>(null);
@@ -1765,24 +1663,6 @@ export function App() {
       if (m?.autopilotDefault) setAutopilot(true);
     });
   }, [refreshMeta]);
-
-  // SET 50 — poll /version.json; silent on network failure.
-  useEffect(() => {
-    let stop = false;
-    const tick = async () => {
-      try {
-        const r = await fetch('/version.json', { cache: 'no-store' });
-        if (!r.ok || stop) return;
-        const parsed = parseWebVersion(await r.json());
-        if (!stop && parsed) setRemoteBuildId(parsed.buildId);
-      } catch {
-        /* silent — no network noise */
-      }
-    };
-    void tick();
-    const t = setInterval(() => { void tick(); }, STALE_BUNDLE_POLL_MS);
-    return () => { stop = true; clearInterval(t); };
-  }, []);
 
   // Meta polls so badge reflects provider Set Active without a full reload.
   useEffect(() => {
@@ -1855,14 +1735,7 @@ export function App() {
     let stop = false;
     const tick = () => {
       void extSendMessage<ExtRuntime>({ action: 'tier1:meta' })
-        .then(r => {
-          if (stop) return;
-          setExtRt(r);
-          // SET 47d — keep page-level identity in lockstep with the live SW.
-          if (r?.vaultVersion) {
-            window.__RHA_EXT__ = { ...window.__RHA_EXT__, version: r.vaultVersion };
-          }
-        })
+        .then(r => { if (!stop) setExtRt(r); })
         .catch(() => { if (!stop) setExtRt(null); });
       void extSendMessage<{ runs: typeof webRuns }>({ action: 'tier1:runs' })
         .then(r => { if (!stop) setWebRuns(r.runs ?? []); })
@@ -2034,12 +1907,6 @@ export function App() {
   const showExtBanner = !extBannerDismissed && (extStatus === 'absent' || extStatus === 'outdated');
   // SET 23b — app build version vs engine /api/meta version (stale client missing fields).
   const appBundleStale = !!(meta?.version && meta.version !== APP_VERSION);
-  // SET 50 — long-lived SPA tab holding a dead bundle after Pages deploy.
-  const showStaleBundle = shouldShowStaleBundleBanner({
-    selfBuildId: WEB_BUILD_ID,
-    remoteBuildId,
-    dismissedRemoteBuildId,
-  });
   const brandInner = (
     <>
       <img className="brandmark" src="/logo.svg" alt="RHA Wrapper" width="42" height="42" />
@@ -2057,17 +1924,15 @@ export function App() {
   const op2 = meta?.providers?.operators?.[1];
   const supProv = meta?.providers?.supervisor;
   const showTwoAgents = !!(advancedMode && supProv?.connected && opProv?.connected);
-  // SET 47d — vault label from the LIVE extension (meta/status), never a stale
-  // one-shot hydrate that can lag a just-swapped vault.
-  const liveVaultVersion = extRt?.vaultVersion || t1?.vaultVersion || window.__RHA_EXT__?.version || null;
 
   return (
     <div className="shell">
       <aside className="side">
-        {/* SET 47f / 49 — brand always links home/about, same-tab only. */}
-        <a className="brand" href={aboutHref} title="RHA Wrapper — about">
-          {brandInner}
-        </a>
+        {meta?.canonical ? (
+          <a className="brand" href="/landing.html" title="RHA Wrapper — about">{brandInner}</a>
+        ) : (
+          <div className="brand brand-inert" title="RHA Wrapper">{brandInner}</div>
+        )}
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
         {showExtBanner && (
           <div className="extbanner" role="status">
@@ -2095,29 +1960,6 @@ export function App() {
               App bundle is stale (UI {APP_VERSION}, engine {meta?.version}) — hard-reload this page
               {meta?.canonical ? ' after npm run build:web' : ''}.
             </span>
-          </div>
-        )}
-        {showStaleBundle && (
-          <div className="stalebanner" role="status">
-            <span>
-              {STALE_BUNDLE_BANNER}
-              {' — '}
-              <button
-                type="button"
-                className="stalebanner-reload"
-                onClick={() => { window.location.reload(); }}
-              >
-                Reload
-              </button>
-            </span>
-            <button
-              type="button"
-              className="stalebanner-x"
-              aria-label="Dismiss"
-              onClick={() => setDismissedRemoteBuildId(remoteBuildId)}
-            >
-              ×
-            </button>
           </div>
         )}
         {meta?.mock && (
@@ -2255,12 +2097,7 @@ export function App() {
                     fontSize: 12, background: 'none', border: 'none', padding: 0, fontWeight: 400,
                   }}
                   title="Open your install&#8217;s aggregate stats (local only)"
-                  onClick={() => {
-                    const next = flagsAfterInstallSummaryClick();
-                    setInstallPanelOpen(next.installPanelOpen);
-                    setAdminOpen(next.adminOpen);
-                    setT1Open(next.t1Open);
-                  }}
+                  onClick={() => { setAdminOpen(false); setT1Open(false); setInstallPanelOpen(true); }}
                 >
                   <span className="dim">
                     {webRuns.length} run{webRuns.length === 1 ? '' : 's'}
@@ -2309,37 +2146,9 @@ export function App() {
                         className="ghostbtn"
                         title={r.prompt || ''}
                         style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 3, fontSize: 12 }}
-                        onClick={() => {
-                          // SET 48 — open RUN view by run id, unconditionally.
-                          // Missing fields → honest gaps in the run view, never admin/install.
-                          const next = flagsAfterRunEntryClick();
-                          setInstallPanelOpen(next.installPanelOpen);
-                          setAdminOpen(next.adminOpen);
-                          setT1Open(next.t1Open);
-                          setT1({
-                            running: false,
-                            id: r.id,
-                            prompt: r.prompt ?? null,
-                            projectId: r.projectId ?? r.id,
-                            model: r.model ?? null,
-                            events: [],
-                            error: null,
-                          });
-                          void extSendMessage({ action: 'tier1:open', runId: r.id })
-                            .then(() => extSendMessage<Tier1Status>({ action: 'tier1:status' }))
-                            .then(status => { if (status) setT1(status); })
-                            .catch(e => {
-                              setT1(prev => ({
-                                running: false,
-                                id: r.id,
-                                prompt: r.prompt ?? prev?.prompt ?? null,
-                                projectId: r.projectId ?? r.id,
-                                model: r.model ?? prev?.model ?? null,
-                                events: prev?.events ?? [],
-                                error: e instanceof Error ? e.message : String(e),
-                              }));
-                            });
-                        }}
+                        onClick={() => void extSendMessage({ action: 'tier1:open', runId: r.id })
+                          .then(() => { setT1(null); setAdminOpen(false); setInstallPanelOpen(false); setT1Open(true); })
+                          .catch(e => alert(e instanceof Error ? e.message : String(e)))}
                       >
                         #{i + 1} {(r.prompt || r.title).slice(0, 34)}{(r.prompt || r.title).length > 34 ? '…' : ''}
                         <span style={{ color: 'var(--dim)', marginLeft: 6 }}>
@@ -2367,18 +2176,17 @@ export function App() {
             href="#admin"
             onClick={e => {
               e.preventDefault();
-              const next = flagsAfterAdminClick();
-              setInstallPanelOpen(next.installPanelOpen);
-              setAdminOpen(next.adminOpen);
-              setT1Open(next.t1Open);
+              setAdminOpen(true);
+              setT1Open(false);
+              setInstallPanelOpen(false);
             }}
           >admin</a>
           <span>·</span>
           <a href="https://polyformproject.org/licenses/shield/1.0.0" target="_blank" rel="noreferrer">PolyForm Shield 1.0.0</a>
-          {liveVaultVersion ? (
-            <><span>·</span><span className="footver" title="Provider Vault extension version (live)">vault {liveVaultVersion}</span></>
-          ) : meta?.version ? (
+          {meta?.version ? (
             <><span>·</span><span className="footver">{meta.version}</span></>
+          ) : window.__RHA_EXT__?.version ? (
+            <><span>·</span><span className="footver" title="Provider Vault extension version">vault {window.__RHA_EXT__.version}</span></>
           ) : null}
         </div>
       </aside>

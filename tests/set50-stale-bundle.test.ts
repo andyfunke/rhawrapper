@@ -8,8 +8,6 @@ import path from 'node:path';
 import {
   parseWebVersion,
   shouldShowStaleBundleBanner,
-  STALE_BUNDLE_BANNER,
-  STALE_BUNDLE_POLL_MS,
 } from '../web/src/staleBundle';
 import { emitWebVersion } from '../scripts/emit-web-version';
 
@@ -83,19 +81,5 @@ describe('SET 50 wiring contracts', () => {
       'utf8',
     );
     expect(headers).toMatch(/\/version\.json[\s\S]*?must-revalidate/);
-  });
-
-  it('App.tsx polls ~2min and shows the banner copy', () => {
-    const src = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../web/src/App.tsx'),
-      'utf8',
-    );
-    expect(src).toContain('STALE_BUNDLE_POLL_MS');
-    expect(src).toContain('shouldShowStaleBundleBanner');
-    expect(src).toContain('STALE_BUNDLE_BANNER');
-    expect(STALE_BUNDLE_BANNER).toBe('A newer app version is live — reload this tab');
-    expect(STALE_BUNDLE_POLL_MS).toBe(120_000);
-    expect(src).toContain('/version.json');
-    expect(src).toContain('stalebanner');
   });
 });

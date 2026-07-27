@@ -47,15 +47,4 @@ describe('SET 48/49 main surface routing', () => {
       hasActiveJob: true,
     })).toBe('install');
   });
-
-  it('App.tsx wires run-entry clicks through flagsAfterRunEntryClick', async () => {
-    const fs = await import('node:fs');
-    const path = await import('node:path');
-    const src = fs.readFileSync(path.resolve(import.meta.dirname, '../web/src/App.tsx'), 'utf8');
-    expect(src).toContain('flagsAfterRunEntryClick');
-    expect(src).toContain('flagsAfterAdminClick');
-    expect(src).toContain('flagsAfterInstallSummaryClick');
-    // Unconditional open: set flags before / regardless of hydrate outcome.
-    expect(src).toMatch(/flagsAfterRunEntryClick\(\)[\s\S]{0,1200}tier1:open/);
-  });
 });
