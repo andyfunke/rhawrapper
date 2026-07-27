@@ -30,7 +30,39 @@ const METRICS = {
   tokensIn: 1200, tokensOut: 800, avgIn: 300, avgOut: 200, minIn: 100, minOut: 50, maxIn: 500, maxOut: 400,
 };
 
+/** Mutable script phase: 'live' → 'finished' (offscreen up) → 'record-only'
+ * (offscreen torn down — the exact state every finished run lands in later). */
+let phase: 'live' | 'finished' | 'record-only' = 'live';
+
 function scriptedResponse(msg: { action?: string }): unknown {
+  if (phase !== 'live') {
+    switch (msg.action) {
+      case 'tier1:live':
+        return { liveId: null, running: false };
+      case 'tier1:status':
+        if (phase === 'record-only') throw new Error('no offscreen document');
+        return {
+          id: 'X', running: false, hasResult: true, prompt: 'demo prompt', model: 'mock-model',
+          events: EVENTS, metrics: { ...METRICS, live: false }, mode: 'rha',
+          cost: { usdTotal: 0.01 }, error: null,
+        };
+      case 'tier1:record':
+        return {
+          id: 'X', ts: T0, model: 'mock-model', prompt: 'demo prompt', mode: 'rha',
+          events: EVENTS, metrics: { ...METRICS, live: false }, problems: 0,
+          status: 'complete', finalized: true, running: false, cost: { usdTotal: 0.01 },
+        };
+      case 'tier1:runs':
+        return { runs: [{ id: 'X', ts: T0, prompt: 'demo prompt', model: 'mock-model', status: 'complete' }] };
+      case 'tier1:meta':
+        return {
+          unlocked: true, running: false, hasResult: phase === 'finished', vaultVersion: '1.7.35',
+          active: { name: 'mock', type: 'local', model: 'mock-model', mode: 'chat' },
+        };
+      default:
+        return {};
+    }
+  }
   switch (msg.action) {
     case 'tier1:meta':
       return {
@@ -53,6 +85,7 @@ function scriptedResponse(msg: { action?: string }): unknown {
 }
 
 beforeEach(() => {
+  phase = 'live';
   // Node's undici rejects relative URLs; the Tier-2 REST surface is not under
   // test here — serve every /api/* an empty-but-valid response.
   (globalThis as Record<string, unknown>).fetch = async (input: unknown) => {
@@ -120,5 +153,32 @@ describe('SET 57f — mid-run reporting liveness', () => {
     // The screen never lies about liveness: running state shows, no
     // record-missing label for the live epoch.
     expect(screen.queryByText(/run record missing/i)).toBeNull();
+  });
+
+  it('FINISHED run keeps its full log on screen — with and without the offscreen document', async () => {
+    const { container } = render(<App />);
+    // Reach the live state first.
+    await waitFor(() => {
+      expect(container.querySelectorAll('.logrow[class*="tone-"]').length).toBeGreaterThanOrEqual(3);
+    }, { timeout: 5000 });
+
+    // Phase 2 — the run completes; offscreen still up. The log must NOT
+    // vanish, and the done state must render.
+    phase = 'finished';
+    await waitFor(() => {
+      const texts = [...container.querySelectorAll('.logrow')].map(r => r.textContent ?? '');
+      expect(texts.some(t => t.includes('built 1/1 owned files'))).toBe(true);
+      expect(screen.queryByText(/starting…|waiting for first event/i)).toBeNull();
+    }, { timeout: 6000 });
+
+    // Phase 3 — offscreen torn down (every finished run's long-term state).
+    // The viewer must render the complete log from the persisted record.
+    phase = 'record-only';
+    await new Promise(r => setTimeout(r, 2500)); // let polls hit the dead offscreen
+    const texts = [...container.querySelectorAll('.logrow')].map(r => r.textContent ?? '');
+    expect(texts.some(t => t.includes('encoding prompt into feature-coded spec'))).toBe(true);
+    expect(texts.some(t => t.includes('built 1/1 owned files'))).toBe(true);
+    expect(screen.queryByText(/run record missing/i)).toBeNull();
+    expect(screen.queryByText(/starting…/i)).toBeNull();
   });
 });
