@@ -14,7 +14,7 @@
     "start": "tsx src/server/index.ts",
     "build:corpus": "tsx scripts/build-corpus.ts",
     "build:site-stats": "tsx scripts/build-site-stats.ts",
-    "build:web": "npm run build:corpus && npm run build:site-stats && vite build && cp web/dist/index.html web/dist/app.html && tsx scripts/build-webzips.ts && tsx scripts/check-web-identity.ts",
+    "build:web": "npm run build:corpus && npm run build:site-stats && vite build && cp web/dist/index.html web/dist/app.html && tsx scripts/build-webzips.ts && tsx scripts/check-web-identity.ts && tsx scripts/check-web-boot.ts",
     "edge-wait": "tsx scripts/edge-wait.ts",
     "test": "vitest run tests",
     "typecheck": "tsc --noEmit",

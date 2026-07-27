@@ -145,7 +145,7 @@ export function AdminView({
   }, []);
 
   return (
-    <div className="admin-view">
+    <div className="admin-view" data-rha-boot="admin">
       <div className="cardhead" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
         <b style={{ fontSize: 16 }}>Admin</b>
         <button type="button" className="btn ghost" onClick={onClose}>Close</button>

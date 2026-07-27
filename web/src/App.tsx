@@ -12,6 +12,11 @@ import { AdminView } from './AdminView';
 import { InstallStatsPanel } from './InstallStatsPanel';
 import { MetricsGridTable } from './MetricsGridTable';
 import {
+  flagsAfterAdminClick,
+  flagsAfterInstallSummaryClick,
+  flagsAfterRunEntryClick,
+} from './mainSurface';
+import {
   CyclesPerFeatureChart,
   StageTokensChart,
   TokenBurnTimeline,
@@ -966,7 +971,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
   }, [pid, t1, events, priorRunRecords]);
   const dot = <span style={{ color: 'var(--accent)', margin: '0 6px' }}>·</span>;
   return (
-    <div style={{ flex: 1, overflow: 'auto' }}>
+    <div style={{ flex: 1, overflow: 'auto' }} data-rha-boot="run">
       <div className="jobhead">
         <h2>Web compile</h2>
         {t1?.id ? <span className="jid">{t1.id}</span> : null}
@@ -1999,13 +2004,8 @@ export function App() {
   return (
     <div className="shell">
       <aside className="side">
-        {/* SET 47f — brand always links home/about (same-tab). */}
-        <a
-          className="brand"
-          href={aboutHref}
-          title="RHA Wrapper — about"
-          {...(external ? { target: '_blank', rel: 'noreferrer' } : {})}
-        >
+        {/* SET 47f / 49 — brand always links home/about, same-tab only. */}
+        <a className="brand" href={aboutHref} title="RHA Wrapper — about">
           {brandInner}
         </a>
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
@@ -2082,6 +2082,7 @@ export function App() {
           </div>
         )}
         <textarea
+          data-rha-boot="control-prompt"
           value={prompt}
           placeholder={anyBusy
             ? 'Locked — a process is underway. New submissions unlock when it finishes.'
@@ -2135,6 +2136,7 @@ export function App() {
           </details>
         )}
         <button
+          data-rha-boot="control-compile"
           className="primary"
           disabled={busy || anyBusy || !prompt.trim() || (!connectedModel && !meta?.mock && !(!meta && extRt?.active && extRt.unlocked))}
           style={anyBusy ? { opacity: 0.45 } : undefined}
@@ -2170,7 +2172,12 @@ export function App() {
                     fontSize: 12, background: 'none', border: 'none', padding: 0, fontWeight: 400,
                   }}
                   title="Open your install&#8217;s aggregate stats (local only)"
-                  onClick={() => { setAdminOpen(false); setT1Open(false); setInstallPanelOpen(true); }}
+                  onClick={() => {
+                    const next = flagsAfterInstallSummaryClick();
+                    setInstallPanelOpen(next.installPanelOpen);
+                    setAdminOpen(next.adminOpen);
+                    setT1Open(next.t1Open);
+                  }}
                 >
                   <span className="dim">
                     {webRuns.length} run{webRuns.length === 1 ? '' : 's'}
@@ -2219,9 +2226,37 @@ export function App() {
                         className="ghostbtn"
                         title={r.prompt || ''}
                         style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 3, fontSize: 12 }}
-                        onClick={() => void extSendMessage({ action: 'tier1:open', runId: r.id })
-                          .then(() => { setT1(null); setAdminOpen(false); setInstallPanelOpen(false); setT1Open(true); })
-                          .catch(e => alert(e instanceof Error ? e.message : String(e)))}
+                        onClick={() => {
+                          // SET 48 — open RUN view by run id, unconditionally.
+                          // Missing fields → honest gaps in the run view, never admin/install.
+                          const next = flagsAfterRunEntryClick();
+                          setInstallPanelOpen(next.installPanelOpen);
+                          setAdminOpen(next.adminOpen);
+                          setT1Open(next.t1Open);
+                          setT1({
+                            running: false,
+                            id: r.id,
+                            prompt: r.prompt ?? null,
+                            projectId: r.projectId ?? r.id,
+                            model: r.model ?? null,
+                            events: [],
+                            error: null,
+                          });
+                          void extSendMessage({ action: 'tier1:open', runId: r.id })
+                            .then(() => extSendMessage<Tier1Status>({ action: 'tier1:status' }))
+                            .then(status => { if (status) setT1(status); })
+                            .catch(e => {
+                              setT1(prev => ({
+                                running: false,
+                                id: r.id,
+                                prompt: r.prompt ?? prev?.prompt ?? null,
+                                projectId: r.projectId ?? r.id,
+                                model: r.model ?? prev?.model ?? null,
+                                events: prev?.events ?? [],
+                                error: e instanceof Error ? e.message : String(e),
+                              }));
+                            });
+                        }}
                       >
                         #{i + 1} {(r.prompt || r.title).slice(0, 34)}{(r.prompt || r.title).length > 34 ? '…' : ''}
                         <span style={{ color: 'var(--dim)', marginLeft: 6 }}>
@@ -2249,9 +2284,10 @@ export function App() {
             href="#admin"
             onClick={e => {
               e.preventDefault();
-              setAdminOpen(true);
-              setT1Open(false);
-              setInstallPanelOpen(false);
+              const next = flagsAfterAdminClick();
+              setInstallPanelOpen(next.installPanelOpen);
+              setAdminOpen(next.adminOpen);
+              setT1Open(next.t1Open);
             }}
           >admin</a>
           <span>·</span>
