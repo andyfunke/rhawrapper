@@ -24168,7 +24168,8 @@ async function wh(e) {
 				}), d = bh(t, s), f = !1;
 				for (let t of o) {
 					let o = gh(O, t, s);
-					if (!o.ok && a > 1) {
+					if (!o.ok && a > 1) if (o.reason === "world unchanged") L("rha", t, `relay instance ${a} proceeding on fresh entropy (world unchanged, salted temps)`);
+					else {
 						L("rha", t, `relay skipped: ${o.reason ?? "blocked"}`);
 						continue;
 					}

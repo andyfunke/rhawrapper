@@ -3295,8 +3295,18 @@ export async function runTier1Job(opts: {
         for (const fid of stalledIds) {
           const gate = mayReenter(failureStack, fid, nowWorld);
           if (!gate.ok && instance > 1) {
-            emit('rha', fid, `relay skipped: ${gate.reason ?? 'blocked'}`);
-            continue;
+            // SET 67a — instances are SALTED (fresh temps per instance), so a
+            // world-unchanged retry is a deliberate decorrelated draw, not a
+            // variance retry; only cap exhaustion hard-skips. The metaloop
+            // keeps the hard world gate. (Run d9752e89: three features
+            // stranded at 5/6 by this skip.)
+            if (gate.reason === 'world unchanged') {
+              emit('rha', fid,
+                `relay instance ${instance} proceeding on fresh entropy (world unchanged, salted temps)`);
+            } else {
+              emit('rha', fid, `relay skipped: ${gate.reason ?? 'blocked'}`);
+              continue;
+            }
           }
           const feature = ordered.find(f => f.id === fid);
           const frozenContent = feature ? frozenByFeature.get(fid) : undefined;

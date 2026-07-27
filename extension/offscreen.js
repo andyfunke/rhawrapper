@@ -506,7 +506,15 @@ function pushProviderEvent(message) {
  * into the pipeline event log so a blocked/misconfigured OS notification
  * shows up in the run instead of vanishing.
  */
+// SET 67b — burst dedupe: identical notifications within 3s collapse to one
+// (run d9752e89: ~46% of all log events were notify bookkeeping).
+const notifyDedup = { key: '', at: 0 };
 function notifyViaServiceWorker(title, message) {
+  const key = `${title} ${message || ''}`;
+  const now = Date.now();
+  if (key === notifyDedup.key && now - notifyDedup.at < 3000) return;
+  notifyDedup.key = key;
+  notifyDedup.at = now;
   void chrome.runtime.sendMessage({ action: 'tier1:notify', title, message })
     .then(r => { if (r?.log) pushProviderEvent(r.log); })
     .catch(e => pushProviderEvent(`notify(sw): FAILED ${e instanceof Error ? e.message : String(e)}`));
