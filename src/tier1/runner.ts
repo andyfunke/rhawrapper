@@ -270,6 +270,10 @@ export interface Tier1Metrics {
   testRhaSubstrateFixes: number;
   testRhaDraws: number;
   irSurgeriesInRha: number;
+  /** SET 70 — dropped-at-fill cases re-enqueued for the warm-world case-relay,
+   * and how many it recovered into the frozen contract. */
+  reEnqueuedCases: number;
+  recoveredCases: number;
   errorsTotal: number;
   errorsParse: number;
   errorsConformance: number;
@@ -419,6 +423,7 @@ export async function runTier1Job(opts: {
     candidatesDrawn: 0, candidatesAccepted: 0,
     fillCandidatesDrawn: 0, repairCandidatesDrawn: 0, salvagedCases: 0,
     sickRedCases: 0, testRhaSubstrateFixes: 0, testRhaDraws: 0, irSurgeriesInRha: 0,
+    reEnqueuedCases: 0, recoveredCases: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
@@ -448,6 +453,14 @@ export async function runTier1Job(opts: {
   const provenance: CaseProvenance[] = [];
   const log: Tier1Event[] = [];
   const deferred: CapabilityHit[] = [];
+  // SET 70 — a fill drop is a scheduling decision made too early: dropped
+  // cases are RE-ENQUEUED and re-prosecuted at end-of-run when the world is
+  // warmest (all siblings frozen, impls built, lessons banked). Final drops
+  // only happen after the warm retry — preserving the lineage message shape.
+  const endOfRunCaseStack: {
+    featureId: string; name: string; kind: IRCaseGen['kind']; reason: string;
+  }[] = [];
+  const END_OF_RUN_STACK_CAP = 8;
   // SET 34 — claim-bound evidence lines (also mirrored onto log events).
   const evidence: string[] = [];
   // SET 43e — healed edit shapes for handler-candidate promotion (≥3).
@@ -1025,7 +1038,14 @@ export async function runTier1Job(opts: {
           try {
             const fixed = await opts.llm.fixTestCases(
               spec, feature, req, [], trialParts.imports,
-              { temperature: temp, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length }, rescue: true },
+              {
+                temperature: temp,
+                candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length },
+                rescue: true,
+                // SET 70 disclosure — rescue draws are labeled as such in the
+                // llm-call log line, never disguised as plain fills.
+                purpose: `rescue fill: "${p.name}"`,
+              },
             );
             body = fixed.cases[0]?.body ?? '';
           } catch { continue; }
@@ -1044,6 +1064,12 @@ export async function runTier1Job(opts: {
           emit('ir', feature.id,
             `case "${p.name}" filled by model (single-target rescue, candidate t=${temp})`);
           break;
+        }
+        // SET 70 disclosure — a failed rescue names its outcome; silence is
+        // how call volume becomes unexplained.
+        if (!have.has(p.name)) {
+          emit('ir', feature.id,
+            `single-target rescue exhausted for "${p.name}" (${PERMUTATION_TEMPS.length} draws, none accepted)`);
         }
       }
       missing = plan.cases.filter(p => !have.has(p.name));
@@ -1290,8 +1316,21 @@ export async function runTier1Job(opts: {
         fillCandBatch.get(m.name) ?? 0,
         fillFallBatch.get(m.name) ?? 0,
       );
-      problems.push(`${feature.id}: ${msg}`);
-      emit('ir', feature.id, msg);
+      // SET 70 — re-enqueue instead of dropping; the end-of-run case-relay
+      // gets the warm-world shot. No suite runner → the relay could never
+      // adjudicate adoption, so keep the classic drop. Overflow ditto.
+      if (opts.runSuite && endOfRunCaseStack.length < END_OF_RUN_STACK_CAP) {
+        endOfRunCaseStack.push({
+          featureId: feature.id, name: m.name, kind: m.kind as IRCaseGen['kind'],
+          reason: msg.replace(/^planned case "[^"]*" /, ''),
+        });
+        metrics.reEnqueuedCases++;
+        emit('ir', feature.id,
+          `planned case "${m.name}" re-enqueued to end-of-run stack (${fillDraws.get(m.name) ?? 0} cold draws spent — warm retry pending)`);
+      } else {
+        problems.push(`${feature.id}: ${msg}`);
+        emit('ir', feature.id, msg);
+      }
     }
 
     if (!trialParts.cases.length) {
@@ -3393,6 +3432,98 @@ export async function runTier1Job(opts: {
             }
             emit('auth', fid, 'relay metaloop converged');
           }
+        }
+      }
+    }
+
+    // ── SET 70 — case-relay: warm-world refill of re-enqueued cases ──────
+    // Every sibling suite is frozen and every impl is built; the cases that
+    // failed to fill against a cold world get single-target draws now.
+    // Adoption is conservative: the candidate must be red-vs-stubs (not
+    // vacuous) AND green against the current artifact; otherwise final drop
+    // with the original lineage-parseable message.
+    if (endOfRunCaseStack.length) {
+      emit('rha', null,
+        `case-relay: ${endOfRunCaseStack.length} re-enqueued case(s) — warm-world refill`);
+      for (const entry of endOfRunCaseStack) {
+        bail();
+        const feature = ordered.find(f => f.id === entry.featureId);
+        const featParts = feature ? irPartsByFeature.get(feature.id) : null;
+        const frozen0 = feature ? frozenByFeature.get(feature.id) : null;
+        let adopted = false;
+        if (feature && featParts && frozen0 != null && !parked.has(feature.id)) {
+          try {
+            for (let ci = 0; ci < PERMUTATION_TEMPS.length && !adopted; ci++) {
+              const temp = PERMUTATION_TEMPS[ci]!;
+              metrics.permutationDraws++;
+              metrics.permCandidates++;
+              metrics.candidatesDrawn++;
+              metrics.fillCandidatesDrawn++;
+              const fixed = await opts.llm.fixTestCases(
+                spec, feature,
+                [{
+                  name: entry.name, kind: entry.kind,
+                  errors: [
+                    'End-of-run refill: siblings are frozen and implementations are built.',
+                    'Write the COMPLETE case body now — assert observable behavior.',
+                  ],
+                }],
+                [], featParts.imports,
+                {
+                  temperature: temp,
+                  candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length },
+                  rescue: true,
+                  purpose: `case-relay: ${feature.id}`,
+                },
+              );
+              let body = fixed.cases[0]?.body ?? '';
+              if (!body.trim()) continue;
+              const syn = caseSyntaxErrors([{ name: entry.name, body }])[0];
+              if (syn) {
+                const healedBody = healCaseBody(body, syn.error);
+                if (healedBody) { body = healedBody.body; metrics.mechanicalFixes++; }
+              }
+              if (!acceptCaseBody(body)) continue;
+              const newCase: IRCaseGen = {
+                name: entry.name, kind: entry.kind, body,
+                clade: classifyCaseClade({ name: entry.name, kind: entry.kind, body }),
+              };
+              const nextParts = { imports: featParts.imports, cases: [...featParts.cases, newCase] };
+              const asm = assembleTestFile(feature, nextParts.imports, nextParts.cases);
+              const content2 = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
+              if (validateSuiteShape(content2).length || suiteSyntaxError(content2)) continue;
+              // Vacuous guard: the new case must be RED against stubs.
+              const brRun2 = await opts.runSuite!(stubArtifact(spec), { path: feature.testFile, content: content2 });
+              const caseRed = brRun2.crashed
+                ? false
+                : brRun2.failures.some(f => f.name.includes(entry.name));
+              if (!caseRed) {
+                emit('rha', feature.id,
+                  `case-relay: "${entry.name}" candidate vacuous vs stubs — rejected`);
+                continue;
+              }
+              // Adoption trial against the real artifact.
+              const r2 = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: content2 });
+              if (r2.crashed || r2.failures.some(f => f.name.includes(entry.name))) continue;
+              irPartsByFeature.set(feature.id, nextParts);
+              frozenByFeature.set(feature.id, content2);
+              const ix = frozenTests.findIndex(t => t.path === feature.testFile);
+              if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content: content2 };
+              metrics.recoveredCases++;
+              adopted = true;
+              emit('rha', feature.id,
+                `case-relay: case "${entry.name}" recovered at end-of-run (warm world, candidate t=${temp})`);
+            }
+          } catch (e) {
+            emit('rha', entry.featureId,
+              `case-relay draw failed: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+        if (!adopted) {
+          // Final drop — original lineage-parseable message shape.
+          problems.push(`${entry.featureId}: planned case "${entry.name}" ${entry.reason}`);
+          emit('rha', entry.featureId,
+            `case-relay: case "${entry.name}" final drop — ${entry.reason}`);
         }
       }
     }

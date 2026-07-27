@@ -30,6 +30,8 @@ export interface RunReportMetrics {
   testRhaSubstrateFixes?: number;
   testRhaDraws?: number;
   irSurgeriesInRha?: number;
+  reEnqueuedCases?: number;
+  recoveredCases?: number;
   errorsTotal?: number;
   errorsParse?: number;
   errorsConformance?: number;
@@ -165,6 +167,8 @@ export function RunReport({ metrics, costUsd }: {
           <Row label="fill draws (IR)" value={fmt(m.fillCandidatesDrawn)} />
           <Row label="accepted as fills" value={fmt(m.candidatesAccepted)} tone="ok" />
           <Row label="salvaged from losers" value={fmt(m.salvagedCases)} tone="ok" />
+          <Row label="re-enqueued (warm retry)" value={fmt(m.reEnqueuedCases)} />
+          <Row label="recovered at end-of-run" value={fmt(m.recoveredCases)} tone="ok" />
           <Row label="acceptance (all layers)" value={pct(acceptance)} />
           <Row label="avg iterations / node" value={avgIterations} />
         </Group>

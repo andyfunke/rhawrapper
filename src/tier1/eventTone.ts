@@ -54,6 +54,11 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'test-rha-redraw': 'yellow',
   'test-rha-sick': 'friction',
   'test-rha-drop': 'dim',
+  // SET 70 — end-of-run case-relay.
+  'case-reenqueued': 'friction',
+  'case-recovered': 'green',
+  'case-relay-op': 'yellow',
+  'case-final-drop': 'dim',
 
   // YELLOW — operational
   'llm-call': 'yellow',
@@ -272,6 +277,11 @@ export function classifyEventKind(input: {
   if (/^test-rha: case ".*" redrawn at freeze-gate/.test(m)) return 'test-rha-redraw';
   if (/^test-rha: case ".*" dropped at freeze-gate/.test(m)) return 'test-rha-drop';
   if (/^test-rha: \d+ sick-red/.test(m)) return 'test-rha-sick';
+  if (/re-enqueued to end-of-run stack/.test(m)) return 'case-reenqueued';
+  if (/rescue exhausted for/.test(m)) return 'case-reenqueued';
+  if (/^case-relay: case ".*" recovered at end-of-run/.test(m)) return 'case-recovered';
+  if (/^case-relay: case ".*" final drop/.test(m)) return 'case-final-drop';
+  if (/^case-relay: /.test(m)) return 'case-relay-op';
   if (/suite re-frozen after (quarantine|surgery)/i.test(m)) return 'surgery-refrozen';
   // hyphenated "un-parked" and compact "unparked"
   if (/^un-?parked —/.test(m)) return 'unparked';

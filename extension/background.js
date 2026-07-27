@@ -628,6 +628,7 @@ const REPORT_COUNTER_KEYS = [
   'candidatesDrawn', 'candidatesAccepted',
   'fillCandidatesDrawn', 'repairCandidatesDrawn', 'salvagedCases',
   'sickRedCases', 'testRhaSubstrateFixes', 'testRhaDraws', 'irSurgeriesInRha',
+  'reEnqueuedCases', 'recoveredCases',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',

@@ -109,6 +109,10 @@ Runner: capture before/after diffs of every IR-case surgery win and entropy-rese
 **64d — runtime trace page (value provenance for semantic findings):** we own the sandbox — during the measure of a failing case, wrap the tested exports with a capture shim recording arguments and return/thrown values at the symbol boundary (bounded depth, serialized, ~400-char cap, deterministic ordering). Inject as a `trace` page in the repair dossier for semantic-procedure classes (assertion|*, throw-mismatch, catalog-drift). This converts semantic repair from "reconstruct intent from spec" into "map these inputs to that output" — a LOCAL transformation, the small-model sweet spot. 0 tok to produce. Evidence: run d9752e89's UNCOVERED cluster is entirely semantic; the LLM already healed semantic findings when conditions were right (F6 pass 1, F8 pass 7) — conditioning, not capability, is the variable.
 **64c — flawed-exhibit page (Andy, 2026-07-27):** repair draws currently see NO impl source (`ownedFiles: []`; no impl page in repair superbuffer). Add a deterministic exhibit page to EVERY repair-stage assembly: the enclosing NODE span at the failure position (statement/function; line minimum; ~300-char cap) — position-bearing classes via parser walk-up from coordinates; assertion classes fall back to the span (or provable absence) of the symbol under test from the classKey. Page header framing verbatim: `flawed exhibit — evidence of the defect, not a base to patch; produce the correct node from the contract` (anti-anchoring; rewrite-from-contract doctrine intact). Applies to L2 AND L3 draws; exhibit hash recorded in metasupercache candidate records for tighter diff clustering.
 
+### SET 66 — SHIPPED in 1.7.43 · SET 67 — SHIPPED in 1.7.44
+
+66: sick-red partition ladder at the freeze gate (scaffold-wire before born-red; longest-match case attribution; suite-side L1 → one guided redraw → honest gate drop; `irSurgeriesInRha` metered, target 0; 66b: scaffold-wire on EVERY re-freeze — the fix-three-times churn root). 67: relay instances 2–3 proceed on salted fresh entropy with disclosure (hard world-gate retained for the metaloop); notify bursts deduped (3s window). Fixture-proven; 625 tests green. Original enumerations below retained for audit.
+
 ### SET 66 — test-RHA at freeze (Andy, 2026-07-27: "tests literally equal code — apply RHA to them, immediately after construction, never after the artifact exists")
 
 Shift IR-case surgery LEFT into the freeze gate; the frozen contract becomes actually frozen.
@@ -130,6 +134,14 @@ Shift IR-case surgery LEFT into the freeze gate; the frozen contract becomes act
 **Grammar:** invariant taxonomy generalizing the 5 clade templates (existence/shape, roundtrip, idempotence, determinism, boundary, rejection, ordering, referential-integrity, error-contract, state-transition, uses-dep). Parseable skeletons with typed holes; deterministic conditional gates (case kind + signatures + spec tokens) choose the invariant set, fixture/mutation-verified and frozen; LLM fills holes only (K=1, per-hole conformance). Born-red vacuousness becomes a hole-level deterministic check. Schemad:freeform becomes IR-side layer attribution.
 **Shell-lock:** build emits the impl file frame (imports, export declarations, signatures) deterministically from stubs; model draws bodies only into the frame. Kills duplicate-declaration and parse-poison classes structurally.
 Acceptance for both: zero `unparseable at "(empty)"` drops and zero program-parse regressions on the Wikipedia-clone replay fixtures.
+
+### SET 69 — scanner behavior/binding split (Andy, 2026-07-27: "does this really require Redis")
+
+The SET 44 capability scanner over-excludes: an infrastructure noun anywhere in a spec item excludes the WHOLE item, including its pure-logic behavioral core. Run d9752e89 line 50: a sliding-window rate limit (deterministic counter + clock — maximally testable) excluded as "requires redis" while F10 tested the same algorithm from other lines.
+
+1. For infra-noun hits (`redis`, `postgres`/`database`, `network` where the behavior is protocol-independent): excise the BINDING clause (connection, persistence, env), keep the BEHAVIORAL invariant, re-emit as a partial exclusion + a testable line tagged with the simulated-dependency clade (in-memory store, injectable clock). Browser-truth exclusions (computed-style, real network I/O, favicon serving) remain whole-line — those are honest.
+2. New clade: `rate-window` / time-boundary invariants with injected-clock scaffolding (pre-grammar version; SET 65's gate taxonomy absorbs it as a skeleton production).
+3. Acceptance: Wikipedia replay — line 50 yields a frozen, red-for-the-right-reason sliding-window case with a fake clock; lines 99/125/126 stay excluded.
 
 ### SET 68 — judgment gates (Andy, 2026-07-27: "judgment calls can be surfaced to the user; opt-out is the non-default toggle")
 

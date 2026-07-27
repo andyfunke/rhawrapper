@@ -89,6 +89,7 @@ export const REPORT_COUNTER_KEYS = [
   'candidatesDrawn', 'candidatesAccepted',
   'fillCandidatesDrawn', 'repairCandidatesDrawn', 'salvagedCases',
   'sickRedCases', 'testRhaSubstrateFixes', 'testRhaDraws', 'irSurgeriesInRha',
+  'reEnqueuedCases', 'recoveredCases',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
@@ -886,6 +887,8 @@ const GRID_SPEC: {
       { key: 'candidatesDrawn', label: 'Candidates drawn (all layers)', format: 'int' },
       { key: 'candidatesAccepted', label: 'Accepted as fills', format: 'int', tone: 'ok' },
       { key: 'salvagedCases', label: 'Salvaged from losers', format: 'int', tone: 'ok' },
+      { key: 'reEnqueuedCases', label: 'Re-enqueued (warm retry)', format: 'int' },
+      { key: 'recoveredCases', label: 'Recovered at end-of-run', format: 'int', tone: 'ok' },
     ],
   },
   {
