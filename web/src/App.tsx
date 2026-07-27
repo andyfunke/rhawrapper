@@ -1928,11 +1928,10 @@ export function App() {
   return (
     <div className="shell">
       <aside className="side">
-        {meta?.canonical ? (
-          <a className="brand" href="/landing.html" title="RHA Wrapper — about">{brandInner}</a>
-        ) : (
-          <div className="brand brand-inert" title="RHA Wrapper">{brandInner}</div>
-        )}
+        {/* SET 53 / 47f — brand always links home/about, same-tab only. */}
+        <a className="brand" href={aboutHref} title="RHA Wrapper — about">
+          {brandInner}
+        </a>
         <p className="tag">prompt → frozen IR → build → RHA. Deterministically verified.</p>
         {showExtBanner && (
           <div className="extbanner" role="status">
