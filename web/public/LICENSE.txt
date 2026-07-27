@@ -1,5 +1,5 @@
 RHA Wrapper
-Copyright (c) 2026 Andy Funke — https://rha.software
+Copyright (c) 2026 rha.software (the RHA Wrapper author)
 
 This work — its source code, documentation, and original design assets
 (including the hypercube logo) — is source-available under the
@@ -17,7 +17,7 @@ you cannot cross: you may not offer RHA Wrapper itself as a competing product.
 Commercial exceptions: see COMMERCIAL-LICENSE.md or email info@rha.software.
 
 Suggested attribution:
-  "RHA Wrapper" by Andy Funke (https://rha.software), PolyForm Shield 1.0.0.
+  "RHA Wrapper" by the RHA Wrapper author (https://rha.software), PolyForm Shield 1.0.0.
 
 --------------------------------------------------------------------------------
 Third-party assets (NOT covered by this license — they keep their own terms):

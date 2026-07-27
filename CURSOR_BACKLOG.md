@@ -1,6 +1,6 @@
 # RHA Wrapper — Cursor Instructions (ACTIVE) — Execution epoch 2026-07-26H
 
-Shipped and pruned: sets 1–28, 29a/b/c, 30, 31a/b/c, 31d (planner + cross-run corpus compounding), 31e, 32, 33, 34 (report evidence), 35a–e, 36a–g, 37a–i (repair relay, solution strata, mock-API mechanical, empty-draw, superbuffer pages, ideation entropy, failure stack, tone map, continue-project), 38a–d (program-parse gate, ddmin, parse-poison loop, planner-bypass), 39a–c (total error catalog), R1/R2/R3/R4, SET 40 (CSP parse-gate fail-open + sandbox probe, born-red, build-failed, vitest harness surface, adaptive desync/hang evidence, concept 3-sentence tune), SET 41 (loud persist + clone-safe records + viewer honesty). Live-verified through vault 1.7.21; **1.7.22 ships SET 41**. Doctrine (substrate first; LLM = permutation supplier, algorithm selects; free draw last; prompt = intent oracle) remains binding.
+Shipped and pruned: sets 1–28, 29a/b/c, 30, 31a/b/c, 31d (planner + cross-run corpus compounding), 31e, 32, 33, 34 (report evidence), 35a–e, 36a–g, 37a–i (repair relay, solution strata, mock-API mechanical, empty-draw, superbuffer pages, ideation entropy, failure stack, tone map, continue-project), 38a–d (program-parse gate, ddmin, parse-poison loop, planner-bypass), 39a–c (total error catalog), R1/R2/R3/R4, SET 40 (CSP parse-gate fail-open + sandbox probe, born-red, build-failed, vitest harness surface, adaptive desync/hang evidence, concept 3-sentence tune), SET 41 (loud persist + clone-safe records + viewer honesty), SET 42b/d/e (edge-wait challenge+asset coherence, `/assets/*` no SPA HTML + immutable headers + Pages Function guard, landing ethos/name scrub + build identity guard; LICENSE.txt copyright = `rha.software (the RHA Wrapper author)`). Live-verified through vault 1.7.22; **1.7.23 ships SET 42 code**. Doctrine (substrate first; LLM = permutation supplier, algorithm selects; free draw last; prompt = intent oracle) remains binding.
 
 ## A. Version bump — standing duty
 Any change under `extension/`, `web/`, `src/tier1/`, `src/core/`: bump `extension/manifest.json` patch version.
@@ -12,10 +12,16 @@ At every manifest bump, BEFORE deploy: commit the working tree and tag `vault-<v
 1. Bundle-reachable code changed → `npx vite build --config vite.tier1.config.ts` (abort on failure).
 2. `npm run build:web`
 3. `npx wrangler pages deploy --branch main --commit-dirty=true`
-4. Edge-wait: `until curl -s "https://rha.software/api/extension.zip?v=$(uuidgen)" -o /tmp/rha-ext.zip && unzip -p /tmp/rha-ext.zip manifest.json | grep -q '"<NEW VER>"'; do sleep 4; done`
+4. Edge-wait: `npx tsx scripts/edge-wait.ts <NEW VER>` (zip version + no challenge bootstrap on `/app` + every hashed asset MIME-coherent + dead `/assets/x-deadbeef.js` → 404 no-store)
 5. Atomic replace: unzip → `~/rha-provider-vault.new`, verify version, `mv` swap, delete old.
 6. Andy ⟳'s the card — never mid-run.
 
 ---
 
-_(No active SET items. Append the next set below when ready.)_
+## SET 42a — OPEN: Bot Fight Mode still injecting challenge bootstrap
+
+**Status.** Code for 42b/d/e is in 1.7.23. Live `/app` HTML still contains `window.__CF$cv$params` + `/cdn-cgi/challenge-platform` — Edge remains broken until the zone challenge is off. Wrangler OAuth / CF MCP tokens lack `Zone Bot Management` / zone settings write (API 10000). Dashboard was opened at Security → Bots.
+
+**Andy (one click):** Cloudflare dashboard → `rha.software` → Security → Bots → **Bot Fight Mode = Off** (and disable JS detections if shown separately). Whole zone — site is static/public. Then verify: `curl -s https://rha.software/app | grep -E '__CF\$cv\$params|challenge-platform'` → empty. Re-run `npx tsx scripts/edge-wait.ts 1.7.23` if deploy already landed; vault swap + ⟳ after green.
+
+**42c** stays conditional (only if Edge still fails after challenge is gone with a JS exception in `index-*.js`).

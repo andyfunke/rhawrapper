@@ -11,3 +11,28 @@
 /api/extension/meta
   Content-Type: application/json
   Cache-Control: public, max-age=0, must-revalidate
+
+# SET 42d — hashed build assets are content-addressed; cache forever.
+# Missing /assets/* must NOT be answered by the SPA (see functions/assets/).
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# HTML shells must revalidate — a stale shell pointing at old hashes is fine
+# (old-coherent), but mid-window poison must not stick.
+/
+  Cache-Control: no-store
+
+/app
+  Cache-Control: no-store
+
+/app.html
+  Cache-Control: no-store
+
+/index.html
+  Cache-Control: no-store
+
+/landing
+  Cache-Control: no-store
+
+/landing.html
+  Cache-Control: no-store

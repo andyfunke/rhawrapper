@@ -816,12 +816,18 @@ if (fs.existsSync(webDist)) {
   app.use(express.static(webDist, { index: false }));
   // Also serve public HTML that vite copies / that lives beside dist.
   app.use(express.static(path.join(ROOT, 'web', 'public')));
+  // SET 42d — SPA fallback must NEVER answer under /assets/* (poisoned
+  // browser caches of text/html at hashed .js URLs). Missing assets 404.
   app.use((req, res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api/')) {
-      sendSpaIndex(res);
-    } else {
+    if (req.method !== 'GET' || req.path.startsWith('/api/')) {
       next();
+      return;
     }
+    if (req.path === '/assets' || req.path.startsWith('/assets/')) {
+      res.status(404).setHeader('Cache-Control', 'no-store').type('text').send('Not Found');
+      return;
+    }
+    sendSpaIndex(res);
   });
 } else if (bundleFreshness.stale) {
   app.get(['/', '/index.html'], (_req, res) => {
