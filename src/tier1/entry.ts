@@ -15,8 +15,15 @@ export type { Tier1Event, Tier1Result, Tier1Gates } from './runner';
 export { fetchCorpus, DEFAULT_CORPUS_BASE } from './corpus';
 export type { Corpus, CorpusManifest } from './corpus';
 export { buildRepo, buildRepoZip, repoToZip } from './exportRepo';
-export { buildTestProgram, makeEvalSuiteRunner } from './testExec';
-export type { SuiteRunner, SuiteRunResult } from './testExec';
+export {
+  buildTestProgram,
+  makeEvalSuiteRunner,
+  setProgramParseProbe,
+  GATE_UNAVAILABLE,
+  vetProgramParseAfterWriteAsync,
+  programParseErrorAsync,
+} from './testExec';
+export type { SuiteRunner, SuiteRunResult, ProgramParseProbe } from './testExec';
 export { LocalLlmClient } from '../core/localLlm';
 export type { FeatureSpec, GeneratedFile, LlmClient } from '../core/types';
 export { HARNESS_CONTRACT_SYSTEM, composeEncodePrompt } from '../core/prompts';

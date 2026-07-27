@@ -167,3 +167,63 @@ export function recoveredAfterMessage(ms: number): string {
 export function watchdogMayCancel(): false {
   return false;
 }
+
+// ---------------------------------------------------------------------------
+// SET 40h — adaptive per-stage quiet probe + hang forensics helpers
+// ---------------------------------------------------------------------------
+
+/** Floor for most stages (build/ir/repair/…). */
+export const STAGE_QUIET_FLOOR_MS = 45_000;
+/** Encode keeps the historical 90s floor (longer prompts). */
+export const ENCODE_QUIET_FLOOR_MS = 90_000;
+/** Breather before the first HTTP call of a new stage (finalize-race probe). */
+export const STAGE_TRANSITION_SPACING_MS = 250;
+/** Samples required before hang lines use stage median. */
+export const HANG_MEDIAN_MIN_SAMPLES = 3;
+
+export type LlmStageOp =
+  | 'encode'
+  | 'ir'
+  | 'build'
+  | 'repair'
+  | 'fixStub'
+  | 'vanilla'
+  | 'referee'
+  | 'concept';
+
+export function stageQuietProbeFloor(op: string): number {
+  return op === 'encode' ? ENCODE_QUIET_FLOOR_MS : STAGE_QUIET_FLOOR_MS;
+}
+
+/**
+ * Quiet-probe threshold for a stage: max(floor, 3× stageMedian).
+ * No median yet → stage floor (encode 90s, others 45s).
+ */
+export function adaptiveQuietProbeMs(
+  op: string,
+  stageMedianMs: number | null | undefined,
+): number {
+  const floor = stageQuietProbeFloor(op);
+  if (
+    stageMedianMs == null
+    || !Number.isFinite(stageMedianMs)
+    || stageMedianMs <= 0
+  ) {
+    return floor;
+  }
+  return Math.max(floor, 3 * stageMedianMs);
+}
+
+export type HangResolved = 'reissue' | 'completed' | 'cancelled';
+
+/** Bounded hang evidence line — SET 40h / 34 admission. */
+export function formatHangEvidenceLine(
+  stage: string,
+  target: string,
+  durationMs: number,
+  resolved: HangResolved,
+): string {
+  const t = Math.max(1, Math.round(Math.max(0, durationMs) / 1000));
+  const tgt = (target || stage).replace(/\s+/g, ' ').trim().slice(0, 64);
+  return `hang: ${stage}:${tgt} stalled ${t}s (resolved: ${resolved})`;
+}

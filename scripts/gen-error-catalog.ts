@@ -225,6 +225,8 @@ const HARNESS: ErrorCatalogSpec[] = [
   { id: 'harness-empty-draw', pattern: 'unparseable at "\\(empty\\)"|unparseable:.*at "\\(empty\\)"|^\\(empty\\)$', stratum: 'mechanical-first', classKey: 'empty-draw', source: 'harness', fixture: 'dropped — unparseable: Unexpected end of input at "(empty)"' },
   { id: 'harness-provider-desync', pattern: 'provider desync|desync:|model returned empty', stratum: 'mechanical-first', classKey: 'empty-draw', source: 'harness', fixture: 'model returned empty' },
   { id: 'harness-boundary-fault', pattern: 'boundary-fault|seam (?:fault|mismatch)', stratum: 'mechanical-first', classKey: 'boundary-fault|$0', source: 'harness', fixture: 'boundary-fault seam mismatch' },
+  // SET 40e — micro-harness missing vitest surface (.each/.skip/.call) before generic is-not-a-function.
+  { id: 'harness-vitest-surface', pattern: '_vitest\\.(?:it|test|describe)\\.call\\(\\.\\.\\.\\) is not a function|(?:it|test|describe)\\.(?:each|skip|todo|only) is not a function|_vitest\\.(?:it|test|describe)\\.(?:each|skip|todo|only)', stratum: 'mechanical-first', classKey: 'harness-vitest-surface', source: 'harness', fixture: '_vitest.it.call(...) is not a function' },
 ];
 
 /** First-match order: harness → assertion → v8-syntax → v8-runtime → typescript. */

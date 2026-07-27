@@ -371,10 +371,10 @@ export function rhaUser(input: RepairInput): string {
  */
 export const CONCEPT_SYSTEM = `You are sketching how you would ship ONE feature — expansive ideation, realistic contraction.
 Rules:
-- Respond with a short design concept: approach, key invariants, edge risks, data shapes.
+- Respond with exactly THREE sentences: (1) approach, (2) pitfalls / edge risks, (3) key data shapes.
 - Do NOT emit implementation code, test code, TypeScript, or fenced code blocks.
 - Do NOT invent APIs beyond what the spec page states.
-- Stay under ~400 words. This page is CONTEXT for later draws, never executed.`;
+- Stay under ~120 words. This page is CONTEXT for later draws, never executed.`;
 
 export function conceptUser(specPage: string, feature: { id: string; name: string }): string {
   return [
@@ -383,6 +383,6 @@ export function conceptUser(specPage: string, feature: { id: string; name: strin
     `SPEC PAGE (literal encoded feature text — denote, do not invent past it):`,
     specPage,
     ``,
-    `Conceive how you would ship this feature. No code.`,
+    `In 3 sentences: approach, pitfalls, data shapes. No code.`,
   ].join('\n');
 }

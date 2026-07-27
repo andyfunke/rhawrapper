@@ -36,9 +36,15 @@ import {
   probeWholeArtifactEval,
   suiteSyntaxError,
   vetArtifactWrites,
-  vetProgramParseAfterWrite,
+  vetProgramParseAfterWriteAsync,
 } from './testExec';
 import type { SuiteRunner } from './testExec';
+import {
+  formatBornRedEvent,
+  scoreBornRed,
+  stubArtifact,
+  VACUOUS_CASE_FINDING,
+} from './bornRed';
 import {
   countMatchingTemplatesForPlan,
   encodeOutputCanonical,
@@ -334,6 +340,8 @@ export async function runTier1Job(opts: {
 }): Promise<Tier1Result> {
   const gates = { ...TIER1_DEFAULT_GATES, ...opts.gates };
   const startedAt = Date.now();
+  /** SET 40a — emit parse-gate CSP skip at most once per run (dim). */
+  let parseGateUnavailableEmitted = false;
   const metrics: Tier1Metrics = {
     elapsedMs: 0, passesTotal: 0, passesPerFeature: {},
     repairDraws: 0, freshDraws: 0, irSurgeries: 0, irGenAttempts: 0,
@@ -393,6 +401,11 @@ export async function runTier1Job(opts: {
       passesPerFeature: { ...metrics.passesPerFeature },
       elapsedMs: Date.now() - startedAt,
     });
+  };
+  const noteParseGateUnavailable = (phase: Tier1Event['phase'], featureId: string | null) => {
+    if (parseGateUnavailableEmitted) return;
+    parseGateUnavailableEmitted = true;
+    emit(phase, featureId, 'parse-gate unavailable (CSP) — check skipped');
   };
   /** SET 34 — record claim-bound evidence and mirror onto the event log. */
   const noteEvidence = (
@@ -841,6 +854,20 @@ export async function runTier1Job(opts: {
     }
 
     if (fixtureContent) {
+      // SET 40d — born-red on fixture freezes too (when a suite runner exists).
+      if (opts.runSuite) {
+        const brRun = await opts.runSuite(
+          stubArtifact(spec),
+          { path: feature.testFile, content: fixtureContent },
+        );
+        const br = scoreBornRed(brRun);
+        emit('ir', feature.id, formatBornRedEvent(br));
+        if (!br.isRed) {
+          emit('ir', feature.id,
+            'born-red: all-vacuous fixture suite — freeze refused (assert observable behavior)');
+          return { status: 'deferred', reason: 'born-red vacuous suite' };
+        }
+      }
       frozenTests.push({ path: feature.testFile, content: fixtureContent });
       frozenByFeature.set(feature.id, fixtureContent);
       emit('ir', feature.id, `frozen suite ${feature.testFile} (fixture fallback)`);
@@ -1074,6 +1101,65 @@ export async function runTier1Job(opts: {
         clade: c.clade ?? classifyCaseClade(c),
       })),
     };
+
+    // SET 40d — born-red: measure against STUB artifact before freeze.
+    // Green-on-stubs = vacuous → IR-case surgery once; still green → never freeze.
+    if (opts.runSuite && parts.cases.length > 0) {
+      const stubs = stubArtifact(spec);
+      let brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
+      let br = scoreBornRed(brRun);
+      if (!br.isRed) {
+        const vacuousNames = new Set(
+          parts.cases
+            .filter(c => !brRun.failures.some(f => f.name.includes(c.name)))
+            .map(c => c.name),
+        );
+        const brokenCases = parts.cases
+          .filter(c => vacuousNames.has(c.name))
+          .map(c => ({
+            name: c.name,
+            kind: c.kind as IRCaseGen['kind'],
+            errors: [VACUOUS_CASE_FINDING],
+          }));
+        if (brokenCases.length) {
+          emit('ir', feature.id,
+            `born-red: ${brokenCases.length} vacuous case(s) → surgery (${VACUOUS_CASE_FINDING})`);
+          try {
+            const fixed = await opts.llm.fixTestCases(
+              spec, feature, brokenCases, [], parts.imports,
+              { purpose: `born-red surgery: ${feature.id}` },
+            );
+            const bound = bindFixTestCases(brokenCases, fixed.cases);
+            metrics.mechanicalFixes += bound.unwrapFixes;
+            const nextCases = parts.cases.map(c => {
+              const i = brokenCases.findIndex(b => caseNamesMatch(b.name, c.name));
+              return i >= 0 && bound.cases[i]
+                ? { ...c, ...bound.cases[i]!, name: brokenCases[i]!.name, kind: brokenCases[i]!.kind, clade: c.clade }
+                : c;
+            });
+            const nextContent = assembleTestFile(feature, parts.imports, nextCases);
+            if (!validateSuiteShape(nextContent).length && !suiteSyntaxError(nextContent)) {
+              parts = { imports: parts.imports, cases: nextCases };
+              content = nextContent;
+              trialContent = nextContent;
+              metrics.irSurgeries++;
+              brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
+              br = scoreBornRed(brRun);
+            }
+          } catch (e) {
+            emit('ir', feature.id,
+              `born-red surgery failed: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+      }
+      emit('ir', feature.id, formatBornRedEvent(br));
+      if (!br.isRed) {
+        emit('ir', feature.id,
+          'born-red: suite still vacuous after surgery — freeze refused');
+        return { status: 'deferred', reason: 'born-red vacuous suite' };
+      }
+    }
+
     const ratio = cladeRatio(parts.cases);
     cladeSchemadTotal += ratio.schemad;
     cladeFreeformTotal += ratio.freeform;
@@ -1253,7 +1339,8 @@ export async function runTier1Job(opts: {
     }
     for (const f of vetted.ok) {
       const trial = [...baseArt.filter(b => b.path !== f.path), f];
-      const prog = vetProgramParseAfterWrite(f, trial);
+      const prog = await vetProgramParseAfterWriteAsync(f, trial);
+      if (prog.ok && prog.gateUnavailable) noteParseGateUnavailable('build', feature.id);
       if (!prog.ok) {
         metrics.parsePoisonIncidents++;
         emit('build', feature.id, prog.event);
@@ -1268,6 +1355,31 @@ export async function runTier1Job(opts: {
       baseArt.push(f);
     }
     emit('build', feature.id, `built ${feature.files.filter(p => built.has(p)).length}/${feature.files.length} owned files`);
+  }
+
+  // SET 40f — RHA requires a built artifact. Features with 0/N owned builds
+  // enter state build-failed (ladder skipped). If every frozen feature failed
+  // to build, end at build phase — do not measure stubs.
+  const buildFailedIds = new Set<string>();
+  let frozenWithOwned = 0;
+  for (const feature of ordered) {
+    if (!frozenByFeature.has(feature.id)) continue;
+    if (feature.files.length === 0) continue;
+    frozenWithOwned += 1;
+    const nBuilt = feature.files.filter(p => built.has(p)).length;
+    if (nBuilt === 0) {
+      buildFailedIds.add(feature.id);
+      emit('build', feature.id,
+        `build-failed: 0/${feature.files.length} owned files — RHA ladder skipped`);
+      problems.push(`${feature.id}: build-failed (0/${feature.files.length} owned files)`);
+    }
+  }
+  const skipRhaAllBuildsFailed = frozenWithOwned > 0
+    && buildFailedIds.size === frozenWithOwned;
+  if (skipRhaAllBuildsFailed) {
+    const nFiles = ordered.reduce((n, f) => n + (frozenByFeature.has(f.id) ? f.files.length : 0), 0);
+    emit('build', null, `build phase failed: 0/${nFiles} files — RHA skipped`);
+    problems.push(`build phase failed: 0/${nFiles} files — RHA skipped`);
   }
 
   // Current artifact snapshot: built implementations where available, stubs where not.
@@ -1296,7 +1408,7 @@ export async function runTier1Job(opts: {
   //      those cases conforming to the stubs, re-freeze, continue.
   // SET 20 — crash doctrine: investigation before takeoff; 0 LLM while
   // unattributed; quarantine identical cross-feature crash signatures.
-  if (opts.runSuite) {
+  if (opts.runSuite && !skipRhaAllBuildsFailed) {
     /** SET 20b — parked features (blocked-crash); re-measure when artifact changes. */
     const parked = new Map<string, { sig: string }>();
     /** SET 36g — seam-dump sets already emitted, keyed by program hash. */
@@ -1667,6 +1779,8 @@ export async function runTier1Job(opts: {
       let frozen = frozenByFeature.get(feature.id);
       if (frozen == null) continue;
       if (parked.has(feature.id)) continue;
+      // SET 40f — no ladder against pure stubs when this feature's builds failed.
+      if (buildFailedIds.has(feature.id)) continue;
       let parts = irPartsByFeature.get(feature.id) ?? null;
       const tabu = new Set<string>();
       const failStreak = new Map<string, number>();
@@ -1815,13 +1929,17 @@ export async function runTier1Job(opts: {
        * SET 36c — when `vet` is true, reject writes that fail transpile /
        * module-probe / dynamic-eval lint (incumbent kept for rejected paths).
        */
-      const applyFiles = (fresh: GeneratedFile[], applyOpts?: { vet?: boolean; label?: string }): boolean => {
+      const applyFiles = async (
+        fresh: GeneratedFile[],
+        applyOpts?: { vet?: boolean; label?: string },
+      ): Promise<boolean> => {
         const violations = boundaryViolations(fresh, feature);
         if (violations.length) emit('rha', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
         const owned = fresh.filter(f => feature.files.includes(f.path));
-        const acceptWrite = (f: GeneratedFile, base: GeneratedFile[]): boolean => {
+        const acceptWrite = async (f: GeneratedFile, base: GeneratedFile[]): Promise<boolean> => {
           const trial = [...base.filter(b => b.path !== f.path), f];
-          const prog = vetProgramParseAfterWrite(f, trial);
+          const prog = await vetProgramParseAfterWriteAsync(f, trial);
+          if (prog.ok && prog.gateUnavailable) noteParseGateUnavailable('rha', feature.id);
           if (!prog.ok) {
             metrics.parsePoisonIncidents++;
             emit('rha', feature.id, prog.event);
@@ -1845,14 +1963,14 @@ export async function runTier1Job(opts: {
           const accepted: GeneratedFile[] = [];
           for (const f of ok) {
             const trialBase = [...base, ...accepted];
-            if (!acceptWrite(f, trialBase)) { allOk = false; continue; }
+            if (!(await acceptWrite(f, trialBase))) { allOk = false; continue; }
             accepted.push(f);
           }
           return allOk;
         }
         let allOk = true;
         for (const f of owned) {
-          if (!acceptWrite(f, artifactFiles())) allOk = false;
+          if (!(await acceptWrite(f, artifactFiles()))) allOk = false;
         }
         return allOk;
       };
@@ -2384,7 +2502,7 @@ export async function runTier1Job(opts: {
                 attemptLabel: 'pass',
                 purpose: focusKey || 'all',
               });
-              applyFiles(fresh); // trial write — restored between candidates
+              await applyFiles(fresh); // trial write — restored between candidates
               let r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
               if (r.crashed && /transpile |Invalid or unexpected token|Unexpected token|Invalid regular expression/i.test(r.crashed)) {
                 let polished = false;
@@ -2398,7 +2516,7 @@ export async function runTier1Job(opts: {
                   return { ...f, content: p.content };
                 });
                 if (polished) {
-                  applyFiles(fresh);
+                  await applyFiles(fresh);
                   r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
                   if (!r.crashed || !/transpile |Invalid or unexpected token|Unexpected token/i.test(r.crashed)) {
                     metrics.mechanicalFixes++;
@@ -2444,7 +2562,7 @@ export async function runTier1Job(opts: {
                 emit('rha', feature.id, permutationEvent(pick));
                 restoreOwned();
                 // SET 36c — permanent winner write is vetted.
-                applyFiles(pick.picked.value, { vet: true, label: 'repair winner' });
+                await applyFiles(pick.picked.value, { vet: true, label: 'repair winner' });
                 noImproveStreak = 0;
                 lastFocusKey = focusKey;
                 batchParams = defaultBatchParams();
@@ -2537,7 +2655,7 @@ export async function runTier1Job(opts: {
                 `entropy reset rejected @ pass ${pass}: ${r0.reason} in ${r0.path}`);
               return false;
             }
-            applyFiles(fresh, { vet: true, label: 'reset draw' });
+            await applyFiles(fresh, { vet: true, label: 'reset draw' });
             batchParams = defaultBatchParams();
             noImproveStreak = 0;
             return true;
@@ -2712,10 +2830,11 @@ export async function runTier1Job(opts: {
       if (!set) { set = new Set(); artifactFaultAffects.set(sig, set); }
       set.add(id);
     }
-  } else {
+  } else if (!opts.runSuite) {
     emit('auth', null, 'no suite runner available — artifact NOT authenticated (frozen suites were not executed)');
     problems.push('artifact not authenticated: no suite runner in this environment');
   }
+  // else: SET 40f — RHA skipped because build phase failed (already emitted).
 
   const files = artifactFiles();
   metrics.elapsedMs = Date.now() - startedAt;

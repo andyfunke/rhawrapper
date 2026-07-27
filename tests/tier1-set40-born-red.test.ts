@@ -1,0 +1,171 @@
+/**
+ * SET 40d / 40f — born-red freeze gate + build-failed RHA skip.
+ */
+import { describe, expect, it } from 'vitest';
+import type { FeatureSpec, GeneratedFile, LlmClient } from '../src/core/types';
+import {
+  formatBornRedEvent,
+  scoreBornRed,
+  stubArtifact,
+  VACUOUS_CASE_FINDING,
+} from '../src/tier1/bornRed';
+import { makeEvalSuiteRunner } from '../src/tier1/testExec';
+import { runTier1Job } from '../src/tier1/runner';
+
+function baseSpec(opts?: { stubThrows?: boolean }): FeatureSpec {
+  const throwBody = opts?.stubThrows === false
+    ? 'return 0;'
+    : "throw new Error('stub: not implemented');";
+  return {
+    title: 'born-red-lib',
+    prompt: 'tiny add lib',
+    features: [{
+      id: 'F1',
+      name: 'add',
+      description: 'add two numbers',
+      parentId: null,
+      deps: [],
+      files: ['src/add.ts'],
+      testFile: 'tests/add.test.ts',
+      edgeCases: [],
+      envVars: [],
+      exports: [{ file: 'src/add.ts', symbol: 'add' }],
+      stubs: [{
+        path: 'src/add.ts',
+        content: `export function add(_a: number, _b: number): number { ${throwBody} }\n`,
+      }],
+    }],
+  } as unknown as FeatureSpec;
+}
+
+function llmFor(spec: FeatureSpec, hooks: {
+  caseBody: string;
+  impl?: GeneratedFile[];
+  surgeryBody?: string;
+}): LlmClient {
+  return {
+    async enumerateFeatures() { return []; },
+    async probeFeature() { return { clear: true, assertion: 'x', question: '' }; },
+    async encodeFeatures() { return spec; },
+    async repairFeatures() { return []; },
+    async fixStub() { return ''; },
+    async generateTests() {
+      return {
+        content: '',
+        parts: {
+          imports: [{ from: 'src/add', symbols: ['add'] }],
+          cases: [{ name: 'sums', kind: 'behavior', body: hooks.caseBody }],
+        },
+      };
+    },
+    async fixTestCases(_s, _f, broken) {
+      const body = hooks.surgeryBody ?? hooks.caseBody;
+      return {
+        cases: broken.map(b => ({ name: b.name, kind: 'behavior' as const, body })),
+      };
+    },
+    async generateImplementation() {
+      return hooks.impl ?? [{
+        path: 'src/add.ts',
+        content: 'export function add(a: number, b: number): number { return a + b; }\n',
+      }];
+    },
+    async repair() {
+      return hooks.impl ?? [{
+        path: 'src/add.ts',
+        content: 'export function add(a: number, b: number): number { return a + b; }\n',
+      }];
+    },
+  };
+}
+
+describe('SET 40d born-red helpers', () => {
+  it('scoreBornRed: failures → red; all-pass → vacuous', () => {
+    expect(scoreBornRed({ total: 3, failures: [{ name: 'a', message: 'x' }] })).toMatchObject({
+      red: 1, vacuous: 2, isRed: true,
+    });
+    expect(scoreBornRed({ total: 2, failures: [] })).toMatchObject({
+      red: 0, vacuous: 2, isRed: false,
+    });
+    expect(scoreBornRed({ total: 0, failures: [], crashed: 'boom' }).isRed).toBe(true);
+    expect(formatBornRedEvent({ total: 4, red: 3, vacuous: 1, isRed: true }))
+      .toBe('born-red check: 3/4 cases red (1 vacuous → surgery)');
+  });
+
+  it('stubArtifact flattens feature stubs', () => {
+    const s = stubArtifact(baseSpec());
+    expect(s).toHaveLength(1);
+    expect(s[0]!.content).toMatch(/stub: not implemented/);
+  });
+
+  it('normal suite that calls stubs is red on stub artifact', async () => {
+    const spec = baseSpec();
+    const test: GeneratedFile = {
+      path: 'tests/add.test.ts',
+      content: [
+        "import { describe, it, expect } from 'vitest';",
+        "import { add } from '../src/add';",
+        "describe('add', () => {",
+        "  it('sums', () => { expect(add(1, 2)).toBe(3); });",
+        '});',
+      ].join('\n'),
+    };
+    const r = await makeEvalSuiteRunner()(stubArtifact(spec), test);
+    expect(scoreBornRed(r).isRed).toBe(true);
+  });
+
+  it('all-vacuous fixture suite never freezes', async () => {
+    const events: string[] = [];
+    const spec = baseSpec();
+    const res = await runTier1Job({
+      prompt: 'vacuous suite fixture',
+      llm: llmFor(spec, {
+        caseBody: 'expect(1).toBe(1);',
+        surgeryBody: 'expect(true).toBe(true);',
+      }),
+      runSuite: makeEvalSuiteRunner(),
+      onEvent: e => events.push(e.message),
+      gates: { irAttempts: 1, maxPasses: 1, stallLimit: 1, progressStall: 1 },
+    });
+    expect(res.frozenTests).toHaveLength(0);
+    expect(events.some(m => /^born-red check:/.test(m))).toBe(true);
+    expect(events.some(m => /freeze refused|vacuous/.test(m))).toBe(true);
+    expect(VACUOUS_CASE_FINDING).toMatch(/no implementation/);
+  });
+
+  it('normal red suite freezes with born-red event', async () => {
+    const events: string[] = [];
+    const spec = baseSpec();
+    const res = await runTier1Job({
+      prompt: 'red suite',
+      llm: llmFor(spec, { caseBody: 'expect(add(1, 2)).toBe(3);' }),
+      runSuite: makeEvalSuiteRunner(),
+      onEvent: e => events.push(e.message),
+      gates: { irAttempts: 2, maxPasses: 2, stallLimit: 1, progressStall: 1 },
+    });
+    expect(res.frozenTests.length).toBeGreaterThan(0);
+    expect(events.some(m => /^born-red check:/.test(m))).toBe(true);
+    expect(events.some(m => /frozen suite/.test(m))).toBe(true);
+  });
+});
+
+describe('SET 40f build-failed skips RHA', () => {
+  it('0/N builds → build phase failed; no converged-in-0 on stubs', async () => {
+    const events: string[] = [];
+    const spec = baseSpec();
+    const res = await runTier1Job({
+      prompt: 'build fail',
+      llm: llmFor(spec, {
+        caseBody: 'expect(add(1, 2)).toBe(3);',
+        // Out-of-boundary path → dropped; owned file never built.
+        impl: [{ path: 'src/other.ts', content: 'export const x = 1;\n' }],
+      }),
+      runSuite: makeEvalSuiteRunner(),
+      onEvent: e => events.push(e.message),
+      gates: { irAttempts: 2, maxPasses: 2, stallLimit: 1, progressStall: 1 },
+    });
+    expect(res.frozenTests.length).toBeGreaterThan(0);
+    expect(events.some(m => /build-failed:|build phase failed:/.test(m))).toBe(true);
+    expect(events.some(m => /converged in 0 passes/.test(m))).toBe(false);
+  });
+});

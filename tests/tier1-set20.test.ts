@@ -109,6 +109,7 @@ describe('SET 20a duplicate-decl', () => {
 
     let repairCalls = 0;
     let genCalls = 0;
+    const redBody = 'expect(new MarkdownProcessor().x()).toBe(1); expect(use()).toBe(2);';
     const llm: LlmClient = {
       ...baseLlm(spec, () => {
         genCalls++;
@@ -125,13 +126,13 @@ describe('SET 20a duplicate-decl', () => {
               { from: 'src/processor', symbols: ['MarkdownProcessor'] },
               { from: 'src/app', symbols: ['use'] },
             ],
-            cases: [{
-              name: 'ok',
-              kind: 'behavior',
-              body: 'expect(new MarkdownProcessor().x()).toBe(1); expect(use()).toBe(2);',
-            }],
+            cases: [{ name: 'ok', kind: 'behavior', body: redBody }],
           },
         };
+      },
+      // SET 40d — planSuite fills via fixTestCases; must be non-vacuous for born-red.
+      async fixTestCases(_s, _f, broken) {
+        return { cases: broken.map(b => ({ name: b.name, kind: b.kind as 'behavior', body: redBody })) };
       },
       async repair() {
         repairCalls++;
@@ -213,12 +214,23 @@ describe('SET 20c global-fault quarantine', () => {
             imports: isF1
               ? [{ from: 'src/a', symbols: ['MarkdownProcessor'] }]
               : [{ from: 'src/b', symbols: ['use'] }],
-            cases: [{ name: 'ok', kind: 'behavior', body: 'expect(1).toBe(1);' }],
+            // Non-vacuous (SET 40d born-red): must fail against stubs.
+            cases: [{
+              name: 'ok',
+              kind: 'behavior',
+              body: isF1
+                ? 'expect(new MarkdownProcessor().x()).toBe(1);'
+                : 'expect(use()).toBe(2);',
+            }],
           },
         };
       },
-      async fixTestCases(_s, _f, broken) {
-        return { cases: broken.map(b => ({ name: b.name, kind: b.kind as 'behavior', body: 'expect(1).toBe(1);' })) };
+      async fixTestCases(_s, feature, broken) {
+        const isF1 = feature.id === 'F1';
+        const body = isF1
+          ? 'expect(new MarkdownProcessor().x()).toBe(1);'
+          : 'expect(use()).toBe(2);';
+        return { cases: broken.map(b => ({ name: b.name, kind: b.kind as 'behavior', body })) };
       },
       async generateImplementation(_s, feature) {
         if (feature.id === 'F1') {

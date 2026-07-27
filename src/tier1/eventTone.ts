@@ -103,6 +103,7 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'auth-failing': 'red',
   'ir-escalated': 'red',
   'build-rejected': 'red',
+  'build-failed': 'red',
   'provider-degraded': 'red',
 
   // DIM — deferrals / evidence / notify / honest substrate
@@ -124,6 +125,10 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'attribution-miss': 'dim',
   'prompt-gate-probe-fail': 'dim',
   'prompt-gate-insufficient': 'dim',
+  'parse-gate-unavailable': 'dim',
+  'born-red': 'dim',
+  'hang': 'dim',
+  'stage-transition': 'dim',
 };
 
 /** Every registered kind (for exhaustive tests). */
@@ -264,6 +269,11 @@ export function classifyEventKind(input: {
   if (/^seam-dump:|^seam-dump-program:/.test(m)) return 'seam-dump';
   if (/^attribution-miss:/.test(m)) return 'attribution-miss';
   if (/^buffer had templates:|^parse-poison incidents:|^solution-strata/i.test(m)) return 'evidence';
+  if (/^hang:/i.test(m)) return 'hang';
+  if (/stage-transition spacing applied/i.test(m)) return 'stage-transition';
+  if (/parse-gate unavailable/i.test(m)) return 'parse-gate-unavailable';
+  if (/^born-red check:/i.test(m)) return 'born-red';
+  if (/build phase failed:|build-failed/i.test(m)) return 'build-failed';
   if (/provenance|notify/i.test(m)) return /notify/i.test(m) ? 'notify' : 'provenance';
   if (/boundary violations dropped/i.test(m)) return 'deferral';
 

@@ -4,10 +4,33 @@
  * extension context). It holds no privileges: no chrome.* APIs, no vault —
  * it receives a self-contained test program string, runs it, and posts the
  * results back to the embedding offscreen document.
+ *
+ * Message types:
+ *   rha-run-suite  — execute full suite program (existing)
+ *   rha-parse-probe — construct-only `new Function(program)` parse gate (SET 40a)
  */
 window.addEventListener('message', async (ev) => {
   const d = ev.data;
-  if (!d || d.type !== 'rha-run-suite' || !d.id || typeof d.program !== 'string') return;
+  if (!d || !d.id || typeof d.program !== 'string') return;
+
+  // SET 40a — parse probe: construct only (do not execute body).
+  if (d.type === 'rha-parse-probe') {
+    let error = null;
+    try {
+      // eslint-disable-next-line no-new-func
+      new Function(d.program);
+    } catch (e) {
+      if (e instanceof EvalError || /unsafe-eval/i.test(e instanceof Error ? e.message : String(e))) {
+        error = 'GATE_UNAVAILABLE';
+      } else {
+        error = e instanceof Error ? e.message : String(e);
+      }
+    }
+    ev.source.postMessage({ type: 'rha-parse-result', id: d.id, error }, '*');
+    return;
+  }
+
+  if (d.type !== 'rha-run-suite') return;
   let result;
   try {
     delete globalThis.__RHA_RUN__;

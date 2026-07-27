@@ -53,15 +53,21 @@ import type { IRCaseGen, IRImport, IRParts } from './irScaffold';
 import { probeHostStatus, resolveActiveModel } from './lmsModels';
 import type { HostStatus } from './lmsModels';
 import {
+  adaptiveQuietProbeMs,
   connectionLostMessage,
   createDegradationState,
   createTokenCeilingState,
   formatElapsedShort,
+  formatHangEvidenceLine,
+  HANG_MEDIAN_MIN_SAMPLES,
+  median,
   observeThroughput,
   observeTokenSpend,
   quietProbeMessage,
   recoveredAfterMessage,
+  STAGE_TRANSITION_SPACING_MS,
   tokensPerSec,
+  type HangResolved,
   type ProviderEventSink,
   type TokenCeilingState,
 } from './providerWatch';
@@ -73,9 +79,13 @@ const MODULE_ENV: Record<string, string | undefined> =
   typeof process !== 'undefined' ? process.env : {};
 const REQUEST_TIMEOUT_MS = Number(MODULE_ENV.LOCAL_LLM_TIMEOUT_MS || 240_000);
 const MAX_RETRIES = Math.max(1, Number(MODULE_ENV.LOCAL_LLM_RETRIES || 4));
-/** Quiet threshold before probing host status (matches offscreen heartbeat). */
-const QUIET_PROBE_MS = Number(MODULE_ENV.LOCAL_LLM_QUIET_MS || 90_000);
+/**
+ * Legacy env absolute quiet override. When unset, SET 40h adaptive per-stage
+ * thresholds apply (encode floor 90s; other stages floor 45s).
+ */
+const QUIET_PROBE_ENV = MODULE_ENV.LOCAL_LLM_QUIET_MS;
 const MAX_DESYNC_REISSUES = 2;
+const STAGE_DURATION_WINDOW = 32;
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -99,8 +109,13 @@ export interface LocalLlmOpts {
   tokenCeilingMultiplier?: number;
   /** Explicit high-water token estimate (tests / config). */
   tokenHighWaterEstimate?: number;
-  /** Quiet probe interval ms (default 90s). */
+  /**
+   * Absolute quiet-probe override (disables adaptive). Tests use short values;
+   * production leaves this unset so SET 40h per-stage medians apply.
+   */
   quietProbeMs?: number;
+  /** Seed completed call durations per stage (tests / warm start). */
+  seedStageDurations?: Partial<Record<LlmCallRecord['op'], number[]>>;
 }
 
 type FetchResult = { res: Response; retries: number };
@@ -171,7 +186,10 @@ export class LocalLlmClient implements LlmClient {
   private onPause?: () => void;
   private awaitResume?: () => Promise<void>;
   private probeHost: () => Promise<HostStatus>;
-  private quietProbeMs: number;
+  /** Absolute override; null → SET 40h adaptive per-stage threshold. */
+  private quietProbeOverride: number | null;
+  private stageDurations = new Map<LlmCallRecord['op'], number[]>();
+  private lastOp: LlmCallRecord['op'] | null = null;
   private degradation = createDegradationState();
   private ceiling: TokenCeilingState;
   /** Problems surfaced by provider watch (warn-severity). */
@@ -198,11 +216,73 @@ export class LocalLlmClient implements LlmClient {
     this.awaitResume = opts?.awaitResume;
     this.probeHost = opts?.probeHost
       ?? (() => probeHostStatus(this.baseURL, this.apiKey || undefined));
-    this.quietProbeMs = opts?.quietProbeMs ?? QUIET_PROBE_MS;
+    // Explicit opt wins; else env absolute; else adaptive (null).
+    if (opts?.quietProbeMs != null) {
+      this.quietProbeOverride = opts.quietProbeMs;
+    } else if (QUIET_PROBE_ENV != null && QUIET_PROBE_ENV !== '') {
+      this.quietProbeOverride = Number(QUIET_PROBE_ENV) || null;
+    } else {
+      this.quietProbeOverride = null;
+    }
+    if (opts?.seedStageDurations) {
+      for (const [op, samples] of Object.entries(opts.seedStageDurations)) {
+        if (!samples?.length) continue;
+        this.stageDurations.set(
+          op as LlmCallRecord['op'],
+          samples.slice(-STAGE_DURATION_WINDOW),
+        );
+      }
+    }
     this.ceiling = createTokenCeilingState({
       multiplier: opts?.tokenCeilingMultiplier,
       estimate: opts?.tokenHighWaterEstimate,
     });
+  }
+
+  /** SET 40h — quiet probe ms for a stage (adaptive unless overridden). */
+  quietProbeMsFor(op: LlmCallRecord['op']): number {
+    if (this.quietProbeOverride != null) return this.quietProbeOverride;
+    const samples = this.stageDurations.get(op) ?? [];
+    const med = samples.length ? median(samples) : null;
+    return adaptiveQuietProbeMs(op, med);
+  }
+
+  private stageMedianMs(op: LlmCallRecord['op']): number | null {
+    const samples = this.stageDurations.get(op) ?? [];
+    if (samples.length < HANG_MEDIAN_MIN_SAMPLES) return null;
+    return median(samples);
+  }
+
+  private recordStageDuration(op: LlmCallRecord['op'], ms: number): void {
+    if (!Number.isFinite(ms) || ms <= 0) return;
+    let arr = this.stageDurations.get(op);
+    if (!arr) {
+      arr = [];
+      this.stageDurations.set(op, arr);
+    }
+    arr.push(ms);
+    if (arr.length > STAGE_DURATION_WINDOW) arr.shift();
+  }
+
+  private hangTarget(featureId: string | null, purpose: string): string {
+    const raw = (featureId && featureId.trim()) || purpose || 'call';
+    return raw.replace(/\s+/g, ' ').trim().slice(0, 48);
+  }
+
+  /**
+   * Emit hang evidence when wall time exceeds 3× stage median.
+   * Uses samples recorded *before* this call (caller must not have recorded yet).
+   */
+  private maybeEmitHang(
+    op: LlmCallRecord['op'],
+    target: string,
+    durationMs: number,
+    resolved: HangResolved,
+  ): void {
+    const med = this.stageMedianMs(op);
+    if (med == null || med <= 0) return;
+    if (durationMs <= 3 * med) return;
+    this.emit(formatHangEvidenceLine(op, target, durationMs, resolved));
   }
 
   private authHeaders(): Record<string, string> {
@@ -241,10 +321,12 @@ export class LocalLlmClient implements LlmClient {
    * Single attempt of the HTTP call, with quiet-threshold host probe.
    * On desync (host idle while we await), aborts and returns 'desync' so the
    * caller can reissue. Never cancels the job.
+   * SET 40h — quietProbeMs is per-call (adaptive stage threshold).
    */
   private async attemptFetch(
     body: unknown,
     _reissue: number,
+    quietProbeMs: number,
   ): Promise<{ kind: 'ok'; res: Response; retries: number } | { kind: 'desync'; quietMs: number }> {
     const ctrl = new AbortController();
     const started = Date.now();
@@ -254,7 +336,7 @@ export class LocalLlmClient implements LlmClient {
       void (async () => {
         if (ctrl.signal.aborted) return;
         const quietMs = Date.now() - started;
-        if (quietMs < this.quietProbeMs) return;
+        if (quietMs < quietProbeMs) return;
         let status: HostStatus = 'unreachable';
         try {
           status = await this.probeHost();
@@ -273,10 +355,10 @@ export class LocalLlmClient implements LlmClient {
         // busy / unreachable: honest wait; never cancel.
       })();
     };
-    const firstProbe = setTimeout(runProbe, this.quietProbeMs);
+    const firstProbe = setTimeout(runProbe, quietProbeMs);
     const probeTimer = setInterval(
       runProbe,
-      Math.min(30_000, Math.max(500, this.quietProbeMs)),
+      Math.min(30_000, Math.max(500, quietProbeMs)),
     );
     const clearProbes = () => {
       clearTimeout(firstProbe);
@@ -299,7 +381,7 @@ export class LocalLlmClient implements LlmClient {
     } catch (e) {
       clearProbes();
       const quietMs = Date.now() - started;
-      if (desyncTriggered || (ctrl.signal.aborted && quietMs >= this.quietProbeMs)) {
+      if (desyncTriggered || (ctrl.signal.aborted && quietMs >= quietProbeMs)) {
         return { kind: 'desync', quietMs };
       }
       throw e;
@@ -320,9 +402,18 @@ export class LocalLlmClient implements LlmClient {
     await this.waitIfPaused();
     if (this.isCancelled?.()) throw new Error('cancelled by user');
 
+    // SET 40h — inter-call spacing at phase transitions (finalize-race probe).
+    if (this.lastOp != null && this.lastOp !== op) {
+      this.emit(`stage-transition spacing applied (${this.lastOp}→${op})`);
+      await sleep(STAGE_TRANSITION_SPACING_MS);
+    }
+    this.lastOp = op;
+
     const temperature = opts?.temperature;
     const purpose = opts?.purpose ?? defaultPurpose;
+    const target = this.hangTarget(featureId, purpose);
     const model = await this.modelPromise;
+    const quietProbeMs = this.quietProbeMsFor(op);
     const started = Date.now();
 
     const body = {
@@ -344,96 +435,114 @@ export class LocalLlmClient implements LlmClient {
     let reissues = 0;
     let res: Response | null = null;
 
-    for (;;) {
-      await this.waitIfPaused();
-      if (this.isCancelled?.()) throw new Error('cancelled by user');
-      const attempt = await this.attemptFetch(body, reissues);
-      if (attempt.kind === 'ok') {
-        res = attempt.res;
-        retries += attempt.retries;
-        break;
+    try {
+      for (;;) {
+        await this.waitIfPaused();
+        if (this.isCancelled?.()) throw new Error('cancelled by user');
+        const attempt = await this.attemptFetch(body, reissues, quietProbeMs);
+        if (attempt.kind === 'ok') {
+          res = attempt.res;
+          retries += attempt.retries;
+          break;
+        }
+        // Desync: host idle with call in-flight — reissue identical call ≤2 times.
+        reissues += 1;
+        if (reissues > MAX_DESYNC_REISSUES) {
+          throw new Error(
+            `provider desync persisted after ${MAX_DESYNC_REISSUES} reissues (${formatElapsedShort(attempt.quietMs)})`,
+          );
+        }
+        // Message already emitted by probe; continue with identical body.
       }
-      // Desync: host idle with call in-flight — reissue identical call ≤2 times.
-      reissues += 1;
-      if (reissues > MAX_DESYNC_REISSUES) {
-        throw new Error(
-          `provider desync persisted after ${MAX_DESYNC_REISSUES} reissues (${formatElapsedShort(attempt.quietMs)})`,
-        );
+
+      if (!res!.ok) {
+        const txt = await res!.text().catch(() => '');
+        throw new Error(`Local LLM ${res!.status}: ${txt.slice(0, 300)}`);
       }
-      // Message already emitted by probe; continue with identical body.
-    }
 
-    if (!res!.ok) {
-      const txt = await res!.text().catch(() => '');
-      throw new Error(`Local LLM ${res!.status}: ${txt.slice(0, 300)}`);
-    }
+      const json = await res!.json() as {
+        model?: string;
+        choices: Array<{ message: { content: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
 
-    const json = await res!.json() as {
-      model?: string;
-      choices: Array<{ message: { content: string } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
-    };
+      const content = json.choices?.[0]?.message?.content;
+      if (!content) throw new Error('Local LLM returned empty content');
 
-    const content = json.choices?.[0]?.message?.content;
-    if (!content) throw new Error('Local LLM returned empty content');
+      const ms = Date.now() - started;
+      const hangResolved: HangResolved = reissues > 0 ? 'reissue' : 'completed';
+      this.maybeEmitHang(op, target, ms, hangResolved);
+      // Only healthy completions feed the stage median (avoid hang poisoning).
+      if (reissues === 0) this.recordStageDuration(op, ms);
 
-    const ms = Date.now() - started;
-    const inputTokens = json.usage?.prompt_tokens ?? 0;
-    const outputTokens = json.usage?.completion_tokens ?? 0;
-    const tps = tokensPerSec(inputTokens, outputTokens, ms);
+      const inputTokens = json.usage?.prompt_tokens ?? 0;
+      const outputTokens = json.usage?.completion_tokens ?? 0;
+      const tps = tokensPerSec(inputTokens, outputTokens, ms);
 
-    const deg = observeThroughput(this.degradation, tps);
-    if (deg) {
-      this.emit(deg);
-      if (deg.startsWith('provider degraded:')) {
-        this.providerProblems.push(deg);
+      const deg = observeThroughput(this.degradation, tps);
+      if (deg) {
+        this.emit(deg);
+        if (deg.startsWith('provider degraded:')) {
+          this.providerProblems.push(deg);
+        }
       }
+
+      const spend = observeTokenSpend(this.ceiling, inputTokens + outputTokens);
+      if (spend.message) this.emit(spend.message);
+      if (spend.pause) {
+        this.onPause?.();
+        // Do not throw — next call will waitIfPaused. State stays intact.
+      }
+
+      const logLine = formatLlmCallEvent({
+        stage: op,
+        purpose,
+        candidate: opts?.candidate,
+        temp: temperature,
+        attempt: opts?.attempt,
+        attemptLabel: opts?.attemptLabel,
+        inputTokens,
+        outputTokens,
+      });
+      this.onUsage?.({
+        ts: new Date().toISOString(),
+        op,
+        featureId,
+        model: json.model ?? model,
+        ms,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        tokensPerSec: Math.round(tps * 10) / 10,
+        retries,
+        reissues,
+        purpose,
+        candidate: opts?.candidate,
+        attempt: opts?.attempt,
+        attemptLabel: opts?.attemptLabel,
+        logLine,
+      });
+      this.onDebug?.({
+        ts: new Date().toISOString(), op, featureId, model: json.model ?? model,
+        temperature: temperature ?? null, ms,
+        inputTokens, outputTokens,
+        system, user, schemaName: op, responseRaw: content,
+      });
+
+      return JSON.parse(content) as T;
+    } catch (e) {
+      const ms = Date.now() - started;
+      const msg = e instanceof Error ? e.message : String(e);
+      const cancelled =
+        this.isCancelled?.() === true
+        || /cancelled by user/i.test(msg);
+      const hangResolved: HangResolved = cancelled
+        ? 'cancelled'
+        : (reissues > 0 ? 'reissue' : 'completed');
+      this.maybeEmitHang(op, target, ms, hangResolved);
+      throw e;
     }
-
-    const spend = observeTokenSpend(this.ceiling, inputTokens + outputTokens);
-    if (spend.message) this.emit(spend.message);
-    if (spend.pause) {
-      this.onPause?.();
-      // Do not throw — next call will waitIfPaused. State stays intact.
-    }
-
-    const logLine = formatLlmCallEvent({
-      stage: op,
-      purpose,
-      candidate: opts?.candidate,
-      temp: temperature,
-      attempt: opts?.attempt,
-      attemptLabel: opts?.attemptLabel,
-      inputTokens,
-      outputTokens,
-    });
-    this.onUsage?.({
-      ts: new Date().toISOString(),
-      op,
-      featureId,
-      model: json.model ?? model,
-      ms,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      tokensPerSec: Math.round(tps * 10) / 10,
-      retries,
-      reissues,
-      purpose,
-      candidate: opts?.candidate,
-      attempt: opts?.attempt,
-      attemptLabel: opts?.attemptLabel,
-      logLine,
-    });
-    this.onDebug?.({
-      ts: new Date().toISOString(), op, featureId, model: json.model ?? model,
-      temperature: temperature ?? null, ms,
-      inputTokens, outputTokens,
-      system, user, schemaName: op, responseRaw: content,
-    });
-
-    return JSON.parse(content) as T;
   }
 
   async enumerateFeatures(prompt: string, opts?: DrawOpts): Promise<FeatureCandidate[]> {

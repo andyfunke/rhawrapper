@@ -437,7 +437,12 @@ const EVIDENCE_PREFIXES = [
   'solution-strata',
   'deferred (permanent until',
   'continue-project:',
+  'hang:',
 ] as const;
+
+/** Re-export SET 40h hang line formatter (Integration / LocalLlm emit the same shape). */
+export { formatHangEvidenceLine } from '../core/providerWatch';
+export type { HangResolved } from '../core/providerWatch';
 
 export function isReportEvidenceLine(message: string): boolean {
   const m = message.trim();
@@ -458,6 +463,8 @@ export type CollectedReportEvidence = {
   solutionStrata: string[];
   permanentDeferrals: string[];
   continueProjectNote: string | null;
+  /** SET 40h — calls that stalled > 3× stage median. */
+  hangLines: string[];
   /** Flat list in stable report order for rendering / export. */
   lines: string[];
 };
@@ -474,6 +481,7 @@ export function collectReportEvidence(
   const plannerBypass: string[] = [];
   const parseDrops: string[] = [];
   const permanentDeferrals: string[] = [];
+  const hangLines: string[] = [];
   let specHash: string | null = null;
   let efficacy: string | null = null;
   let conceptEfficacy: string | null = null;
@@ -494,6 +502,7 @@ export function collectReportEvidence(
     else if (m.startsWith('solution-strata')) solutionStrataFromEvents.push(m);
     else if (m.startsWith('deferred (permanent until')) permanentDeferrals.push(m);
     else if (m.startsWith('continue-project:')) continueProjectNote = m;
+    else if (m.startsWith('hang:')) hangLines.push(m);
     else if (/dropped — unparseable:/.test(m)) parseDrops.push(m);
   };
 
@@ -519,6 +528,7 @@ export function collectReportEvidence(
     ...solutionStrata,
     ...permanentDeferrals,
     ...(continueProjectNote ? [continueProjectNote] : []),
+    ...hangLines,
     ...parseDrops,
   ];
 
@@ -535,6 +545,7 @@ export function collectReportEvidence(
     solutionStrata,
     permanentDeferrals,
     continueProjectNote,
+    hangLines,
     lines,
   };
 }

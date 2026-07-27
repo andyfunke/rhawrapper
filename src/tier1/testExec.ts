@@ -46,13 +46,13 @@ const __afterEach = [];
 const __names = [];
 // SET 35a — execution-position cursor (module + case); 0 tokens.
 globalThis.__RHA_CURRENT__ = null;
-function describe(name, fn) { __names.push(name); try { fn(); } finally { __names.pop(); } }
-describe.skip = () => {};
-function it(name, fn) {
-  const full = [...__names, name].join(' > ');
+function __caseName(name) { return [...__names, name].join(' > '); }
+function __pushCase(name, fn, skipped) {
+  const full = __caseName(name);
   __cases.push({
     name: full,
     fn: async () => {
+      if (skipped) return;
       const prev = globalThis.__RHA_CURRENT__;
       globalThis.__RHA_CURRENT__ = {
         module: (prev && prev.module)
@@ -65,7 +65,58 @@ function it(name, fn) {
     },
   });
 }
-it.skip = () => {};
+function __fmtEachName(template, row, index) {
+  if (typeof template !== 'string') return String(template) + ' [' + index + ']';
+  var name = template;
+  if (row && typeof row === 'object' && !Array.isArray(row)) {
+    name = name.replace(/\$([A-Za-z_]\w*)/g, function (_, k) {
+      return row[k] == null ? '' : String(row[k]);
+    });
+  } else if (Array.isArray(row)) {
+    var i = 0;
+    name = name.replace(/%[isdfoj]/g, function () {
+      var v = row[i++];
+      return v == null ? '' : String(v);
+    });
+  }
+  return name;
+}
+function __eachBinder(register) {
+  return function (table) {
+    return function (name, fn) {
+      var rows = Array.isArray(table) ? table : [];
+      for (var i = 0; i < rows.length; i++) {
+        (function (row, index) {
+          var caseName = __fmtEachName(name, row, index);
+          if (Array.isArray(row)) register(caseName, function () { return fn.apply(null, row); });
+          else register(caseName, function () { return fn(row); });
+        })(rows[i], i);
+      }
+    };
+  };
+}
+function describe(name, fn) { __names.push(name); try { fn(); } finally { __names.pop(); } }
+// SET 40e — vitest surface: .skip/.todo/.only/.each must be callable (no .call crash).
+describe.skip = function (name, _fn) { /* omit body — section skipped */ };
+describe.todo = function (name) { describe.skip(name, function () {}); };
+describe.only = function (name, fn) { return describe(name, fn); };
+describe.each = function (table) {
+  return function (name, fn) {
+    var rows = Array.isArray(table) ? table : [];
+    for (var i = 0; i < rows.length; i++) {
+      (function (row, index) {
+        var caseName = __fmtEachName(name, row, index);
+        if (Array.isArray(row)) describe(caseName, function () { fn.apply(null, row); });
+        else describe(caseName, function () { fn(row); });
+      })(rows[i], i);
+    }
+  };
+};
+function it(name, fn) { __pushCase(name, fn, false); }
+it.skip = function (name, fn) { __pushCase(name, fn || function () {}, true); };
+it.todo = function (name) { __pushCase(name || 'todo', function () {}, true); };
+it.only = function (name, fn) { return it(name, fn); };
+it.each = __eachBinder(it);
 const test = it;
 function beforeEach(fn) { __beforeEach.push(fn); }
 function afterEach(fn) { __afterEach.push(fn); }
@@ -613,47 +664,119 @@ function __register(key, factory) { __registry.set(key, factory); }
   ].join('\n');
 }
 
+/**
+ * SET 40a — sentinel when the parse *gate* cannot run (CSP / EvalError).
+ * Distinguishes "program failed to parse" from "parser failed to run".
+ * Never attribute this to a candidate.
+ */
+export const GATE_UNAVAILABLE = 'GATE_UNAVAILABLE';
+
+/** True when `new Function`/`eval` itself is forbidden (gate infra), not SyntaxError. */
+export function isGateInfrastructureError(e: unknown): boolean {
+  if (e instanceof EvalError) return true;
+  const msg = e instanceof Error ? e.message : String(e);
+  return /unsafe-eval/i.test(msg);
+}
+
+/** Map a construct-time catch to a candidate crash msg or GATE_UNAVAILABLE. */
+export function gateOrParseMessage(e: unknown): string {
+  if (isGateInfrastructureError(e)) return GATE_UNAVAILABLE;
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Assemble the program string used by sync/async parse probes. */
+export function assembleProgramForParse(
+  files: GeneratedFile[],
+  test?: GeneratedFile | null,
+): string {
+  if (test) {
+    return assembleTestProgram(files, test).program;
+  }
+  const suite = files.find(f => /\.test\.(ts|js)$/.test(f.path));
+  if (suite) {
+    const impls = files.filter(f => f.path !== suite.path);
+    return assembleTestProgram(impls, suite).program;
+  }
+  return assembleProgramModules(files);
+}
+
+/**
+ * SET 40a — optional sandbox-channel probe (Integration wires via offscreen).
+ * null = parse ok; string = crash message or GATE_UNAVAILABLE.
+ */
+export type ProgramParseProbe = (program: string) => Promise<string | null>;
+
+let programParseProbe: ProgramParseProbe | null = null;
+
+/** Install/clear the async parse probe (sandbox channel). Default null = sync Node path. */
+export function setProgramParseProbe(probe: ProgramParseProbe | null): void {
+  programParseProbe = probe;
+}
+
 /** Return construct-time crash message for a file set, or null if `new Function` succeeds. */
 export function programParseError(files: GeneratedFile[], test?: GeneratedFile | null): string | null {
   try {
-    let program: string;
-    if (test) {
-      program = assembleTestProgram(files, test).program;
-    } else {
-      const suite = files.find(f => /\.test\.(ts|js)$/.test(f.path));
-      if (suite) {
-        const impls = files.filter(f => f.path !== suite.path);
-        program = assembleTestProgram(impls, suite).program;
-      } else {
-        program = assembleProgramModules(files);
-      }
-    }
-    // eslint-disable-next-line no-new-func
+    const program = assembleProgramForParse(files, test);
+    // eslint-disable-next-line no-new-func -- allowlisted Node/sync parse probe (SET 40a/40b)
     new Function(program);
     return null;
   } catch (e) {
-    return e instanceof Error ? e.message : String(e);
+    return gateOrParseMessage(e);
+  }
+}
+
+/**
+ * SET 40a — async parse probe. Uses sandbox probe when set; else sync `new Function`
+ * with GATE_UNAVAILABLE discrimination.
+ */
+export async function programParseErrorAsync(
+  files: GeneratedFile[],
+  test?: GeneratedFile | null,
+): Promise<string | null> {
+  const program = assembleProgramForParse(files, test);
+  if (programParseProbe) {
+    try {
+      return await programParseProbe(program);
+    } catch (e) {
+      return gateOrParseMessage(e);
+    }
+  }
+  try {
+    // eslint-disable-next-line no-new-func -- allowlisted Node/sync parse probe (SET 40a/40b)
+    new Function(program);
+    return null;
+  } catch (e) {
+    return gateOrParseMessage(e);
   }
 }
 
 export type ProgramParseVetResult =
-  | { ok: true }
+  | { ok: true; gateUnavailable?: boolean }
   | { ok: false; message: string; event: string };
+
+function vetFromParseMessage(
+  msg: string | null,
+  justWrittenPath: string,
+): ProgramParseVetResult {
+  if (msg == null) return { ok: true };
+  // SET 40a — fail OPEN when the gate cannot run (CSP). Not a candidate rejection.
+  if (msg === GATE_UNAVAILABLE) return { ok: true, gateUnavailable: true };
+  const event = `program-parse regression: ${justWrittenPath} rejected (crash: ${msg})`;
+  return { ok: false, message: msg, event };
+}
 
 /**
  * SET 38a — after every artifact write: assemble the full program and
  * `new Function(program)` (0 tok). On fail, reject the write (caller keeps
  * incumbent). Event string is exactly:
  *   `program-parse regression: <file> rejected (crash: <msg>)`
+ * SET 40a — GATE_UNAVAILABLE → fail open `{ ok: true, gateUnavailable: true }`.
  */
 export function vetProgramParse(
   artifact: GeneratedFile[],
   justWrittenPath: string,
 ): ProgramParseVetResult {
-  const msg = programParseError(artifact);
-  if (msg == null) return { ok: true };
-  const event = `program-parse regression: ${justWrittenPath} rejected (crash: ${msg})`;
-  return { ok: false, message: msg, event };
+  return vetFromParseMessage(programParseError(artifact), justWrittenPath);
 }
 
 /**
@@ -666,6 +789,22 @@ export function vetProgramParseAfterWrite(
   artifactWithCandidate: GeneratedFile[],
 ): ProgramParseVetResult {
   return vetProgramParse(artifactWithCandidate, candidate.path);
+}
+
+/** SET 40a — async vet using sandbox probe when installed. */
+export async function vetProgramParseAsync(
+  artifact: GeneratedFile[],
+  justWrittenPath: string,
+): Promise<ProgramParseVetResult> {
+  return vetFromParseMessage(await programParseErrorAsync(artifact), justWrittenPath);
+}
+
+/** SET 40a — async after-write vet for Integration. */
+export async function vetProgramParseAfterWriteAsync(
+  candidate: GeneratedFile,
+  artifactWithCandidate: GeneratedFile[],
+): Promise<ProgramParseVetResult> {
+  return vetProgramParseAsync(artifactWithCandidate, candidate.path);
 }
 
 /** Distill a lesson key from a rejected program-parse write. */
@@ -784,9 +923,13 @@ export function makeEvalSuiteRunner(): SuiteRunner {
     delete g.__RHA_LINE_TABLE__;
     delete g.__RHA_LAST__;
     try {
-      // eslint-disable-next-line no-new-func
+      // eslint-disable-next-line no-new-func -- allowlisted Node suite runner (SET 40a/40b)
       new Function(program)();
     } catch (e) {
+      // SET 40a — gate infra (CSP) must never be attributed to the candidate.
+      if (isGateInfrastructureError(e)) {
+        return { total: 0, failures: [], crashed: GATE_UNAVAILABLE };
+      }
       // SET 6a — malformed regex literals fail at Function construct time
       // (nested bodies are parsed eagerly), not inside __RHA_RUN__.
       // SET 36a — attribute construct-time crashes via the line-offset table.
@@ -849,12 +992,13 @@ function __require(from, spec) {
   const g = globalThis as Record<string, unknown>;
   delete g.__RHA_PROBE__;
   try {
-    // eslint-disable-next-line no-new-func
+    // eslint-disable-next-line no-new-func -- allowlisted Node module probe (SET 40a/40b)
     new Function(program)();
     const probe = g.__RHA_PROBE__ as (() => string | null) | undefined;
     return probe ? probe() : 'probe did not define __RHA_PROBE__';
   } catch (e) {
-    return e instanceof Error ? e.message : String(e);
+    // SET 40a — gate infra must never be attributed to the candidate.
+    return gateOrParseMessage(e);
   } finally {
     delete g.__RHA_PROBE__;
   }
@@ -1203,11 +1347,12 @@ export function attributeBoundaryFault(
 
   const evalRawConcat = (prefix: typeof transformed): string | null => {
     try {
-      // eslint-disable-next-line no-new-func
+      // eslint-disable-next-line no-new-func -- allowlisted Node raw-concat probe (SET 40a/40b)
       new Function(buildRawProbeProgram(prefix));
       return null;
     } catch (e) {
-      return e instanceof Error ? e.message : String(e);
+      // SET 40a — gate infra must never be attributed to the candidate.
+      return gateOrParseMessage(e);
     }
   };
 
@@ -1337,7 +1482,9 @@ export function ddminMinimalFailingSet(
       const mods = subset
         .map(s => files.find(f => f.path === s.path))
         .filter((f): f is GeneratedFile => !!f);
-      return programParseError(mods);
+      const err = programParseError(mods);
+      // SET 40a — GATE_UNAVAILABLE is not a candidate parse failure.
+      return err === GATE_UNAVAILABLE ? null : err;
     },
     crashMessage,
   );

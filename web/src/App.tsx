@@ -1068,6 +1068,9 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
               {reportEvidence.continueProjectNote && (
                 <div className="evidence-line">{reportEvidence.continueProjectNote}</div>
               )}
+              {reportEvidence.hangLines.map((line, i) => (
+                <div key={`hang-${i}`} className="evidence-line">{line}</div>
+              ))}
               {(reportEvidence.attributionMiss.length > 0 || reportEvidence.seamDumps.length > 0) && (
                 <div className="evidence-block">
                   {reportEvidence.attributionMiss.map((line, i) => (

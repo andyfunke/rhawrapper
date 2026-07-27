@@ -132,7 +132,7 @@ describe('SET 37f ideation entropy helpers', () => {
     expect(CONCEPT_DRAW_TEMP).toBeGreaterThan(1);
     const page = encodeFeatureSpecPage(feature({ id: 'F1' }));
     const user = conceptUser(page, { id: 'F1', name: 'Codec' });
-    expect(user).toContain('Conceive how you would ship');
+    expect(user).toContain('In 3 sentences: approach, pitfalls, data shapes');
     expect(user).toContain('No code');
     const dirty = 'Approach: pure fn.\n```ts\nexport function fn(){}\n```\nDone.';
     const clean = sanitizeConceptPage(dirty);

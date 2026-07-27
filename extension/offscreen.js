@@ -126,6 +126,34 @@ function sandboxRun(program) {
   });
 }
 
+/**
+ * SET 40a — construct-only parse probe in the sandbox (CSP allows eval there).
+ * Returns null on success, crash message on SyntaxError, or GATE_UNAVAILABLE.
+ */
+function sandboxParseProbe(program) {
+  return new Promise((resolve) => {
+    const frame = document.getElementById('rha-sandbox');
+    if (!frame?.contentWindow) {
+      resolve('GATE_UNAVAILABLE');
+      return;
+    }
+    const id = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      window.removeEventListener('message', onMsg);
+      resolve('GATE_UNAVAILABLE');
+    }, 15_000);
+    const onMsg = (ev) => {
+      const d = ev.data;
+      if (!d || d.type !== 'rha-parse-result' || d.id !== id) return;
+      clearTimeout(timer);
+      window.removeEventListener('message', onMsg);
+      resolve(d.error == null ? null : String(d.error));
+    };
+    window.addEventListener('message', onMsg);
+    frame.contentWindow.postMessage({ type: 'rha-parse-probe', id, program }, '*');
+  });
+}
+
 let heartbeatTimer = null;
 function startHeartbeat() {
   stopHeartbeat();
@@ -138,7 +166,7 @@ function startHeartbeat() {
     const quietMs = Date.now() - new Date(last.ts).getTime();
     if (quietMs > 90_000) {
       const m = last.message || '';
-      if (/provider desync|still generating|provider unreachable|provider connection lost|provider recovered|provider degraded/i.test(m)) {
+      if (/provider desync|still generating|provider unreachable|provider connection lost|provider recovered|provider degraded|^hang:|stage-transition spacing/i.test(m)) {
         return; // LocalLlmClient already reported honestly
       }
       tier1.events.push({
@@ -291,6 +319,10 @@ async function tier1Run(payload) {
     : prompt;
   try {
     const mod = await tier1Module();
+    // SET 40a — route program-parse probes through the sandbox (offscreen CSP forbids new Function).
+    if (typeof mod.setProgramParseProbe === 'function') {
+      mod.setProgramParseProbe(sandboxParseProbe);
+    }
     const usage = [];
     tier1.usage = usage;
     tier1.liveMetrics = null;

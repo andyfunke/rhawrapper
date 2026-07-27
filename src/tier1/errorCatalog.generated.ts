@@ -98,6 +98,14 @@ export const ERROR_CATALOG: ErrorCatalogTemplate[] = [
     "fixture": "boundary-fault seam mismatch"
   },
   {
+    "id": "harness-vitest-surface",
+    "pattern": "_vitest\\.(?:it|test|describe)\\.call\\(\\.\\.\\.\\) is not a function|(?:it|test|describe)\\.(?:each|skip|todo|only) is not a function|_vitest\\.(?:it|test|describe)\\.(?:each|skip|todo|only)",
+    "stratum": "mechanical-first",
+    "classKey": "harness-vitest-surface",
+    "source": "harness",
+    "fixture": "_vitest.it.call(...) is not a function"
+  },
+  {
     "id": "assert-not-toBe",
     "pattern": "expect\\(\\.\\.\\.\\)\\.not\\.toBe\\b failed",
     "stratum": "semantic-procedure",
