@@ -22,6 +22,13 @@ import {
   STALE_BUNDLE_BANNER,
   STALE_BUNDLE_POLL_MS,
 } from './staleBundle';
+import {
+  STAGE_LABELS,
+  canonicalizePhase,
+  formatStageElapsed,
+  stageProgress,
+  type StagePhase,
+} from './stagePipeline';
 import { WEB_BUILD_ID } from './generated/webVersion';
 import {
   CyclesPerFeatureChart,
@@ -1245,6 +1252,27 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
             pinToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
           }}
         >
+          {/* SET 56d — stage stepper (focus = current epoch, else last). */}
+          {(() => {
+            if (!pipelineEpochs.length) return null;
+            const focus = pipelineEpochs.find(ep => ep.isCurrent) ?? pipelineEpochs[pipelineEpochs.length - 1]!;
+            const focusEvents = focus.isCurrent ? events : (priorEvents[focus.id] ?? null);
+            if (focusEvents === null) return null;
+            const focusRunning = !!(focus.isCurrent && t1?.running);
+            const stages = stageProgress(focusEvents, focusRunning);
+            return (
+              <div className="stage-stepper" aria-label="Pipeline stages">
+                {stages.map(s => (
+                  <div key={s.phase} className={`stage-step stage-${s.status}`}>
+                    <span className="stage-label">{s.label}</span>
+                    {s.elapsedMs != null ? (
+                      <span className="stage-elapsed">{formatStageElapsed(s.elapsedMs)}</span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
           {pipelineEpochs.length ? pipelineEpochs.map((ep, epIdx) => {
             const epEvents = ep.isCurrent ? events : (priorEvents[ep.id] ?? null);
             const epStart = epEvents?.[0]?.ts ?? ep.ts;
@@ -1287,21 +1315,33 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                       ) : null}
                       {epEvents === null ? (
                         <div className="dim small" style={{ paddingLeft: 8 }}>loading…</div>
-                      ) : epEvents.length ? epEvents.map((e, i) => {
-                        const substrate = isSubstrateEvent({ phase: e.phase, message: e.message });
-                        return (
-                          <div
-                            key={`${ep.id}-${i}`}
-                            title={e.phase}
-                            className={`logrow tone-${t1Tone(e)}${substrate ? ' substrate-mark' : ''}`}
-                          >
-                            <span className="logts">{formatRelOffset(epStart, e.ts)}</span>
-                            <span className="loglabel">
-                              {e.featureId ? `${e.featureId} · ` : ''}{displayPipelineMessage(e.message)}
-                            </span>
-                          </div>
-                        );
-                      }) : !ckptHeader ? (
+                      ) : epEvents.length ? (() => {
+                        let prevCanon: StagePhase | null = null;
+                        return epEvents.map((e, i) => {
+                          const canon = canonicalizePhase(e.phase, prevCanon);
+                          const showBreak = prevCanon !== null && canon !== prevCanon;
+                          prevCanon = canon;
+                          const substrate = isSubstrateEvent({ phase: e.phase, message: e.message });
+                          return (
+                            <React.Fragment key={`${ep.id}-${i}`}>
+                              {showBreak ? (
+                                <div className="logrow stage-break">— {STAGE_LABELS[canon]} —</div>
+                              ) : null}
+                              <div
+                                title={e.phase}
+                                className={`logrow tone-${t1Tone(e)}${substrate ? ' substrate-mark' : ''}`}
+                              >
+                                <span className="logts">{formatRelOffset(epStart, e.ts)}</span>
+                                <span className="loglabel">
+                                  <span className="logphase">{`[${e.phase}]`}</span>
+                                  {' '}
+                                  {e.featureId ? `${e.featureId} · ` : ''}{displayPipelineMessage(e.message)}
+                                </span>
+                              </div>
+                            </React.Fragment>
+                          );
+                        });
+                      })() : !ckptHeader ? (
                         <div
                           className={`small${
                             recordMissing || (ep.isCurrent && !t1?.running && !!t1?.id)

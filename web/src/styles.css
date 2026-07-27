@@ -377,6 +377,40 @@ a { color: var(--accent); }
   content: "⚙ ";
   color: var(--frost);
 }
+/* SET 56d — pipeline stage stepper + stage-break rows + visible phase tag. */
+.stage-stepper {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: stretch;
+  margin: 0 0 10px;
+  padding: 0 8px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.stage-step {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 11px;
+  min-width: 4.5rem;
+}
+.stage-step .stage-label { font-weight: 600; }
+.stage-step .stage-elapsed { font-variant-numeric: tabular-nums; opacity: 0.85; }
+.stage-done { color: var(--ok); border-color: rgba(63, 185, 111, 0.35); }
+.stage-active { color: var(--warn); border-color: rgba(217, 164, 65, 0.45); }
+.stage-failed { color: var(--bad); border-color: rgba(229, 96, 76, 0.45); }
+.stage-pending { color: var(--dim); }
+.logrow.stage-break {
+  color: var(--accent);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  border-top: 1px solid var(--line);
+  margin-top: 6px;
+}
+.logphase { opacity: 0.85; }
 .evidence-strata { margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 
 /* SET 19 — Admin metrics grid */
