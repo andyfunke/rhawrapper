@@ -73,6 +73,15 @@ import {
 import type { ClassKeyCoverageStratum } from './reportEvidence';
 import type { EfficacyBucket } from './reportEvidence';
 import {
+  emptySubstratePageEfficacy,
+  formatSubstratePageEfficacy,
+  noteSubstratePageEfficacy,
+} from './statsAggregate';
+import {
+  buildSubstrateHandoff,
+  type SubstrateHandoffAttempt,
+} from './substrateHandoff';
+import {
   acceptCaseBody,
   attemptMechanicalFix,
   bindFixTestCases,
@@ -387,7 +396,23 @@ export async function runTier1Job(opts: {
     if (outcome === 'mechanical-candidate') row.mechanicalCandidate = true;
     classKeySightings.set(classKey, row);
   };
-  const recordSubstrateAttempt = (classKey: string, attempt: MechanicalFixAttempt) => {
+  // SET 45b — per-feature deterministic trail for the substrate handoff page.
+  const handoffAttemptsByFeature = new Map<string, SubstrateHandoffAttempt[]>();
+  const handoffMetaByFeature = new Map<string, { classKey: string; stratum?: string }>();
+  const substrateHandoffFor = (featureId: string) => {
+    const attempts = handoffAttemptsByFeature.get(featureId) ?? [];
+    const meta = handoffMetaByFeature.get(featureId);
+    return buildSubstrateHandoff({
+      classKey: meta?.classKey ?? 'unknown',
+      stratum: meta?.stratum,
+      attempts,
+    });
+  };
+  const recordSubstrateAttempt = (
+    classKey: string,
+    attempt: MechanicalFixAttempt,
+    featureId?: string | null,
+  ) => {
     noteClassKey(classKey, 'seen');
     if (attempt.status === 'fixed') noteClassKey(classKey, 'fixed');
     else if (
@@ -395,6 +420,25 @@ export async function runTier1Job(opts: {
       && /ambiguous|fitness tie|>4 candidates/i.test(attempt.reason ?? '')
     ) {
       noteClassKey(classKey, 'mechanical-candidate');
+    }
+    // SET 45b — accumulate handoff trail for the next fill/repair draw.
+    if (featureId) {
+      handoffMetaByFeature.set(featureId, {
+        classKey,
+        stratum: typeof attempt.stratum === 'string' ? attempt.stratum : undefined,
+      });
+      const handler = /^unresolved-import\b/.test(classKey)
+        ? 'import-rewire'
+        : (classKey.split('|')[0] ?? classKey);
+      const list = handoffAttemptsByFeature.get(featureId) ?? [];
+      list.push({
+        handler,
+        status: attempt.status,
+        reason: attempt.reason,
+        candidateSites: attempt.candidateSites,
+        note: attempt.fix?.note,
+      });
+      handoffAttemptsByFeature.set(featureId, list);
     }
   };
   // SET 37h — shared failure stack (parse/fill/stalled); model draws from the end.
@@ -414,6 +458,8 @@ export async function runTier1Job(opts: {
     bucket.cases++;
     if (filled) bucket.filled++;
   };
+  // SET 45c — superbuffer efficacy: draws WITH substrate page vs WITHOUT.
+  const sbPageEff = emptySubstratePageEfficacy();
   // SET 18f — aggregate clade counts across features (do not overwrite per feature).
   let cladeSchemadTotal = 0;
   let cladeFreeformTotal = 0;
@@ -457,17 +503,17 @@ export async function runTier1Job(opts: {
     }
   };
 
-  // SET 4b / 15 — disclose out-of-scope prompt items before any model call.
+  // SET 4b / 15 / 44 — disclose out-of-scope prompt items before any model call.
   const scanText = opts.rawPrompt ?? opts.prompt;
   const fmtLine = (line?: number) => (line != null ? ` (line ${line})` : '');
   for (const hit of scanCapabilities(scanText)) {
     deferred.push(hit);
     if (hit.partial) {
       emit('encode', null,
-        `partially deferred: ${hit.clause ?? hit.item}${fmtLine(hit.line)} — ${hit.capability} (0 tok)`);
+        `partially excluded: ${hit.clause ?? hit.item}${fmtLine(hit.line)} — ${hit.capability} (0 tok)`);
     } else {
       emit('encode', null,
-        `deferred: "${hit.item}" requires ${hit.capability} — out of Tier 1 scope${fmtLine(hit.line)}`);
+        `excluded: "${hit.item}" — requires ${hit.capability}; not testable in this runtime${fmtLine(hit.line)}`);
     }
   }
 
@@ -530,7 +576,7 @@ export async function runTier1Job(opts: {
 
   type FeatureFillOutcome =
     | { status: 'frozen' }
-    | { status: 'skipped'; reason: string }    // out of Tier 1 scope
+    | { status: 'skipped'; reason: string }    // capability exclusion (not testable)
     | { status: 'deferred'; reason: string };  // fill exhaustion — retry candidate
 
   /** SET 32c/32g/32h/32i — attempt to fill + freeze ONE feature. Never
@@ -581,24 +627,24 @@ export async function runTier1Job(opts: {
         for (const hit of full) {
           deferred.push(hit);
           emit('ir', feature.id,
-            `deferred: "${hit.item}" requires ${hit.capability} — out of Tier 1 scope${fmtLine(hit.line)}`);
+            `excluded: "${hit.item}" — requires ${hit.capability}; not testable in this runtime${fmtLine(hit.line)}`);
         }
         problems.push(
-          `${feature.id}: case "${p.name}" deferred — requires ${full[0]!.capability}`,
+          `${feature.id}: case "${p.name}" excluded — requires ${full[0]!.capability}`,
         );
         continue;
       }
       for (const hit of partial) {
         deferred.push(hit);
         emit('ir', feature.id,
-          `partially deferred: ${hit.clause ?? hit.item}${fmtLine(hit.line)}`);
+          `partially excluded: ${hit.clause ?? hit.item}${fmtLine(hit.line)}`);
       }
       keptCases.push(p);
     }
     plan = { ...plan, cases: keptCases };
     if (!plan.cases.length) {
-      problems.push(`${feature.id}: abandoned — all planned cases deferred (out of Tier 1 scope)`);
-      emit('ir', feature.id, 'abandoned — all planned cases deferred');
+      problems.push(`${feature.id}: abandoned — all planned cases excluded`);
+      emit('ir', feature.id, 'abandoned — all planned cases excluded');
       return { status: 'skipped', reason: 'all planned cases out-of-scope' };
     }
     let fill = applyTemplates(plan, feature.edgeCases);
@@ -694,6 +740,7 @@ export async function runTier1Job(opts: {
             target: freeHole.name,
             stage: 'fill',
             conceptText: conceptByFeature.get(feature.id) ?? null,
+            substrateHandoff: substrateHandoffFor(feature.id),
             signature: freeHole.signature
               ? {
                 name: freeHole.signature.name,
@@ -1705,7 +1752,7 @@ export async function runTier1Job(opts: {
       const suiteFile: GeneratedFile = { path: sample.testFile, content: frozenContent };
       metrics.substrateAttempts++;
       const attempt = attemptMechanicalFix(liveCls, artifactFiles(), suiteFile, spec);
-      recordSubstrateAttempt(liveCls.classKey, attempt);
+      recordSubstrateAttempt(liveCls.classKey, attempt, sample.id);
       type MechFixRow = { path: string; content: string; note: string; classKey: string };
       let toApply: MechFixRow[];
       if (attempt.status === 'fixed' && attempt.fix) {
@@ -1874,7 +1921,7 @@ export async function runTier1Job(opts: {
             if (!crashRepairPrecondition(c0, artifactFiles(), suiteFile)) {
               metrics.substrateAttempts++;
               const attempt = attemptMechanicalFix(c0, artifactFiles(), suiteFile, spec);
-              recordSubstrateAttempt(c0.classKey, attempt);
+              recordSubstrateAttempt(c0.classKey, attempt, feature.id);
               let fixed = false;
               if (attempt.status === 'fixed' && attempt.fix) {
                 const toApply = attempt.fixes?.length ? attempt.fixes : [attempt.fix];
@@ -2144,7 +2191,7 @@ export async function runTier1Job(opts: {
           for (const c of classified) {
             metrics.substrateAttempts++;
             const attempt = attemptMechanicalFix(c, artifactFiles(), suiteFile, spec);
-            recordSubstrateAttempt(c.classKey, attempt);
+            recordSubstrateAttempt(c.classKey, attempt, feature.id);
             if (
               attempt.status === 'cataloged'
               || attempt.status === 'catalog-drift'
@@ -2468,6 +2515,8 @@ export async function runTier1Job(opts: {
           let superbufferBlock = '';
           /** SET 34d — template presence for this repair-pass superbuffer. */
           let rhaSbHadTemplates: boolean | null = null;
+          /** SET 45c — substrate handoff page presence for this repair-pass. */
+          let rhaSbHadSubstratePage: boolean | null = null;
           const focusIsCrash = focus[0] ? isCrashClass(focus[0].kind) : false;
 
           // SET 37c — mock-API mechanical class: never spend a model call.
@@ -2503,6 +2552,7 @@ export async function runTier1Job(opts: {
               target: focusKey || focusErrs[0]?.name || 'freeform',
               stage: 'repair',
               conceptText: conceptByFeature.get(feature.id) ?? null,
+              substrateHandoff: substrateHandoffFor(feature.id),
               findingEvidence: [
                 ...assertionDiffs,
                 ...focusErrs.map(e => e.message.split('\n')[0] ?? ''),
@@ -2519,6 +2569,7 @@ export async function runTier1Job(opts: {
             superbufferBlock = formatSuperbufferForPrompt(assembly);
             metrics.superbufferDraws++;
             rhaSbHadTemplates = assembly.templates.length > 0;
+            rhaSbHadSubstratePage = !!assembly.pages.substrate;
           }
           lastAction = `LLM repair pass ${pass} (permutation) on ${focus[0]?.classKey ?? 'all'}`;
           emit('rha', feature.id,
@@ -2625,6 +2676,9 @@ export async function runTier1Job(opts: {
                 emit('rha', feature.id, permutationEvent(pick));
                 emit('rha', feature.id, incumbentKeptEvent(pass));
                 if (rhaSbHadTemplates != null) noteSbEfficacy(rhaSbHadTemplates, false);
+                if (rhaSbHadSubstratePage != null) {
+                  noteSubstratePageEfficacy(sbPageEff, rhaSbHadSubstratePage, false);
+                }
                 // SET 36e — track identical-finding no-improvement streak.
                 if (focusKey === lastFocusKey) noImproveStreak++;
                 else { lastFocusKey = focusKey; noImproveStreak = 1; }
@@ -2657,6 +2711,10 @@ export async function runTier1Job(opts: {
                 // SET 34d — repair-pass superbuffer efficacy sample.
                 if (rhaSbHadTemplates != null) {
                   noteSbEfficacy(rhaSbHadTemplates, true);
+                }
+                // SET 45c — substrate-page efficacy sample.
+                if (rhaSbHadSubstratePage != null) {
+                  noteSubstratePageEfficacy(sbPageEff, rhaSbHadSubstratePage, true);
                 }
               }
             }
@@ -2834,7 +2892,7 @@ export async function runTier1Job(opts: {
             if (!e.cls) continue;
             const attempt = attemptMechanicalFix(e.cls, artifactFiles(), suiteFile, spec);
             metrics.substrateAttempts++;
-            recordSubstrateAttempt(e.cls.classKey, attempt);
+            recordSubstrateAttempt(e.cls.classKey, attempt, fid);
             if (attempt.status === 'fixed' && attempt.fix) {
               applyMechFixes(
                 (attempt.fixes?.length ? attempt.fixes : [attempt.fix]).map(fx => ({
@@ -2935,6 +2993,12 @@ export async function runTier1Job(opts: {
   if (sbWithTpl.cases + sbNoTpl.cases > 0) {
     noteEvidence('done', null, [formatSuperbufferEfficacy(sbWithTpl, sbNoTpl)]);
   }
+  // SET 45c — substrate-page efficacy (WITH vs WITHOUT handoff).
+  if (sbPageEff.withPage.cases + sbPageEff.withoutPage.cases > 0) {
+    noteEvidence('done', null, [
+      formatSubstratePageEfficacy(sbPageEff.withPage, sbPageEff.withoutPage),
+    ]);
+  }
   emit('done', null,
     `${built.size} files built, ${frozenTests.length} suites frozen, ${problems.length} problems — `
     + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched${faultSuffix}${uncoveredSuffix}, `
@@ -2965,13 +3029,13 @@ export async function runTier1Job(opts: {
     ...formatClassKeyCoverageRule(coverageRows),
   ]);
   if (deferred.length) {
-    // SET 37g — permanent until capability tier exists (no false later-pickup).
+    // SET 37g / 44 — capability exclusion (not a later revisit / tier promise).
     for (const d of deferred) {
       problems.push(formatPermanentDeferral(d.capability));
     }
     const caps = [...new Set(deferred.map(d => d.capability))].sort().join(', ');
     problems.push(
-      `${deferred.length} prompt items deferred (capabilities: ${caps}) — see TRACEABILITY.md`,
+      `${deferred.length} prompt items excluded (capabilities: ${caps}) — see TRACEABILITY.md`,
     );
   }
   return {

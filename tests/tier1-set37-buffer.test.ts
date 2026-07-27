@@ -84,12 +84,15 @@ describe('SET 37e superbuffer pages', () => {
   });
 
   it('exposes stage policy pages: fill / build / repair', () => {
-    expect(STAGE_PAGE_POLICY.fill).toEqual(['spec', 'contract', 'corpus', 'siblings']);
+    // SET 45b — substrate page high-priority on fill/repair (omitted when empty).
+    expect(STAGE_PAGE_POLICY.fill).toEqual([
+      'substrate', 'spec', 'contract', 'corpus', 'siblings',
+    ]);
     expect(STAGE_PAGE_POLICY.build).toEqual([
       'spec', 'contract', 'constants', 'frozen', 'concept', 'corpus',
     ]);
     expect(STAGE_PAGE_POLICY.repair).toEqual([
-      'finding-evidence', 'constants', 'contract', 'frozen', 'lessons', 'concept',
+      'substrate', 'finding-evidence', 'constants', 'contract', 'frozen', 'lessons', 'concept',
     ]);
 
     const f = feature({ id: 'F2' });
@@ -221,7 +224,7 @@ describe('SET 37h / 37a failure stack primitives', () => {
 describe('SET 37g / 38c report strings', () => {
   it('formats permanent deferral, continue-project note, parse-poison line', () => {
     expect(formatPermanentDeferral('mock-API')).toBe(
-      'deferred (permanent until mock-API tier exists)',
+      'excluded — requires mock-API; not testable in this runtime',
     );
     expect(formatContinueProjectReplanNote(3)).toMatch(/replan 3 previously-dropped/);
     expect(formatParsePoisonIncidents(2, 5)).toBe(

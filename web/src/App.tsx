@@ -6,7 +6,7 @@ import {
   collectReportEvidence,
   SEED_SOLUTION_STRATA,
 } from '../../src/tier1/reportEvidence';
-import { jobEventToneCss, t1EventToneCss } from '../../src/tier1/eventTone';
+import { isSubstrateEvent, jobEventToneCss, t1EventToneCss } from '../../src/tier1/eventTone';
 import { emptyPipelineLogLabel, RUN_RECORD_MISSING } from '../../src/tier1/persistSafe';
 import { AdminView } from './AdminView';
 import { InstallStatsPanel } from './InstallStatsPanel';
@@ -344,7 +344,7 @@ function useElapsed(startIso: string, running: boolean, lastEventTs?: string): s
 
 const TERMINAL = new Set(['complete', 'failed', 'interrupted', 'insufficient-input']);
 
-function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' | 'dim' | 'neutral' } {
+function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' | 'friction' | 'dim' | 'neutral' } {
   const d = ev.data;
   // SET 37i — tone from single source of truth (eventTone.ts); labels stay local.
   const tone = jobEventToneCss(ev);
@@ -583,6 +583,10 @@ interface Tier1Metrics {
   irSurgeries?: number;
   irGenAttempts?: number;
   mechanicalFixes?: number;
+  substrateAttempts?: number;
+  substrateFixes?: number;
+  substrateRefusals?: number;
+  substrateNoHandler?: number;
   templatedCases?: number;
   /** @deprecated SET 14g — prefer permBatches / permCandidates / permImproved */
   permutationDraws?: number;
@@ -665,8 +669,8 @@ function fmtUsd(n: number | null | undefined, digits = 4): string {
   return `$${n.toFixed(digits)}`;
 }
 
-/** SET 37i — Tier 1 tone from eventTone.ts (single source of truth). */
-function t1Tone(e: { phase: string; message: string }): 'ok' | 'bad' | 'warn' | 'dim' | 'neutral' {
+/** SET 37i / 42g — Tier 1 tone from eventTone.ts (single source of truth). */
+function t1Tone(e: { phase: string; message: string }): 'ok' | 'bad' | 'warn' | 'friction' | 'dim' | 'neutral' {
   return t1EventToneCss(e);
 }
 
@@ -1169,14 +1173,20 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                 </div>
                 {epEvents === null ? (
                   <div className="dim small" style={{ paddingLeft: 8 }}>loading…</div>
-                ) : epEvents.length ? epEvents.map((e, i) => (
-                  <div key={`${ep.id}-${i}`} className={`logrow tone-${t1Tone(e)}`}>
+                ) : epEvents.length ? epEvents.map((e, i) => {
+                  const substrate = isSubstrateEvent({ phase: e.phase, message: e.message });
+                  return (
+                  <div
+                    key={`${ep.id}-${i}`}
+                    className={`logrow tone-${t1Tone(e)}${substrate ? ' substrate-mark' : ''}`}
+                  >
                     <span className="logts">{relTime(epStart, e.ts)}</span>
                     <span className="loglabel">
                       {e.featureId ? `${e.featureId} · ` : ''}{displayPipelineMessage(e.message)}
                     </span>
                   </div>
-                )) : (
+                  );
+                }) : (
                   <div
                     className={`small${
                       (!ep.isCurrent && missingPriorRecords[ep.id]) || (ep.isCurrent && !t1?.running)
@@ -1271,6 +1281,13 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
             )}
             {(m.mechanicalFixes ?? 0) > 0 && (
               <span><b className="ok">{m.mechanicalFixes}</b> substrate fixes <span className="dim">(0 tok)</span></span>
+            )}
+            {((m.substrateAttempts ?? 0) > 0 || (m.mechanicalFixes ?? 0) > 0) && (
+              <span className="dim" title="SET 45a — deterministic substrate actions">
+                substrate: {(m.substrateAttempts ?? m.mechanicalFixes ?? 0)} actions
+                {' '}({m.substrateFixes ?? m.mechanicalFixes ?? 0} fixes · {m.substrateAttempts ?? 0} attempts ·{' '}
+                {m.substrateRefusals ?? 0} refusals · {m.substrateNoHandler ?? 0} candidates)
+              </span>
             )}
             {(m.templatedCases ?? 0) > 0 && (
               <span><b className="ok">{m.templatedCases}</b> templated cases</span>

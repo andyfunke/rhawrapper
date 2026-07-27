@@ -1,14 +1,15 @@
 /**
- * SET 17 / 37e / 43b(ii) — Superbuffer: substrate-sourced entropy as named PAGES.
+ * SET 17 / 37e / 43b(ii) / 45b — Superbuffer: substrate-sourced entropy as named PAGES.
  *
  * Pages under SUPERBUFFER_TOKEN_CAP, exposed per stage:
- *   fill:   spec + contract + corpus + siblings
+ *   fill:   substrate + spec + contract + corpus + siblings
  *   build:  spec + contract + constants + frozen + concept + corpus
- *   repair: finding-evidence + constants + contract + frozen + lessons + concept
+ *   repair: substrate + finding-evidence + constants + contract + frozen + lessons + concept
  *
  * `spec` is the LITERAL encoded feature text from Parse (not discarded).
  * `constants` are spec literals (statuses/limits/dimensions/format strings) — intent oracle.
  * `concept` is 37f ideation output — context only; never extract code.
+ * `substrate` is the SET 45b handoff (omit when no deterministic history).
  */
 import type { FeatureNode, FeatureSpec, GeneratedFile } from '../core/types';
 import type { IRCaseGen, IRParts } from '../core/irScaffold';
@@ -16,12 +17,18 @@ import type { Tier1Lesson } from './substrate';
 import { TESTGEN_TEMPLATES } from './testgenOracle.generated';
 import type { TestgenTemplate } from './testgenOracle.generated';
 import { lookupRepairOracle } from './repairOracle.generated';
+import {
+  formatSubstrateHandoffPage,
+  hasSubstrateHandoffHistory,
+  type SubstrateHandoff,
+} from './substrateHandoff';
 
 /** Soft token budget for the assembled buffer (~4 chars/token heuristic). */
 export const SUPERBUFFER_TOKEN_CAP = 1200;
 
-/** SET 37e / 43b(ii) — named pages. */
+/** SET 37e / 43b(ii) / 45b — named pages. */
 export type SuperbufferPageName =
+  | 'substrate'
   | 'spec'
   | 'contract'
   | 'constants'
@@ -40,12 +47,15 @@ export interface SuperbufferPage {
   approxTokens: number;
 }
 
-/** Exposure policy per stage (order = pack priority). */
+/** Exposure policy per stage (order = pack priority). Substrate early on fill/repair. */
 export const STAGE_PAGE_POLICY: Record<SuperbufferStage, SuperbufferPageName[]> = {
-  fill: ['spec', 'contract', 'corpus', 'siblings'],
+  fill: ['substrate', 'spec', 'contract', 'corpus', 'siblings'],
   build: ['spec', 'contract', 'constants', 'frozen', 'concept', 'corpus'],
-  repair: ['finding-evidence', 'constants', 'contract', 'frozen', 'lessons', 'concept'],
+  repair: ['substrate', 'finding-evidence', 'constants', 'contract', 'frozen', 'lessons', 'concept'],
 };
+
+/** Re-export handoff types for Integration / tests. */
+export type { SubstrateHandoff };
 
 /** Soft cap for extracted spec literals on the constants page. */
 const SPEC_CONSTANTS_CAP = 24;
@@ -118,6 +128,11 @@ export interface SuperbufferContext {
   conceptText?: string | null;
   /** SET 37e repair — finding evidence page body. */
   findingEvidence?: string | null;
+  /**
+   * SET 45b — substrate handoff page. Packed only when history exists;
+   * null/empty omits the page entirely (no empty-page noise).
+   */
+  substrateHandoff?: SubstrateHandoff | null;
 }
 
 export interface SuperbufferAssembly {
@@ -422,7 +437,13 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
     ].join('\n')
     : '';
 
+  // SET 45b — substrate handoff (omit when no history / empty string).
+  const substrateText = hasSubstrateHandoffHistory(ctx.substrateHandoff)
+    ? formatSubstrateHandoffPage(ctx.substrateHandoff)
+    : '';
+
   const pageSources: Partial<Record<SuperbufferPageName, string>> = {
+    substrate: substrateText,
     spec: `Page spec — encoded feature text:\n${specText}`,
     contract: contractText,
     constants: constantsText,

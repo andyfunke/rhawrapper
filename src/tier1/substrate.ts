@@ -600,6 +600,8 @@ export interface MechanicalFixAttempt {
   stratum?: ErrorStratum | 'catalog-drift';
   /** SET 20a — multi-file mechanical rewrites (duplicate-decl). */
   fixes?: MechanicalFix[];
+  /** SET 45b — named candidate sites when refuse is ambiguity (model should pick). */
+  candidateSites?: string[];
 }
 
 /** SET 39b — human/metrics label; replaces bare no-handler. */
@@ -955,6 +957,7 @@ export function attemptMechanicalFix(
         fix: null,
         status: 'refused',
         reason: `ambiguous export module (>4 candidates: ${modCands.length})`,
+        candidateSites: moduleKeys,
       };
     }
     const picked = selectMechanicalCandidate(modCands, c => ({
@@ -970,6 +973,7 @@ export function attemptMechanicalFix(
         reason: picked.reason.includes('tie')
           ? `ambiguous export module (${picked.reason})`
           : picked.reason,
+        candidateSites: moduleKeys,
       };
     }
     return { status: 'fixed', fix: picked.winner.fix };

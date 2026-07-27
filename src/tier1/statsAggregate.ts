@@ -1,9 +1,13 @@
 /**
- * SET 19 — pure install-stats aggregation + 2D metrics grid + export serializers.
+ * SET 19 / 45a / 45c — pure install-stats aggregation + 2D metrics grid +
+ * export serializers + substrate strip / page-efficacy helpers.
  * Consumed by tests and the web Admin view; background.js mirrors the totals shape.
  */
 
 import { formatHms } from './metricsHelpers';
+
+/** SET 34d / 45c — fill/repair outcome bucket for efficacy splits. */
+export type EfficacyBucket = { cases: number; filled: number };
 
 export type RunOutcome = 'successful' | 'partial' | 'failed' | 'cancelled' | 'running';
 
@@ -50,6 +54,12 @@ export interface StatsTotals {
     sbDraws: number; sbWins: number;
     /** SET 37f — concept ideation draws. */
     conceptDraws: number;
+    /** SET 45c — draws whose superbuffer packed a substrate handoff page. */
+    pageWithCases: number;
+    pageWithFilled: number;
+    /** SET 45c — draws whose superbuffer omitted the substrate page. */
+    pageWithoutCases: number;
+    pageWithoutFilled: number;
   };
   perm: { batches: number; candidates: number; improved: number };
   surgeries: { irCase: number; crash: number };
@@ -113,6 +123,67 @@ export function substrateHitRate(fixes: number, attempts: number): number | null
   return fixes / attempts;
 }
 
+/**
+ * SET 45a — metrics-card strip (no UI here; Integration renders the string).
+ * `substrate: N actions (F fixes · A attempts · R refusals · C candidates)`
+ */
+export function formatSubstrateStrip(opts: {
+  actions: number;
+  fixes: number;
+  attempts: number;
+  refusals: number;
+  candidates: number;
+}): string {
+  const n = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+  return (
+    `substrate: ${n(opts.actions)} actions `
+    + `(${n(opts.fixes)} fixes · ${n(opts.attempts)} attempts · `
+    + `${n(opts.refusals)} refusals · ${n(opts.candidates)} candidates)`
+  );
+}
+
+/** SET 45c — empty efficacy buckets for WITH/WITHOUT substrate page sampling. */
+export function emptySubstratePageEfficacy(): {
+  withPage: EfficacyBucket;
+  withoutPage: EfficacyBucket;
+} {
+  return {
+    withPage: { cases: 0, filled: 0 },
+    withoutPage: { cases: 0, filled: 0 },
+  };
+}
+
+/** SET 45c — sample one fill/repair outcome into the WITH/WITHOUT buckets. */
+export function noteSubstratePageEfficacy(
+  buckets: { withPage: EfficacyBucket; withoutPage: EfficacyBucket },
+  hadSubstratePage: boolean,
+  filled: boolean,
+): void {
+  const bucket = hadSubstratePage ? buckets.withPage : buckets.withoutPage;
+  bucket.cases++;
+  if (filled) bucket.filled++;
+}
+
+/**
+ * SET 45c — report line (34d pattern):
+ * `substrate page: N cases, M filled (X%) · no substrate page: N', M' (X'%)`
+ */
+export function formatSubstratePageEfficacy(
+  withPage: EfficacyBucket,
+  withoutPage: EfficacyBucket,
+): string {
+  const pct = (m: number, n: number) => (n === 0 ? 0 : Math.round((100 * m) / n));
+  const a = withPage;
+  const b = withoutPage;
+  return (
+    `substrate page: ${a.cases} cases, ${a.filled} filled (${pct(a.filled, a.cases)}%)`
+    + ` · no substrate page: ${b.cases} cases, ${b.filled} filled (${pct(b.filled, b.cases)}%)`
+  );
+}
+
+/** Alias — SET 45c `formatReportLine` name for Integration. */
+export const formatSubstratePageEfficacyReportLine = formatSubstratePageEfficacy;
+
 export function emptyStatsTotals(): StatsTotals {
   return {
     runs: { total: 0, successful: 0, partial: 0, failed: 0, cancelled: 0, running: 0 },
@@ -137,6 +208,8 @@ export function emptyStatsTotals(): StatsTotals {
       fixes: 0, attempts: 0, refusals: 0, noHandler: 0,
       mechanical: 0, model: 0, templated: 0,
       sbDraws: 0, sbWins: 0, conceptDraws: 0,
+      pageWithCases: 0, pageWithFilled: 0,
+      pageWithoutCases: 0, pageWithoutFilled: 0,
     },
     perm: { batches: 0, candidates: 0, improved: 0 },
     surgeries: { irCase: 0, crash: 0 },
@@ -219,6 +292,11 @@ export function runSnapshot(rec: RunRecordLike): Record<string, number | null> {
     superbufferDraws: num(m.superbufferDraws),
     superbufferWins: num(m.superbufferWins),
     conceptDraws: num(m.conceptDraws),
+    // SET 45c — substrate handoff page efficacy (Integration populates metrics).
+    substratePageWithCases: num(m.substratePageWithCases),
+    substratePageWithFilled: num(m.substratePageWithFilled),
+    substratePageWithoutCases: num(m.substratePageWithoutCases),
+    substratePageWithoutFilled: num(m.substratePageWithoutFilled),
     permBatches: num(m.permBatches),
     permCandidates: num(m.permCandidates != null ? m.permCandidates : m.permutationDraws),
     permImproved: num(m.permImproved ?? m.permutationWins),
@@ -310,6 +388,10 @@ export function contributeRunToTotals(totals: StatsTotals, rec: RunRecordLike): 
   t.substrate.sbDraws += num(m.superbufferDraws);
   t.substrate.sbWins += num(m.superbufferWins);
   t.substrate.conceptDraws += num(m.conceptDraws);
+  t.substrate.pageWithCases += num(m.substratePageWithCases);
+  t.substrate.pageWithFilled += num(m.substratePageWithFilled);
+  t.substrate.pageWithoutCases += num(m.substratePageWithoutCases);
+  t.substrate.pageWithoutFilled += num(m.substratePageWithoutFilled);
 
   // SET 35e — never treat permutationDraws as batches (draws ≈ candidates;
   // candidates should be ~3× batches). Legacy rows with only permutationDraws
@@ -499,6 +581,18 @@ export function aggregateInstallStats(
     superbufferDraws: cell(snap?.superbufferDraws ?? null, null, null, null, life.substrate.sbDraws),
     superbufferWins: cell(snap?.superbufferWins ?? null, null, null, null, life.substrate.sbWins),
     conceptDraws: cell(snap?.conceptDraws ?? null, null, null, null, life.substrate.conceptDraws),
+    substratePageWithCases: cell(
+      snap?.substratePageWithCases ?? null, null, null, null, life.substrate.pageWithCases,
+    ),
+    substratePageWithFilled: cell(
+      snap?.substratePageWithFilled ?? null, null, null, null, life.substrate.pageWithFilled,
+    ),
+    substratePageWithoutCases: cell(
+      snap?.substratePageWithoutCases ?? null, null, null, null, life.substrate.pageWithoutCases,
+    ),
+    substratePageWithoutFilled: cell(
+      snap?.substratePageWithoutFilled ?? null, null, null, null, life.substrate.pageWithoutFilled,
+    ),
 
     permBatches: cell(snap?.permBatches ?? null, null, null, null, life.perm.batches),
     permCandidates: cell(snap?.permCandidates ?? null, null, null, null, life.perm.candidates),
@@ -619,6 +713,10 @@ const GRID_SPEC: {
       { key: 'superbufferDraws', label: 'Superbuffer draws', format: 'int' },
       { key: 'superbufferWins', label: 'Superbuffer wins', format: 'int', tone: 'ok' },
       { key: 'conceptDraws', label: 'Concept draws', format: 'int' },
+      { key: 'substratePageWithCases', label: 'Substrate page cases', format: 'int' },
+      { key: 'substratePageWithFilled', label: 'Substrate page filled', format: 'int', tone: 'ok' },
+      { key: 'substratePageWithoutCases', label: 'No substrate page cases', format: 'int' },
+      { key: 'substratePageWithoutFilled', label: 'No substrate page filled', format: 'int' },
     ],
   },
   {

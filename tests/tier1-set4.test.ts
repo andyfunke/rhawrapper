@@ -136,17 +136,17 @@ describe('SET 4c plan-time capability gate', () => {
       runSuite: makeEvalSuiteRunner(),
       onEvent: e => events.push(e.message),
     });
-    expect(events.some(m => m.includes('deferred:') && m.includes('database'))).toBe(true);
-    expect(res.problems.some(p => p.includes('deferred') && p.includes('CREATE TABLE'))).toBe(true);
-    // The deferred edge must not appear in the frozen suite.
+    expect(events.some(m => m.includes('excluded:') && m.includes('database'))).toBe(true);
+    expect(res.problems.some(p => p.includes('excluded') && p.includes('CREATE TABLE'))).toBe(true);
+    // The excluded edge must not appear in the frozen suite.
     expect(res.frozenTests[0]?.content ?? '').not.toContain('CREATE TABLE');
-    // Behavior + remaining edge may still draw; deferred edge never requested by name.
+    // Behavior + remaining edge may still draw; excluded edge never requested by name.
     expect(res.deferred?.some(d => d.capability === 'database')).toBe(true);
   });
 });
 
-describe('SET 4d TRACEABILITY deferred + contractVersion', () => {
-  it('renders Deferred items and contract version', async () => {
+describe('SET 4d TRACEABILITY excluded + contractVersion', () => {
+  it('renders Excluded section and contract version', async () => {
     const llm = mockClient();
     const res = await runTier1Job({
       prompt: WIKI_SNIPPET,
@@ -159,7 +159,9 @@ describe('SET 4d TRACEABILITY deferred + contractVersion', () => {
     const repo = await buildRepo(res);
     const text = await repo.fs.promises.readFile('/repo/TRACEABILITY.md', 'utf8') as string;
     expect(text).toContain('Harness contract version: `V1.11+abcd1234abcd1234`');
-    expect(text).toContain('## Deferred items');
+    expect(text).toContain('## Excluded (untested — no runtime capability)');
+    expect(text).not.toContain('## Deferred items');
+    expect(text).not.toMatch(/Tier 1 scope/);
     expect(text).toMatch(/database|redis|network|computed-style|browser/);
   });
 });

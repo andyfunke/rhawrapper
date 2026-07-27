@@ -340,9 +340,47 @@ export function formatConceptEfficacy(
   );
 }
 
-/** SET 37g — capability-deferred disclosure. */
+/**
+ * SET 37g / 44 — capability exclusion disclosure (not a later revisit).
+ * Kept name `formatPermanentDeferral` for call-site stability; copy is "excluded".
+ */
 export function formatPermanentDeferral(capability: string): string {
-  return `deferred (permanent until ${capability} tier exists)`;
+  return `excluded — requires ${capability}; not testable in this runtime`;
+}
+
+/** Minimal hit shape for TRACEABILITY exclusion rendering (SET 44). */
+export type ExcludedCapabilityHit = {
+  item: string;
+  capability: string;
+  line?: number;
+  partial?: boolean;
+  clause?: string;
+};
+
+/**
+ * SET 44 — TRACEABILITY.md exclusion section. Full item text + line provenance;
+ * one factual footnote (no roadmap).
+ */
+export function renderExcludedTraceabilitySection(
+  hits: readonly ExcludedCapabilityHit[],
+): string[] {
+  if (!hits.length) return [];
+  const lines = [
+    '## Excluded (untested — no runtime capability)',
+    '',
+  ];
+  for (const d of hits) {
+    const lineBit = d.line != null ? `line ${d.line} · ` : '';
+    const partialBit = d.partial ? 'partially excluded · ' : '';
+    const body = d.partial && d.clause ? d.clause : d.item;
+    lines.push(`- ${lineBit}${partialBit}**${d.capability}**: ${body}`);
+  }
+  lines.push(
+    '',
+    'Note: computed-style is the sole excluded capability technically reachable in a browser runtime; others require infrastructure this product does not ship.',
+    '',
+  );
+  return lines;
 }
 
 /**
@@ -493,11 +531,12 @@ const EVIDENCE_PREFIXES = [
   'seam-dump-program:',
   'spec:',
   'buffer had templates:',
+  'substrate page:',
   'concept page:',
   'planner bypass:',
   'parse-poison incidents:',
   'solution-strata',
-  'deferred (permanent until',
+  'excluded — requires',
   'continue-project:',
   'hang:',
   'substrate hit-rate:',
@@ -526,10 +565,13 @@ export type CollectedReportEvidence = {
   specHash: string | null;
   efficacy: string | null;
   conceptEfficacy: string | null;
+  /** SET 45c — substrate handoff page efficacy. */
+  substratePageEfficacy: string | null;
   plannerBypass: string[];
   parseDrops: string[];
   parsePoison: string | null;
   solutionStrata: string[];
+  /** SET 44 — capability exclusion lines; field name kept for App.tsx (TODO Integration: rename → exclusions). */
   permanentDeferrals: string[];
   continueProjectNote: string | null;
   /** SET 40h — calls that stalled > 3× stage median. */
@@ -559,6 +601,7 @@ export function collectReportEvidence(
   let specHash: string | null = null;
   let efficacy: string | null = null;
   let conceptEfficacy: string | null = null;
+  let substratePageEfficacy: string | null = null;
   let parsePoison: string | null = null;
   let continueProjectNote: string | null = null;
   let substrateHitRate: string | null = null;
@@ -571,11 +614,12 @@ export function collectReportEvidence(
     else if (m.startsWith('crash:')) crashLines.push(m);
     else if (m.startsWith('spec:') && m.includes('of encode output')) specHash = m;
     else if (m.startsWith('buffer had templates:')) efficacy = m;
+    else if (m.startsWith('substrate page:')) substratePageEfficacy = m;
     else if (m.startsWith('concept page:')) conceptEfficacy = m;
     else if (m.startsWith('planner bypass:')) plannerBypass.push(m);
     else if (m.startsWith('parse-poison incidents:')) parsePoison = m;
     else if (m.startsWith('solution-strata')) solutionStrataFromEvents.push(m);
-    else if (m.startsWith('deferred (permanent until')) permanentDeferrals.push(m);
+    else if (m.startsWith('excluded — requires')) permanentDeferrals.push(m);
     else if (m.startsWith('continue-project:')) continueProjectNote = m;
     else if (m.startsWith('hang:')) hangLines.push(m);
     else if (m.startsWith('substrate hit-rate:')) substrateHitRate = m;
@@ -612,6 +656,7 @@ export function collectReportEvidence(
     ...seamDumps,
     ...(specHash ? [specHash] : []),
     ...(efficacy ? [efficacy] : []),
+    ...(substratePageEfficacy ? [substratePageEfficacy] : []),
     ...(conceptEfficacy ? [conceptEfficacy] : []),
     ...plannerBypass,
     ...(parsePoison ? [parsePoison] : []),
@@ -631,6 +676,7 @@ export function collectReportEvidence(
     specHash,
     efficacy,
     conceptEfficacy,
+    substratePageEfficacy,
     plannerBypass,
     parseDrops,
     parsePoison,

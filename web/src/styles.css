@@ -14,6 +14,9 @@
   --bg: #08060f; --panel: #130f1e; --line: #2b2440; --ink: #e8e2f7;
   --dim: #9990b3; --accent: #b14dff; --violet: #b14dff; --frost: #5fd7ee;
   --ok: #3fb96f; --bad: #e5604c; --warn: #d9a441;
+  /* SET 42g — dark orange friction (between yellow work and red death). */
+  --tone-friction: #c2410c;
+  --friction: #c2410c;
 
   /* Experimental ARCHAIC LATIN face — ONE font for the whole app (engraved
      Roman capitals). Hierarchy comes from size / weight / italic, not from
@@ -339,15 +342,25 @@ a { color: var(--accent); }
 .tone-ok    .loglabel { color: var(--ok); }
 .tone-bad   .loglabel { color: var(--bad); }
 .tone-warn  .loglabel { color: #d9a441; }
+.tone-friction .loglabel { color: var(--tone-friction); }
 .tone-accent .loglabel { color: var(--accent); font-weight: 600; }
 .tone-neutral .loglabel { color: var(--dim); }
-/* SET 37i — dim is explicit (deferrals / evidence); alias of neutral. */
+/* SET 37i — dim is explicit (exclusions / evidence); alias of neutral. */
 .tone-dim .loglabel { color: var(--dim); }
 .evidence-line.tone-neutral { color: var(--dim); }
 .evidence-line.tone-bad { color: var(--bad); }
 .evidence-strata { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
-/* SET 37i — dim = deferrals / evidence / honest substrate (eventTone). */
+/* SET 37i — dim = exclusions / evidence / honest substrate (eventTone). */
 .tone-dim .loglabel { color: var(--dim); opacity: 0.85; }
+/* SET 45a — orthogonal substrate mark (gear + left accent); keeps outcome tone. */
+.logrow.substrate-mark {
+  border-left: 3px solid var(--frost);
+  padding-left: 11px;
+}
+.logrow.substrate-mark .loglabel::before {
+  content: "⚙ ";
+  color: var(--frost);
+}
 .evidence-strata { margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 
 /* SET 19 — Admin metrics grid */

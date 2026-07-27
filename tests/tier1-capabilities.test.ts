@@ -1,8 +1,11 @@
 /**
- * SET 15 — capability scanner calibration + plan-gate partial deferral.
+ * SET 15 / 44 — capability scanner calibration + plan-gate partial exclusion.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { FeatureSpec, LlmClient } from '../src/core/types';
+import { formatPermanentDeferral } from '../src/tier1/reportEvidence';
 import { runTier1Job } from '../src/tier1/runner';
 import {
   findPromptLineNumber,
@@ -108,7 +111,7 @@ describe('SET 15 capability scanner', () => {
     }
   });
 
-  it('plan-gate keeps partial items and emits partially deferred; full still drops', async () => {
+  it('plan-gate keeps partial items and emits partially excluded; full still drops', async () => {
     const edges = [
       'Sidebar renders `<nav class="toc">` links and collapses when viewport ≤ 768px.',
       'CREATE TABLE pages (id BIGSERIAL PRIMARY KEY, body tsvector);',
@@ -122,15 +125,49 @@ describe('SET 15 capability scanner', () => {
       runSuite: makeEvalSuiteRunner(),
       onEvent: e => events.push(e.message),
     });
-    expect(events.some(m => m.includes('partially deferred:') && /viewport/i.test(m))).toBe(true);
-    expect(events.some(m => m.includes('deferred:') && m.includes('database'))).toBe(true);
+    expect(events.some(m => m.includes('partially excluded:') && /viewport/i.test(m))).toBe(true);
+    expect(events.some(m => m.includes('excluded:') && m.includes('database'))).toBe(true);
     // Partial case kept in provenance; CREATE TABLE dropped.
     expect(res.provenance.some(p => /nav class="toc"/i.test(p.license))).toBe(true);
     expect(res.provenance.some(p => /CREATE TABLE/i.test(p.license))).toBe(false);
     // Original prompt line carried (not lying with line 1).
-    const partialEvt = events.find(m => m.includes('partially deferred:'));
+    const partialEvt = events.find(m => m.includes('partially excluded:'));
     expect(partialEvt).toMatch(/\(line \d+\)/);
     expect(partialEvt).not.toMatch(/\(line 1\)/);
+  });
+
+  it('SET 44 — user-facing capability copy has no deferred/tier-scope framing', async () => {
+    const edges = [
+      'Sidebar renders `<nav class="toc">` links and collapses when viewport ≤ 768px.',
+      'CREATE TABLE pages (id BIGSERIAL PRIMARY KEY, body tsvector);',
+      'zero',
+    ];
+    const events: string[] = [];
+    const res = await runTier1Job({
+      prompt: WIKI_CLONE,
+      rawPrompt: WIKI_CLONE,
+      llm: mockClient(edges),
+      runSuite: makeEvalSuiteRunner(),
+      onEvent: e => events.push(e.message),
+    });
+    const surface = [...events, ...res.problems].join('\n');
+    expect(surface).not.toMatch(/out of Tier 1 scope/);
+    expect(surface).not.toMatch(/deferred \(permanent until/);
+    expect(surface).not.toMatch(/partially deferred:/);
+    expect(formatPermanentDeferral('database')).toBe(
+      'excluded — requires database; not testable in this runtime',
+    );
+    expect(formatPermanentDeferral('database')).not.toMatch(/deferred|tier exists/i);
+
+    // Grep-level: scanner emit / report helpers must not retain the old phrases.
+    const owned = [
+      'src/tier1/reportEvidence.ts',
+      'src/tier1/runner.ts',
+      'src/tier1/exportRepo.ts',
+    ].map(p => readFileSync(resolve(process.cwd(), p), 'utf8')).join('\n');
+    expect(owned).not.toMatch(/out of Tier 1 scope/);
+    expect(owned).not.toMatch(/deferred \(permanent until/);
+    expect(owned).not.toMatch(/partially deferred:/);
   });
 
   it('findPromptLineNumber omits when license is absent (never invents 1)', () => {

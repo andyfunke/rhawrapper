@@ -13,6 +13,7 @@ import type { Tier1Result } from './runner';
 import { topoOrder } from '../core/specGates';
 import { createMemFs } from './memFs';
 import type { MemFs } from './memFs';
+import { renderExcludedTraceabilitySection } from './reportEvidence';
 
 const AUTHOR = { name: 'RHA Wrapper (Tier 1)', email: 'artifact@rha.software' };
 
@@ -76,19 +77,8 @@ function renderTraceability(result: Tier1Result): string {
   if (result.contractVersion) {
     lines.push(`Harness contract version: \`${result.contractVersion}\``, '');
   }
-  const deferred = result.deferred ?? [];
-  if (deferred.length) {
-    lines.push('## Deferred items');
-    lines.push('');
-    lines.push('Prompt requirements outside Tier 1 scope (disclosed by the capability scanner):');
-    lines.push('');
-    for (const d of deferred) {
-      const lineBit = d.line != null ? `line ${d.line} · ` : '';
-      const partialBit = d.partial ? 'partially deferred · ' : '';
-      lines.push(`- ${lineBit}${partialBit}**${d.capability}**: ${d.partial && d.clause ? d.clause : d.item}`);
-    }
-    lines.push('');
-  }
+  // SET 44 — exclusion honesty (section body owned by reportEvidence).
+  lines.push(...renderExcludedTraceabilitySection(result.deferred ?? []));
   const byFeature = new Map<string, typeof result.provenance>();
   for (const p of result.provenance ?? []) {
     if (!byFeature.has(p.featureId)) byFeature.set(p.featureId, []);

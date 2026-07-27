@@ -22,7 +22,7 @@ describe('SET 37i eventTone map', () => {
     expect(kinds.length).toBeGreaterThan(40);
     for (const k of kinds) {
       expect(EVENT_KIND_TONES[k]).toBeDefined();
-      expect(['green', 'yellow', 'red', 'dim']).toContain(toneForKind(k));
+      expect(['green', 'yellow', 'friction', 'red', 'dim']).toContain(toneForKind(k));
     }
   });
 
@@ -76,7 +76,9 @@ describe('SET 37i eventTone map', () => {
     expect(eventTone({ message: 'no-coverage — abandoned after metaloop 3', phase: 'ir' })).toBe('red');
     expect(eventTone({ message: 'persist failed: Object could not be cloned.', phase: 'done' })).toBe('red');
     expect(eventTone({ message: 'feature deferred to end-of-phase retry (2 frozen exemplars, 3 sibling cases now available)', phase: 'ir' })).toBe('dim');
-    expect(eventTone({ message: 'pass 2: no improvement — incumbent kept', phase: 'rha' })).toBe('dim');
+    // SET 42g — incumbent-kept is friction (was dim); rejected draws are friction (was red).
+    expect(eventTone({ message: 'pass 2: no improvement — incumbent kept', phase: 'rha' })).toBe('friction');
+    expect(eventTone({ message: 'build draw rejected: unparseable in src/a.ts', phase: 'build' })).toBe('friction');
     expect(eventTone({ message: 'substrate: assertion|eq → no-handler (0 tok)', phase: 'rha' })).toBe('dim');
   });
 

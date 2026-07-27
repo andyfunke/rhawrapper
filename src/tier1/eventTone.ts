@@ -1,23 +1,25 @@
 /**
- * SET 37i — SINGLE source of truth: event-kind → tone map.
+ * SET 37i / 42g / 45a — SINGLE source of truth: event-kind → tone map.
  *
- * GREEN  = verified success only
- * YELLOW = operational work in flight / neutral machinery
- * RED    = crash, drop, park, stall, abandonment, fault, rejection
- * DIM    = deferrals, notify, provenance, evidence, honest refusals
+ * GREEN    = verified success only
+ * YELLOW   = operational work in flight / neutral machinery
+ * FRICTION = setback absorbed, fight continues (dark orange)
+ * RED      = terminal crash, drop, park, stall, abandonment, fault
+ * DIM      = notify, provenance, evidence, honest catalog notes
  *
- * UI maps these to CSS: green→ok, yellow→warn, red→bad, dim→neutral/dim.
+ * UI maps these to CSS: green→ok, yellow→warn, friction→friction, red→bad, dim→dim.
  */
 
-export type EventTone = 'green' | 'yellow' | 'red' | 'dim';
+export type EventTone = 'green' | 'yellow' | 'friction' | 'red' | 'dim';
 
 /** CSS class suffix used by App.tsx log rows (`tone-${css}`). */
-export type ToneCss = 'ok' | 'warn' | 'bad' | 'dim' | 'neutral';
+export type ToneCss = 'ok' | 'warn' | 'friction' | 'bad' | 'dim' | 'neutral';
 
 export function toneToCss(tone: EventTone): ToneCss {
   switch (tone) {
     case 'green': return 'ok';
     case 'yellow': return 'warn';
+    case 'friction': return 'friction';
     case 'red': return 'bad';
     case 'dim': return 'dim';
   }
@@ -69,6 +71,7 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'plan': 'yellow',
   'templated': 'yellow',
   'concept-draw': 'yellow',
+  'repair-pass': 'yellow',
   'rha-sweep': 'yellow',
   'rha-episode': 'yellow',
   'rha-supervisor': 'yellow',
@@ -86,7 +89,15 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'ir-feature': 'yellow',
   'build-feature': 'yellow',
 
-  // RED — failures / faults
+  // FRICTION — setback absorbed, fight continues (SET 42g)
+  'rejected-draw': 'friction',
+  'program-parse-rejection': 'friction',
+  'vet-rejection': 'friction',
+  'partial-passing': 'friction',
+  'incumbent-kept': 'friction',
+  'skip-no-track': 'friction',
+
+  // RED — terminal failures / faults
   'crash': 'red',
   'dropped': 'red',
   'parked': 'red',
@@ -94,7 +105,6 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'abandonment': 'red',
   'abandoned': 'red',
   'artifact-fault': 'red',
-  'rejected-draw': 'red',
   'provider-error': 'red',
   'catalog-drift': 'red',
   'sev1': 'red',
@@ -108,19 +118,19 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'provider-degraded': 'red',
   'persist-failed': 'red',
 
-  // DIM — deferrals / evidence / notify / honest substrate
+  // DIM — evidence / notify / honest substrate notes (not friction)
   'deferral': 'dim',
   'deferred': 'dim',
+  'excluded': 'dim',
   'notify': 'dim',
   'provenance': 'dim',
   'spec-hash': 'dim',
   'evidence': 'dim',
-  'incumbent-kept': 'dim',
   'substrate-refused': 'dim',
   'substrate-no-handler': 'dim',
   'cataloged-honest': 'dim',
-  'skip-no-track': 'dim',
   'partially-deferred': 'dim',
+  'partially-excluded': 'dim',
   'clade-candidate': 'dim',
   'handler-candidate': 'dim',
   'planner-bypass': 'dim',
@@ -217,6 +227,7 @@ export function classifyEventKind(input: {
   if (/^relay:/.test(m)) return 'relay';
   if (/^permutation-select:/.test(m)) return 'permutation-select';
   if (/^fill batch|^fallback batch|^batch \d+:/i.test(m) || /fill targets:/.test(m)) return 'fill-batch';
+  if (/^repair pass\b/i.test(m)) return 'repair-pass';
   if (/^plan:/.test(m)) return 'plan';
   if (/^templated /.test(m)) return 'templated';
   if (/^replan \(substrate-anchored\)/.test(m)) return 'replan';
@@ -230,8 +241,13 @@ export function classifyEventKind(input: {
     return /recovered/i.test(m) ? 'llm-call' : 'provider-error';
   }
   if (/catalog.?drift/i.test(m)) return 'catalog-drift';
-  if (/artifact (fault|vet rejected)|vet rejected/i.test(m)) return 'artifact-fault';
-  if (/rejected:|draw rejected|build draw rejected/i.test(m)) return 'rejected-draw';
+  // SET 42g — vet-gate / program-parse rejections are friction (fight continues).
+  if (/program-parse rejection/i.test(m)) return 'program-parse-rejection';
+  if (/artifact vet rejected|vet rejected/i.test(m)) return 'vet-rejection';
+  if (/artifact fault/i.test(m)) return 'artifact-fault';
+  if (/rejected:|draw rejected|build draw rejected|repair draw rejected|reset draw rejected/i.test(m)) {
+    return 'rejected-draw';
+  }
   if (/no-coverage|abandoned after metaloop/i.test(m)) return 'abandonment';
   if (/dependency uncovered|uses .+ — dependency uncovered/i.test(m)) return 'dependency-uncovered';
   if (/blocked-crash: parked|parked \(crash/i.test(m)) return 'parked';
@@ -252,7 +268,7 @@ export function classifyEventKind(input: {
     const frac = /(\d+)\/(\d+) passing/.exec(m);
     if (frac && frac[1] === frac[2]) return 'auth-all-passing';
     if (frac && frac[1] === '0') return 'auth-failing';
-    return 'build'; // partial — operational yellow
+    return 'partial-passing'; // SET 42g — friction
   }
   if (/dropped —|case ".+" dropped|unfilled after retries/i.test(m)) return 'dropped';
   if (/^crash:|crash while |crashed/i.test(m)) return 'crash';
@@ -260,14 +276,18 @@ export function classifyEventKind(input: {
   if (/run paused/i.test(m)) return 'provider-error';
   if (/^persist failed:/i.test(m)) return 'persist-failed';
 
-  // DIM
-  if (/feature deferred|partially deferred|deferred to end-of-phase/i.test(m)) return 'deferral';
-  if (/deferred \(permanent until/i.test(m)) return 'deferred';
+  // FRICTION (before dim)
   if (/no improvement — incumbent kept/.test(m)) return 'incumbent-kept';
+  if (/retry skipped: no new track/.test(m)) return 'skip-no-track';
+
+  // DIM / excluded disclosure
+  if (/feature deferred|deferred to end-of-phase/i.test(m)) return 'deferral';
+  if (/partially excluded:|partially deferred:/i.test(m)) return 'partially-excluded';
+  if (/^excluded:|deferred \(permanent until|excluded — requires/i.test(m)) return 'excluded';
+  if (/^deferred:/i.test(m)) return 'excluded';
   if (/substrate:.*→ refused|refused\(/i.test(m)) return 'substrate-refused';
   if (/substrate:.*→ no-handler|no-handler \(0 tok\)/i.test(m)) return 'substrate-no-handler';
   if (/cataloged|honest \(no-handler\)/i.test(m)) return 'cataloged-honest';
-  if (/retry skipped: no new track/.test(m)) return 'skip-no-track';
   if (/^clade-candidate:/.test(m)) return 'clade-candidate';
   if (/^handler-candidate:/.test(m)) return 'handler-candidate';
   if (/^planner bypass:/.test(m)) return 'planner-bypass';
@@ -303,6 +323,46 @@ export function eventTone(input: {
 }): EventTone {
   const k = classifyEventKind(input);
   return toneForKind(k);
+}
+
+/**
+ * SET 45a — orthogonal substrate flag (independent of outcome tone).
+ * True for deterministic 0-token machinery: classifications, mechanical fixes,
+ * parser-guided heals, clade rebinds, vet rejections, oracle passes, ddmin,
+ * born-red checks, program-parse gates, etc.
+ */
+export function isSubstrateEvent(input: {
+  message?: string;
+  phase?: string;
+  kind?: string;
+}): boolean {
+  const m = (input.message ?? '').trim();
+  // Pin: every message carrying `(0 tok…)` is substrate work.
+  if (/\(0\s*tok\b/i.test(m)) return true;
+  if (/^ddmin\b|^minimal failing set:|mechanical fix|program-parse/i.test(m)) return true;
+  const k = classifyEventKind(input);
+  return (
+    k === 'substrate-refused'
+    || k === 'substrate-no-handler'
+    || k === 'healed'
+    || k === 'rebound'
+    || k === 'born-red'
+    || k === 'program-parse-rejection'
+    || k === 'vet-rejection'
+    || k === 'vet-accepted'
+    || k === 'clade-candidate'
+    || k === 'handler-candidate'
+    || k === 'parse-gate-unavailable'
+    || k === 'cataloged-honest'
+  );
+}
+
+export function eventFlags(input: {
+  message?: string;
+  phase?: string;
+  kind?: string;
+}): { substrate: boolean } {
+  return { substrate: isSubstrateEvent(input) };
 }
 
 /** App.tsx helper — CSS tone class for Tier1 log rows. */
