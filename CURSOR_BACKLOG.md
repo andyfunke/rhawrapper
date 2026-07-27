@@ -111,6 +111,12 @@ Runner: capture before/after diffs of every IR-case surgery win and entropy-rese
 
 ### SET 66 — SHIPPED in 1.7.43 · SET 67 — SHIPPED in 1.7.44
 
+### SET 70 — STAGED in vault-1.7.45 (committed+tagged, deploy held for live job)
+Case-relay: fill drops re-enqueued to end-of-run stack (cap 8) → warm-world refill after RHA (vacuous-guard red-vs-stubs + adoption green-vs-artifact); lineage-preserving final drop lines; `re-enqueued (warm retry)` / `recovered at end-of-run` report rows.
+
+### SET 71 — STAGED in vault-1.7.46 (committed+tagged, deploy held for live job; supersedes 1.7.45 deploy)
+71a per-NODE K-draws (batch size 1 — 3 nodes × K=3 = 9 calls, no shared-output truncation drops); 71b freeze ledger (`frozen suite … (N planned → M filled, X unfilled→re-enqueued)`); planner-bypass closure (matching consumable templates INSTANTIATED at the 34e tripwire, 0 tok); 64a rescue stage retired (superseded by per-node draws); 71c deterministic anchor — born-red vacuous refusal now freezes `expect(() => fn(args)).not.toThrow()` (red-by-construction vs throwing stubs), re-enqueues the vacuous cases to the relay, and keeps dependents covered (no abandonment fan-out).
+
 66: sick-red partition ladder at the freeze gate (scaffold-wire before born-red; longest-match case attribution; suite-side L1 → one guided redraw → honest gate drop; `irSurgeriesInRha` metered, target 0; 66b: scaffold-wire on EVERY re-freeze — the fix-three-times churn root). 67: relay instances 2–3 proceed on salted fresh entropy with disclosure (hard world-gate retained for the metaloop); notify bursts deduped (3s window). Fixture-proven; 625 tests green. Original enumerations below retained for audit.
 
 ### SET 66 — test-RHA at freeze (Andy, 2026-07-27: "tests literally equal code — apply RHA to them, immediately after construction, never after the artifact exists")
