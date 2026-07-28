@@ -90,7 +90,8 @@ describe('SET 3c TRACEABILITY.md', () => {
         grammarConformant: 0, grammarFallbacks: 0,
         shellLockApplied: 0, shellLockFallbacks: 0,
         judgmentGates: 0, judgmentOperator: 0, judgmentLlm: 0, judgmentDropped: 0,
-        watcherEpochs: 0, watcherObservations: 0,
+        watcherSyntheses: 0, watcherReadings: 0, watcherObservations: 0,
+        metaWatcherSyntheses: 0, metaWatcherReadings: 0,
         errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
         deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
         deferredPermanent: 0,
@@ -149,7 +150,9 @@ describe('SET 3c TRACEABILITY.md', () => {
     const res = await runTier1Job({ prompt: 'adder please', llm, runSuite: makeEvalSuiteRunner() });
     expect(res.provenance.length).toBeGreaterThanOrEqual(2);
     expect(res.provenance[0]?.prompt).toBe('adder please');
-    expect(res.metrics.permutationDraws).toBeGreaterThanOrEqual(3);
+    // SET 76 — the fill ladder authenticates each draw and STOPS at the first
+    // fully-accepted one, so a clean first try costs 1 draw, not 3.
+    expect(res.metrics.permutationDraws).toBeGreaterThanOrEqual(1);
     expect(res.metrics.permutationWins).toBeGreaterThanOrEqual(1);
     expect(res.metrics.cladeRatio).toMatch(/^\d+:\d+$/);
   });

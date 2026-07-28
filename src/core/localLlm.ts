@@ -47,6 +47,7 @@ import {
 } from './prompts';
 import { CONCEPT_DRAW_TEMP, sanitizeConceptPage } from '../tier1/superbuffer';
 import { WATCH_SYSTEM } from '../tier1/watcher';
+import { META_WATCH_SYSTEM } from '../tier1/metaWatcher';
 import { STUB_WIRE_SCHEMA, assembleSpecStubs } from './stubScaffold';
 import type { WireFeature } from './stubScaffold';
 import { assembleTestFile } from './irScaffold';
@@ -754,6 +755,26 @@ export class LocalLlmClient implements LlmClient {
   }
 
   /**
+   * SET 76 — meta-watcher engine: one summary of the cross-run search space.
+   */
+  async summarizeMeta(digestPrompt: string, opts?: DrawOpts): Promise<string> {
+    const out = await this.call<{ exhausted?: string[]; productive?: string[]; summary?: string }>(
+      'watch',
+      null,
+      META_WATCH_SYSTEM,
+      digestPrompt,
+      META_SCHEMA,
+      'metasupercache summary',
+      { ...opts, temperature: opts?.temperature ?? 0.2 },
+    );
+    return [
+      ...(out.exhausted ?? []).map(x => `EXHAUSTED: ${x}`),
+      ...(out.productive ?? []).map(x => `PRODUCTIVE: ${x}`),
+      out.summary ? `SUMMARY: ${out.summary}` : '',
+    ].filter(Boolean).join('\n');
+  }
+
+  /**
    * SET 13 — single raw draw: implementation + the model's own tests.
    * No harness contract is appended by the caller; op is bucketed as `vanilla`.
    */
@@ -935,6 +956,18 @@ const WATCH_SCHEMA = {
     tropes: { type: 'array', items: { type: 'string' } },
     schemes: { type: 'array', items: { type: 'string' } },
     union: { type: 'string' },
+  },
+};
+
+/** SET 76 — cross-run search-space summary. */
+const META_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['summary'],
+  properties: {
+    exhausted: { type: 'array', items: { type: 'string' } },
+    productive: { type: 'array', items: { type: 'string' } },
+    summary: { type: 'string' },
   },
 };
 

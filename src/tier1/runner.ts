@@ -71,9 +71,18 @@ import {
   formatUnionPage,
   formatWatchEvent,
   parseWatchReport,
+  readingIsStale,
   watchPrompt,
+  watchSignature,
 } from './watcher';
-import type { WatchEpoch } from './watcher';
+import type { WatchDisposition, WatchEpoch } from './watcher';
+import {
+  buildMetaDigest,
+  formatMetaPage,
+  formatMetaWatchEvent,
+  metaWatchPrompt,
+  parseMetaReport,
+} from './metaWatcher';
 import type { LedgerRow } from '../core/types';
 import {
   formatJudgmentEvent,
@@ -340,9 +349,14 @@ export interface Tier1Metrics {
   /** SET 65 — shell-locked build re-emissions (flagged). */
   shellLockApplied: number;
   shellLockFallbacks: number;
-  /** SET 75 — watcher epochs run, and observations it named. */
-  watcherEpochs: number;
+  /** SET 76 — the resident watcher: syntheses fired (one per context-submission
+   * trigger), model readings actually taken, observations named. */
+  watcherSyntheses: number;
+  watcherReadings: number;
   watcherObservations: number;
+  /** SET 76 — the meta-watcher over the cross-run candidate cache. */
+  metaWatcherSyntheses: number;
+  metaWatcherReadings: number;
   /** SET 68 — judgment gates: total fired, rulings by source, drops. */
   judgmentGates: number;
   judgmentOperator: number;
@@ -537,7 +551,8 @@ export async function runTier1Job(opts: {
     grammarConformant: 0, grammarFallbacks: 0,
     shellLockApplied: 0, shellLockFallbacks: 0,
     judgmentGates: 0, judgmentOperator: 0, judgmentLlm: 0, judgmentDropped: 0,
-    watcherEpochs: 0, watcherObservations: 0,
+    watcherSyntheses: 0, watcherReadings: 0, watcherObservations: 0,
+    metaWatcherSyntheses: 0, metaWatcherReadings: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
@@ -726,45 +741,115 @@ export async function runTier1Job(opts: {
   /** latest error-node id per feature — the cause of the repair that follows. */
   const errorNodeByFeature = new Map<string, string>();
 
-  // SET 75 — THE WATCHER. A dumb agent in the agentic sense: deterministic
-  // trigger (epoch boundary), deterministic evidence (the supergit ledger +
-  // the whole artifact), deterministic digest, fixed output shape, and a
-  // fixed disposition (advisory page — never a validator, never a rule).
-  // The LLM merely powers ONE interpretation per epoch. No model → the
-  // deterministic digest still stands on its own.
-  /** Latest union page (advisory context for subsequent draws). */
-  let unionPage: string | null = null;
-  const runWatcher = async (epoch: WatchEpoch, artifact: GeneratedFile[]): Promise<void> => {
-    const digest = buildEpochDigest({ epoch, rows: supergit.allRows(), artifact });
-    metrics.watcherEpochs++;
-    let report = null as ReturnType<typeof parseWatchReport>;
-    const judge = (opts.llm as { watchEpoch?: (p: string) => Promise<string> }).watchEpoch;
-    if (typeof judge === 'function') {
-      try {
-        report = parseWatchReport(await judge(watchPrompt(digest)));
-      } catch {
-        report = null; // fail-safe: digest-only, run unaffected
+  // SET 76 — THE WATCHER, continuously operant (Andy, 2026-07-27: "every
+  // stage monitors for a trigger, which is the need to submit context to
+  // LLM"). It is not scheduled: the TRIGGER is a draw about to happen, and
+  // synthesis runs at that moment, scoped to the node in question.
+  //
+  // Every trigger recomputes the deterministic, node-scoped digest fresh
+  // (0 tok). The model READING refreshes only when the ledger materially
+  // moved since the last one — that is the "applicable epoch-cycle" — so a
+  // resident agent does not multiply model calls.
+  /** Cached reading + the ledger signature it was taken at. */
+  const watch: {
+    reading: ReturnType<typeof parseWatchReport>;
+    signature: ReturnType<typeof watchSignature> | null;
+    engineDead: boolean;
+  } = { reading: null, signature: null, engineDead: false };
+
+  /**
+   * Fires on every need-to-submit-context trigger. Returns the union page for
+   * THIS draw, or null when there is nothing worth saying yet.
+   */
+  const synthesizeForDraw = async (
+    stage: WatchEpoch,
+    featureId: string | null,
+    artifact: GeneratedFile[],
+  ): Promise<string | null> => {
+    const rows = supergit.allRows();
+    // Nothing has happened yet — no context to submit.
+    if (rows.length <= 1) return null;
+    const digest = buildEpochDigest({ epoch: stage, rows, artifact, featureId });
+    metrics.watcherSyntheses++;
+
+    const sig = watchSignature(rows);
+    const engine = (opts.llm as { watchEpoch?: (p: string) => Promise<string> }).watchEpoch;
+    let disposition: WatchDisposition = 'digest-only';
+    if (typeof engine === 'function' && !watch.engineDead) {
+      if (readingIsStale(watch.signature, sig)) {
+        try {
+          const fresh = parseWatchReport(await engine(watchPrompt(digest)));
+          metrics.watcherReadings++;
+          watch.signature = sig;
+          if (fresh) {
+            watch.reading = fresh;
+            metrics.watcherObservations += fresh.idioms.length + fresh.tropes.length + fresh.schemes.length;
+            disposition = 'read';
+            // A NEW reading is a ledger event; a reused one is not.
+            supergit.recordNode({
+              type: 'lesson', status: 'info',
+              summary: `watcher @ ${stage}${featureId ? `/${featureId}` : ''} (advisory): ${fresh.union || `${fresh.idioms.length} idioms, ${fresh.tropes.length} tropes`}`,
+            });
+          }
+        } catch {
+          // A dead engine must not be retried on every draw for the rest of
+          // the run — the agent falls back to its own digest permanently.
+          watch.engineDead = true;
+          watch.signature = sig;
+        }
+      } else if (watch.reading) {
+        disposition = 'reused';
       }
     }
-    if (report) {
-      metrics.watcherObservations += report.idioms.length + report.tropes.length + report.schemes.length;
-    }
-    unionPage = formatUnionPage(digest, report);
-    emit(epoch, null, formatWatchEvent(digest, report));
-    // The observation is itself a ledger node — advisory, never a license.
-    supergit.recordNode({
-      type: 'lesson',
-      status: 'info',
-      summary: report
-        ? `watcher @ ${epoch} (advisory): ${report.union || `${report.idioms.length} idioms, ${report.tropes.length} tropes`}`
-        : `watcher @ ${epoch}: deterministic digest (${digest.nodes} nodes, ${digest.recurringClasses.length} recurring classes)`,
-    });
+    if (disposition === 'digest-only' && watch.reading) disposition = 'reused';
+    emit(stage, featureId, formatWatchEvent(digest, watch.reading, disposition));
+    return formatUnionPage(digest, watch.reading);
   };
+
+  // SET 76 — THE META-WATCHER: the second passive agent, pointed at the
+  // metasupercache instead of the ledger. Same contract — deterministic
+  // trigger/evidence/digest/shape/disposition, LLM as the engine. It reports
+  // the search space already covered across runs so a draw does not re-walk
+  // ground that is known dead.
+  /** SET 76 — this run's candidate records: the meta-watcher's evidence,
+   * alongside whatever prior epochs the host loaded. */
+  const metaRecords: MetaCandidateRecord[] = [];
+  const metaWatch: {
+    reading: ReturnType<typeof parseMetaReport>;
+    atRecords: number;
+    engineDead: boolean;
+  } = { reading: null, atRecords: -1, engineDead: false };
+  /** Refresh cadence over cross-run memory (records added since last reading). */
+  const META_REFRESH_RECORDS = 12;
+
+  const synthesizeMeta = async (): Promise<string | null> => {
+    if (!metaRecords.length) return null;
+    const digest = buildMetaDigest(metaRecords);
+    metrics.metaWatcherSyntheses++;
+    const engine = (opts.llm as { summarizeMeta?: (p: string) => Promise<string> }).summarizeMeta;
+    let read = false;
+    if (typeof engine === 'function' && !metaWatch.engineDead
+      && (metaWatch.atRecords < 0 || metaRecords.length - metaWatch.atRecords >= META_REFRESH_RECORDS)) {
+      try {
+        const fresh = parseMetaReport(await engine(metaWatchPrompt(digest)));
+        metrics.metaWatcherReadings++;
+        metaWatch.atRecords = metaRecords.length;
+        if (fresh) { metaWatch.reading = fresh; read = true; }
+      } catch {
+        metaWatch.engineDead = true;
+        metaWatch.atRecords = metaRecords.length;
+      }
+    }
+    emit('rha', null, formatMetaWatchEvent(digest, metaWatch.reading, read));
+    return formatMetaPage(digest, metaWatch.reading);
+  };
+
   // SET 64 — corpse detection state (per-run + cross-run caches) and the
   // metasupercache candidate sink (host persists under metaSb:<runId>).
   const runDrawHashes = new Set<string>();
   const metaCorpseHashes = new Set<string>(opts.metaSb?.corpseHashes ?? []);
   const noteMetaCandidate = (rec: MetaCandidateRecord): void => {
+    metaRecords.push(rec);
     try { opts.onMetaCandidate?.(rec); } catch { /* host sink must never kill the run */ }
   };
   const noteParseGateUnavailable = (phase: Tier1Event['phase'], featureId: string | null) => {
@@ -1098,6 +1183,8 @@ export async function runTier1Job(opts: {
       {
         const freeHole = batch.find(h => !h.signature || h.kind === 'edge');
         if (freeHole) {
+          // SET 76 — trigger: context is about to be submitted for this node.
+          const unionFill = await synthesizeForDraw('ir', feature.id, stubArtifact(spec));
           const assembly = assembleSuperbuffer({
             spec, feature, parts: trialParts,
             stubs: feature.stubs,
@@ -1105,7 +1192,7 @@ export async function runTier1Job(opts: {
             siblingParts: irPartsByFeature,
             target: freeHole.name,
             stage: 'fill',
-            unionText: unionPage,
+            unionText: unionFill,
             conceptText: conceptByFeature.get(feature.id) ?? null,
             substrateHandoff: substrateHandoffFor(feature.id),
             signature: freeHole.signature
@@ -1215,6 +1302,37 @@ export async function runTier1Job(opts: {
             value: accepted, temp, score, findings,
             label: `${score}/${batch.length} passing`,
           });
+          // SET 76 — every drawn BODY informs the metasupercache, whether it
+          // wins or dies (Andy: "they aren't informing the metasupercache").
+          // Cross-run memory of dead shapes is what makes corpse detection
+          // work on the NEXT run, not just this one.
+          {
+            const drawnBodies = bound.cases.map(c => c.body ?? '').join('\n');
+            const fillHash = drawHashForFiles(
+              batch.map((h, i) => ({ path: `${feature.testFile}#${h.name}`, content: bound.cases[i]?.body ?? '' })));
+            const fillCorpse = corpseCheck(fillHash, runDrawHashes, metaCorpseHashes);
+            if (fillCorpse) {
+              metrics.corpseRejections++;
+              emit('ir', feature.id, formatCorpseEvent(`fill|${batch[0]?.name ?? feature.id}`, fillCorpse));
+            }
+            runDrawHashes.add(fillHash);
+            noteMetaCandidate({
+              classKey: `fill|${batch[0]?.kind ?? 'behavior'}`,
+              layer: 'fill', temp, score, findings,
+              parseStatus: score > 0 ? 'parsed' : 'unparseable',
+              hash: fillHash,
+              diffVsIncumbent: drawnBodies.slice(0, 512),
+            });
+          }
+          // SET 76 — authenticate, then STOP (Andy: "stop looping once
+          // something is accepted. we don't need to accumulate the bodies").
+          // Every hole in this batch filled and validated → the remaining
+          // temps are pure waste.
+          if (score === batch.length) {
+            emit('ir', feature.id,
+              `fill accepted at try ${ci + 1}/${PERMUTATION_TEMPS.length} (t=${temp}) — ladder stopped`);
+            break;
+          }
         }
         if (cands.length) {
           const pick = selectPermutation(cands);
@@ -1334,6 +1452,7 @@ export async function runTier1Job(opts: {
       // carries the salient node — this feature's encoded spec, stub contract,
       // substrate handoff, concept, and the sibling cases already filled this
       // cycle — and walks the full 3-rung ladder like every other call.
+      const unionFallback = await synthesizeForDraw('ir', feature.id, stubArtifact(spec));
       const fbSb = assembleSuperbuffer({
         spec, feature, parts: trialParts,
         stubs: feature.stubs,
@@ -1341,7 +1460,7 @@ export async function runTier1Job(opts: {
         siblingParts: irPartsByFeature,
         target: missing.map(p => p.name).join(' | ') || feature.id,
         stage: 'fill',
-        unionText: unionPage,
+        unionText: unionFallback,
         conceptText: conceptByFeature.get(feature.id) ?? null,
         substrateHandoff: substrateHandoffFor(feature.id),
         signature: feature.exports[0]
@@ -2124,10 +2243,7 @@ export async function runTier1Job(opts: {
 
   // SET 59b — IR-contract gate: every suite that will ever freeze has frozen;
   // the host may pause here for approval before a single line of impl exists.
-  // SET 75 — epoch boundary: the IR contract is closed. The watcher's first
-  // reading conditions every build draw that follows.
-  await runWatcher('ir', stubArtifact(spec));
-  await opts.onPhaseGate?.('ir-contract');
+await opts.onPhaseGate?.('ir-contract');
   bail();
 
   // Phase C: build per feature in dependency order, boundary-enforced.
@@ -2160,6 +2276,7 @@ export async function runTier1Job(opts: {
     }
     // SET 36d / 37e — pack build prompts with named superbuffer pages.
     const siblingImpls = [...built.values()].filter(f => !feature.files.includes(f.path));
+    const unionBuild = await synthesizeForDraw('build', feature.id, [...built.values()]);
     const buildSb = assembleSuperbuffer({
       spec,
       feature,
@@ -2170,7 +2287,7 @@ export async function runTier1Job(opts: {
       siblingImpls,
       target: `build|${feature.id}`,
       stage: 'build',
-      unionText: unionPage,
+      unionText: unionBuild,
       conceptText: conceptByFeature.get(feature.id) ?? null,
       signature: feature.exports[0]
         ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
@@ -2296,11 +2413,6 @@ export async function runTier1Job(opts: {
     }
     emit('build', feature.id, `built ${feature.files.filter(p => built.has(p)).length}/${feature.files.length} owned files`);
   }
-
-  // SET 75 — epoch boundary: the build phase closed. The watcher reads the
-  // ledger + whole artifact and produces the state of the union that
-  // conditions the repair draws to come.
-  await runWatcher('build', [...built.values()]);
 
   // SET 40f — RHA requires a built artifact. Features with 0/N owned builds
   // enter state build-failed (ladder skipped). If every frozen feature failed
@@ -3495,6 +3607,10 @@ export async function runTier1Job(opts: {
           }
           // SET 37e — repair-stage pages on every model repair draw.
           // SET 64 — crash-focus draws get the buffer too (bare-draw gap closed).
+          const unionRepair = await synthesizeForDraw('rha', feature.id, artifactFiles());
+          // SET 76 — the second agent fires on the same trigger: what has the
+          // search space already covered across runs?
+          const metaRepair = await synthesizeMeta();
           {
             const assembly = assembleSuperbuffer({
               spec, feature, parts,
@@ -3528,7 +3644,8 @@ export async function runTier1Job(opts: {
                   blast.length ? `blast radius: ${blast.length} downstream node(s)` : '',
                 ].filter(Boolean).join('\n');
               })(),
-              unionText: unionPage,
+              unionText: unionRepair,
+              metaText: metaRepair,
               signature: feature.exports[0]
                 ? {
                   name: feature.exports[0].symbol,
@@ -4439,9 +4556,7 @@ export async function runTier1Job(opts: {
   // else: SET 40f — RHA skipped because build phase failed (already emitted).
 
   const files = artifactFiles();
-  // SET 75 — final epoch: the state of the union over the completed run.
-  if (opts.runSuite) await runWatcher('rha', files);
-    metrics.elapsedMs = Date.now() - startedAt;
+  metrics.elapsedMs = Date.now() - startedAt;
   metrics.fixesL1 = metrics.substrateFixes;
   // SET 6b / 31c — observed = distinct ever-failing (crashes deduped by
   // signature); remaining = distinct final; patched = obs − rem. Artifact

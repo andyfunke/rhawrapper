@@ -31,6 +31,11 @@ export interface ArtifactShape {
  */
 export interface EpochDigest {
   epoch: WatchEpoch;
+  /** The node this synthesis is FOR — context is assembled at the moment it
+   * is salient, so the digest leads with that feature's own history. */
+  featureId: string | null;
+  /** This feature's own ledger trail (most recent first). */
+  nodeTrail: string[];
   nodes: number;
   /** classKey → occurrences, most frequent first. */
   recurringClasses: { classKey: string; count: number }[];
@@ -53,8 +58,15 @@ export function buildEpochDigest(opts: {
   epoch: WatchEpoch;
   rows: readonly LedgerRow[];
   artifact: { path: string; content: string }[];
+  /** Scope the synthesis to the node whose draw is about to happen. */
+  featureId?: string | null;
 }): EpochDigest {
   const { rows } = opts;
+  const featureId = opts.featureId ?? null;
+  const nodeTrail = featureId
+    ? rows.filter(r => r.featureId === featureId).slice(-8).reverse()
+      .map(r => `${r.id} [${r.type}${r.bugClass ? ' ' + r.bugClass : ''}${r.status ? ' ' + r.status : ''}] ${r.summary}`)
+    : [];
   const errors = rows.filter(r => r.type === 'error');
   const repairs = rows.filter(r => r.type === 'repair');
 
@@ -121,6 +133,8 @@ export function buildEpochDigest(opts: {
 
   return {
     epoch: opts.epoch,
+    featureId,
+    nodeTrail,
     nodes: rows.length,
     recurringClasses,
     oscillating,
@@ -134,9 +148,14 @@ export function buildEpochDigest(opts: {
 /** Human/model-readable rendering of the digest — the agent's fixed input. */
 export function formatDigest(d: EpochDigest): string {
   const lines: string[] = [
-    `Supergit state at epoch "${d.epoch}" — ${d.nodes} ledger nodes.`,
-    `Repair layer mix: L1(mechanical)=${d.layerMix.L1} L2(schema-guided)=${d.layerMix.L2} L3(free-permutation)=${d.layerMix.L3} L4(entropy-reset)=${d.layerMix.L4}`,
+    `Supergit state at "${d.epoch}"${d.featureId ? ` for ${d.featureId}` : ''} — ${d.nodes} ledger nodes.`,
   ];
+  if (d.nodeTrail.length) {
+    lines.push(`This node's trail (newest first):`, ...d.nodeTrail.map(t => `  ${t}`));
+  }
+  lines.push(...[
+    `Repair layer mix: L1(mechanical)=${d.layerMix.L1} L2(schema-guided)=${d.layerMix.L2} L3(free-permutation)=${d.layerMix.L3} L4(entropy-reset)=${d.layerMix.L4}`,
+  ]);
   if (d.recurringClasses.length) {
     lines.push('Recurring failure classes: '
       + d.recurringClasses.map(c => `${c.classKey}×${c.count}`).join(', '));
@@ -158,6 +177,42 @@ export function formatDigest(d: EpochDigest): string {
       + d.artifact.map(a => `${a.path}(${a.bytes}b: ${a.exports.join(',') || 'no exports'})`).join('; '));
   }
   return lines.join('\n');
+}
+
+/**
+ * The agent is CONTINUOUSLY OPERANT (Andy, 2026-07-27: "every stage monitors
+ * for a trigger, which is the need to submit context to LLM"). Synthesis runs
+ * on EVERY trigger — the deterministic digest is recomputed fresh and
+ * node-scoped every time, 0 tok. The model READING is the expensive part, so
+ * it refreshes only when the world materially moved since the last one: that
+ * is what "every applicable epoch-cycle" means. Signature = ledger size +
+ * repair count + the set of failure classes seen.
+ */
+export interface WatchSignature {
+  nodes: number;
+  repairs: number;
+  classes: string;
+}
+
+export function watchSignature(rows: readonly LedgerRow[]): WatchSignature {
+  const classes = new Set<string>();
+  let repairs = 0;
+  for (const r of rows) {
+    if (r.bugClass) classes.add(r.bugClass);
+    if (r.type === 'repair') repairs++;
+  }
+  return { nodes: rows.length, repairs, classes: [...classes].sort().join('|') };
+}
+
+/** Growth threshold: below this, a re-reading would say the same thing. */
+export const WATCH_REFRESH_NODES = 8;
+
+/** True when the ledger moved enough that a fresh reading can say something new. */
+export function readingIsStale(prev: WatchSignature | null, now: WatchSignature): boolean {
+  if (!prev) return true;
+  if (now.classes !== prev.classes) return true;      // a new failure class appeared
+  if (now.repairs !== prev.repairs) return true;      // the repair record changed
+  return now.nodes - prev.nodes >= WATCH_REFRESH_NODES; // enough new history
 }
 
 export const WATCH_SYSTEM = [
@@ -220,8 +275,19 @@ export function formatUnionPage(d: EpochDigest, r: WatchReport | null): string {
   return `${head}\n${body.join('\n')}`.slice(0, 1400);
 }
 
-export function formatWatchEvent(d: EpochDigest, r: WatchReport | null): string {
-  return r
-    ? `watcher @ ${d.epoch}: ${r.idioms.length} idioms, ${r.tropes.length} tropes, ${r.schemes.length} schemes over ${d.nodes} ledger nodes (advisory)`
-    : `watcher @ ${d.epoch}: deterministic digest only over ${d.nodes} ledger nodes (no model reading)`;
+export type WatchDisposition = 'read' | 'reused' | 'digest-only';
+
+export function formatWatchEvent(
+  d: EpochDigest,
+  r: WatchReport | null,
+  disposition: WatchDisposition,
+): string {
+  const who = `${d.epoch}${d.featureId ? `/${d.featureId}` : ''}`;
+  if (disposition === 'read' && r) {
+    return `watcher synthesis @ ${who}: fresh reading — ${r.idioms.length} idioms, ${r.tropes.length} tropes, ${r.schemes.length} schemes over ${d.nodes} ledger nodes (advisory)`;
+  }
+  if (disposition === 'reused') {
+    return `watcher synthesis @ ${who}: node-scoped digest refreshed, reading reused (world unchanged, 0 tok)`;
+  }
+  return `watcher synthesis @ ${who}: deterministic digest only over ${d.nodes} ledger nodes (no model reading)`;
 }

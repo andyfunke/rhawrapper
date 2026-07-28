@@ -46,7 +46,10 @@ export interface RunReportMetrics {
   judgmentOperator?: number;
   judgmentLlm?: number;
   judgmentDropped?: number;
-  watcherEpochs?: number;
+  watcherSyntheses?: number;
+  watcherReadings?: number;
+  metaWatcherSyntheses?: number;
+  metaWatcherReadings?: number;
   watcherObservations?: number;
   errorsTotal?: number;
   errorsParse?: number;
@@ -245,8 +248,12 @@ export function RunReport({ metrics, costUsd }: {
             })()}
           />
           <Row
-            label="watcher (epochs / observations)"
-            value={`${fmt(m.watcherEpochs)} / ${fmt(m.watcherObservations)}`}
+            label="watcher (syntheses / readings / observations)"
+            value={`${fmt(m.watcherSyntheses)} / ${fmt(m.watcherReadings)} / ${fmt(m.watcherObservations)}`}
+          />
+          <Row
+            label="meta-watcher (syntheses / readings)"
+            value={`${fmt(m.metaWatcherSyntheses)} / ${fmt(m.metaWatcherReadings)}`}
           />
           <Row
             label="judgment gates (operator/llm/dropped)"

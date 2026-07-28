@@ -146,9 +146,9 @@ describe('SET 75 — the LLM only powers it', () => {
   it('no watchEpoch on the client: run is unaffected, digest-only epochs still fire', async () => {
     const res = await runTier1Job({ prompt: 'adder', llm: makeLlm(), runSuite: makeEvalSuiteRunner() });
     const msgs = res.log.map(e => e.message);
-    expect(res.metrics.watcherEpochs).toBeGreaterThanOrEqual(2);
+    expect(res.metrics.watcherSyntheses).toBeGreaterThanOrEqual(2);
     expect(res.metrics.watcherObservations).toBe(0);
-    expect(msgs.some(m => /^watcher @ ir: deterministic digest only/.test(m))).toBe(true);
+    expect(msgs.some(m => /^watcher synthesis @ ir.*deterministic digest only/.test(m))).toBe(true);
     expect(res.problems).toEqual([]);
   });
 
@@ -169,7 +169,7 @@ describe('SET 75 — the LLM only powers it', () => {
       llm: makeLlm(async () => { throw new Error('model exploded'); }),
       runSuite: makeEvalSuiteRunner(),
     });
-    expect(res.metrics.watcherEpochs).toBeGreaterThanOrEqual(2);
+    expect(res.metrics.watcherSyntheses).toBeGreaterThanOrEqual(2);
     expect(res.problems).toEqual([]);
   });
 
@@ -196,12 +196,14 @@ describe('SET 75 — the LLM only powers it', () => {
 
     const res = await runTier1Job({ prompt: 'adder', llm: wrapped, runSuite: makeEvalSuiteRunner() });
     // The engine saw the deterministic digest, not free-form context.
-    expect(prompts[0]).toContain('Supergit state at epoch');
+    // SET 76 — synthesis is node-scoped: the salient node leads the digest.
+    expect(prompts[0]).toMatch(/^Supergit state at "\w+" for F\d/);
+    expect(prompts[0]).toContain("This node's trail");
     expect(prompts[0]).toContain('Report in EXACTLY this format');
     // One reading per epoch-cycle, 3 named observations each — the agent
     // fires on its own schedule, the engine answers the same way every time.
-    expect(res.metrics.watcherEpochs).toBe(prompts.length);
-    expect(res.metrics.watcherObservations).toBe(3 * res.metrics.watcherEpochs);
+    expect(res.metrics.watcherReadings).toBe(prompts.length);
+    expect(res.metrics.watcherObservations).toBe(3 * res.metrics.watcherReadings);
     // The observation reached a subsequent draw as advisory context…
     expect(seen.some(f => /state of the union/i.test(f))).toBe(true);
     expect(seen.some(f => /OBSERVATION ONLY/.test(f))).toBe(true);

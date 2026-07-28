@@ -95,7 +95,7 @@ describe('SET 37e superbuffer pages', () => {
     // SET 64c/64d — exhibit + trace pack early on repair (small, position-bearing).
     // SET 75 — `ledger` (this node's causal trail) is repair-stage evidence.
     expect(STAGE_PAGE_POLICY.repair).toEqual([
-      'substrate', 'finding-evidence', 'exhibit', 'trace', 'ledger', 'union', 'constants', 'contract', 'frozen', 'lessons', 'concept',
+      'substrate', 'finding-evidence', 'exhibit', 'trace', 'ledger', 'union', 'meta', 'constants', 'contract', 'frozen', 'lessons', 'concept',
     ]);
 
     const f = feature({ id: 'F2' });
