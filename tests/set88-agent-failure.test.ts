@@ -16,13 +16,10 @@ import type { FeatureSpec, LlmClient } from '../src/core/types';
 import { runTier1Job } from '../src/tier1/runner';
 import { makeEvalSuiteRunner } from '../src/tier1/testExec';
 import {
-  MAX_BACKOFF_SKIPS,
-  backoffSkips,
   createAgentHealth,
   errorMessage,
   noteFailure,
   noteSuccess,
-  shouldSkip,
 } from '../src/tier1/agentHealth';
 
 const WRONG = 'export function add(a: number, b: number): number { return a - b; }';
@@ -113,7 +110,6 @@ describe('SET 88b — the counter is consecutive, not cumulative', () => {
     noteFailure(h, new Error('two'));
     // Under the OLD cumulative counter this was failure #2 → permanent death.
     expect(h.consecutiveFailures).toBe(1);
-    expect(shouldSkip(h)).toBe(false);
     expect(h.totalFailures).toBe(2); // still counted for the metrics strip
   });
 
@@ -136,29 +132,23 @@ describe('SET 88b — the counter is consecutive, not cumulative', () => {
   });
 });
 
-describe('SET 88c — retirement is never permanent', () => {
-  it('backoff grows 1,2,4,8 and is capped', () => {
-    expect(backoffSkips(1)).toBe(0);   // one blip retries immediately
-    expect(backoffSkips(2)).toBe(1);
-    expect(backoffSkips(3)).toBe(2);
-    expect(backoffSkips(4)).toBe(4);
-    expect(backoffSkips(5)).toBe(8);
-    expect(backoffSkips(99)).toBe(MAX_BACKOFF_SKIPS);
-  });
-
-  it('every skip consumed brings the next attempt closer — no terminal state', () => {
+describe('SET 88f — the engine is attempted EVERY trigger, no ladder', () => {
+  it('agentHealth counts and remembers; it exposes nothing that can gate', () => {
     const h = createAgentHealth();
     noteFailure(h, new Error('a'));
-    noteFailure(h, new Error('b'));      // 2 consecutive → 1 skip armed
-    expect(shouldSkip(h)).toBe(true);    // that skip is consumed
-    expect(shouldSkip(h)).toBe(false);   // and the engine is tried again
+    noteFailure(h, new Error('b'));
+    noteFailure(h, new Error('c'));
+    // Three consecutive failures buy exactly zero skipped triggers, because
+    // there is no skipping. The module has no gate to consult.
+    expect(Object.keys(h).sort()).toEqual(['consecutiveFailures', 'lastError', 'totalFailures']);
+    expect(h.consecutiveFailures).toBe(3);
     noteSuccess(h);
     expect(h.consecutiveFailures).toBe(0);
-    expect(h.skipsRemaining).toBe(0);
   });
 
-  it('a persistently dead engine keeps being retried, and says why each time', async () => {
+  it('a permanently broken engine is called on every single synthesis', async () => {
     let calls = 0;
+    let syntheses = 0;
     const res = await runTier1Job({
       prompt: 'adder',
       llm: baseLlm({
@@ -167,25 +157,39 @@ describe('SET 88c — retirement is never permanent', () => {
       runSuite: makeEvalSuiteRunner(),
       gates: { maxPasses: 6, stallLimit: 5, progressStall: 5 },
     });
-    // Under the old code this was exactly 2 forever. Backoff retries.
+    syntheses = res.metrics.watcherSyntheses;
+    // THE property: attempts == triggers. Not 2 (retirement), not a
+    // 1/2/4/8 subset (backoff). Every single time.
+    expect(calls).toBe(syntheses);
     expect(calls).toBeGreaterThan(2);
-    const backoffLines = res.log.filter(e => /reading engine backing off/.test(e.message));
-    expect(backoffLines.length).toBeGreaterThan(0);
-    // Backoff lines carry the cause and the countdown, not a bare state name.
-    expect(backoffLines[0]!.message).toContain('engine down hard');
-    expect(backoffLines[0]!.message).toMatch(/retrying in \d+ trigger/);
+    expect(res.metrics.watcherEngineFailures).toBe(calls);
+    // And no trigger is ever described as skipped or deferred.
+    expect(res.log.some(e => /backing off|retrying in|not re-attempted|retired/.test(e.message))).toBe(false);
     expect(res.problems).toEqual([]);
   });
 
-  it('an engine that recovers is fully trusted again', async () => {
+  it('a repeated failure reports its streak without announcing a wait', async () => {
+    const res = await runTier1Job({
+      prompt: 'adder',
+      llm: baseLlm({ async watchEpoch() { throw new Error('engine down hard'); } }),
+      runSuite: makeEvalSuiteRunner(),
+      gates: { maxPasses: 6, stallLimit: 5, progressStall: 5 },
+    });
+    const lines = res.log.filter(e => /reading engine threw/.test(e.message));
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.some(e => /engine down hard \(\d+ consecutive\)/.test(e.message))).toBe(true);
+    expect(lines.every(e => !/trigger/.test(e.message))).toBe(true);
+  });
+
+  it('an engine that recovers is trusted again immediately', async () => {
     let n = 0;
     const res = await runTier1Job({
       prompt: 'adder',
       llm: baseLlm({
         async watchEpoch() {
           n++;
-          // Cold start: the first two throw, everything after works. This is
-          // the exact shape of the live failure SET 88 was written for.
+          // Cold start: the first two throw. Under the ladder, the trigger
+          // right after them was SKIPPED — a working engine sat idle.
           if (n <= 2) throw new Error('cold model load timed out');
           return 'IDIOM: add — subtracts\nUNION: F1 still red';
         },
@@ -196,6 +200,23 @@ describe('SET 88c — retirement is never permanent', () => {
     expect(res.metrics.watcherEngineFailures).toBe(2);
     expect(res.log.some(e => /fresh reading/.test(e.message))).toBe(true);
     expect(res.log.some(e => e.message.includes('cold model load timed out'))).toBe(true);
+  });
+
+  it('every observatory poll is attempted every sweep, even while failing', async () => {
+    let polls = 0;
+    const res = await runTier1Job({
+      prompt: 'adder',
+      llm: baseLlm({
+        async observe() { polls++; throw new Error('poll engine down'); },
+      }),
+      runSuite: makeEvalSuiteRunner(),
+    });
+    // Four decoupled questions → four attempts per sweep. The old code broke
+    // out of the sweep on the second failure, abandoning the other questions.
+    expect(polls % 4).toBe(0);
+    expect(polls).toBeGreaterThanOrEqual(4);
+    expect(res.metrics.observatoryEngineFailures).toBe(polls);
+    expect(res.problems).toEqual([]);
   });
 });
 

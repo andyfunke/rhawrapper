@@ -85,7 +85,6 @@ import {
   OBSERVATION_POLLS,
   astFacts,
   formatAstFacts,
-  formatObservatoryBackoff,
   formatObservatoryEvent,
   formatObservatoryPage,
   parsePoll,
@@ -100,11 +99,10 @@ import {
   parseMetaReport,
 } from './metaWatcher';
 import {
-  backoffDetail,
   createAgentHealth,
+  failureDetail,
   noteFailure,
   noteSuccess,
-  shouldSkip,
 } from './agentHealth';
 import type { AgentHealth } from './agentHealth';
 import type { LedgerRow } from '../core/types';
@@ -840,16 +838,11 @@ export async function runTier1Job(opts: {
     let disposition: WatchDisposition = 'no-engine';
     let detail: string | undefined;
     if (typeof engine === 'function') {
-      if (shouldSkip(watch.health)) {
-        // SET 88 — backing off, not dead. This trigger is skipped and the
-        // counter it just consumed brings the next attempt one closer.
-        disposition = 'engine-backoff';
-        detail = backoffDetail(watch.health);
-      } else {
-        // SET 78 — no staleness gate: every submission of context to a model is
-        // preceded by a full, fresh synthesis. The digest is node-scoped and the
-        // ledger moves constantly, so a "nothing changed" shortcut would be
-        // lying about the very thing the page claims to report.
+      {
+        // SET 78 + SET 88f — no staleness gate and no backoff ladder: every
+        // trigger attempts the engine. The digest is node-scoped and the ledger
+        // moves constantly, so any shortcut — "nothing changed" or "still
+        // failing, skip a few" — lies about the very thing the page reports.
         try {
           const fresh = parseWatchReport(await engine(watchPrompt(digest)));
           metrics.watcherReadings++;
@@ -868,7 +861,8 @@ export async function runTier1Job(opts: {
         } catch (err) {
           // SET 88 — bind it, say it, record it. An agent that dies must leave
           // a body in the ledger; the old bare catch left none.
-          detail = noteFailure(watch.health, err);
+          noteFailure(watch.health, err);
+          detail = failureDetail(watch.health);
           metrics.watcherEngineFailures++;
           disposition = 'engine-failed';
           supergit.recordNode({
@@ -894,11 +888,6 @@ export async function runTier1Job(opts: {
       observe?: (p: string, sys: string) => Promise<string>;
     }).observe?.bind(opts.llm);
     if (typeof engine !== 'function' || !artifact.length) {
-      return formatObservatoryPage(observations);
-    }
-    // SET 88 — backoff, not death: one skipped sweep, said out loud.
-    if (shouldSkip(observatory)) {
-      emit('rha', null, formatObservatoryBackoff(backoffDetail(observatory), observations.size));
       return formatObservatoryPage(observations);
     }
     const facts = astFacts(artifact);
@@ -927,14 +916,16 @@ export async function runTier1Job(opts: {
           }
         }
       } catch (err) {
-        pollDetail = noteFailure(observatory, err);
+        // SET 88f — every poll is attempted every sweep. A failing engine costs
+        // one call per question; a skipped poll costs an observation we never
+        // take, and the polls are decoupled precisely so one can fail alone.
+        noteFailure(observatory, err);
+        pollDetail = failureDetail(observatory);
         metrics.observatoryEngineFailures++;
         supergit.recordNode({
           type: 'lesson', status: 'fail',
           summary: `observatory poll "${poll.kind}" threw: ${pollDetail}`,
         });
-        // Backoff armed → abandon the rest of this sweep; it resumes later.
-        if (observatory.skipsRemaining > 0) break;
       }
     }
     if (polled || pollDetail) {
@@ -970,17 +961,16 @@ export async function runTier1Job(opts: {
     let read = false;
     let detail: string | undefined;
     if (typeof engine === 'function') {
-      if (shouldSkip(metaWatch.health)) {
-        detail = backoffDetail(metaWatch.health);
-      } else {
-        // SET 78 — every trigger, no threshold.
+      {
+        // SET 78 + SET 88f — every trigger, no threshold, no ladder.
         try {
           const fresh = parseMetaReport(await engine(metaWatchPrompt(digest)));
           metrics.metaWatcherReadings++;
           noteSuccess(metaWatch.health);
           if (fresh) { metaWatch.reading = fresh; read = true; }
         } catch (err) {
-          detail = noteFailure(metaWatch.health, err);
+          noteFailure(metaWatch.health, err);
+          detail = failureDetail(metaWatch.health);
           metrics.metaWatcherEngineFailures++;
           supergit.recordNode({
             type: 'lesson', status: 'fail',

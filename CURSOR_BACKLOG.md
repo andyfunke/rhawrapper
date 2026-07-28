@@ -21,6 +21,28 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 
 ---
 
+## SET 88f — SHIPPED in 1.7.65 — the backoff ladder was the same defect in a costume
+
+Andy, on seeing `reading engine backing off (6 consecutive failures … retrying in 8 triggers)`:
+**"8 triggers? Don't do any hard fuckin numbers why do you hate the watcher so much."**
+
+Correct, and it is the second time in one day. SET 78 removed the staleness gate on this exact agent
+("It needs to be every single time"); my 88c fix then replaced permanent retirement with a 1/2/4/8
+skip ladder — a number I invented, deciding on the agent's behalf when it was allowed to speak. A
+friendlier gate is still a gate, and this one was actively harmful: after a cold-start blip the
+trigger right after the recovery was SKIPPED, so a working engine sat idle.
+
+**There is now no gating of any kind.** Every trigger attempts the engine. `agentHealth.ts` counts and
+remembers; it exposes nothing that can gate — `shouldSkip`, `backoffSkips`, `MAX_BACKOFF_SKIPS`,
+`skipsRemaining` and the `engine-backoff` disposition are all deleted. A repeated failure reports its
+streak (`engine down hard (6 consecutive)`) so a persistent fault is visible, and announces no wait,
+because there is none. The observatory likewise attempts all four decoupled polls every sweep instead
+of abandoning the sweep on the second failure.
+
+Tests pin the property directly: `calls === watcherSyntheses` for a permanently broken engine (not 2,
+not a 1/2/4/8 subset), poll attempts are always a multiple of 4, and no log line may ever match
+`/backing off|retrying in|not re-attempted|retired/`.
+
 ## SET 88e — SHIPPED in 1.7.64 — THE CAUSE, NAMED BY 88a: the engines were never bound
 
 One minute after 1.7.63 went live the run answered its own question:

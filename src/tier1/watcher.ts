@@ -290,11 +290,12 @@ export function formatUnionPage(d: EpochDigest, r: WatchReport | null): string {
 }
 
 /**
- * SET 88 — `engine-retired` is gone. There is no terminal state: an engine
- * that has been failing is in `engine-backoff`, which expires by itself.
+ * SET 88 — `engine-retired` is gone, and SET 88f removed `engine-backoff` with
+ * it. There is no state in which the engine is not attempted: it either read,
+ * returned something unparseable, threw, or was never there.
  */
 export type WatchDisposition =
-  | 'read' | 'unreadable' | 'no-engine' | 'engine-failed' | 'engine-backoff';
+  | 'read' | 'unreadable' | 'no-engine' | 'engine-failed';
 
 export function formatWatchEvent(
   d: EpochDigest,
@@ -316,9 +317,6 @@ export function formatWatchEvent(
   }
   if (disposition === 'engine-failed') {
     return `watcher synthesis @ ${who}: reading engine threw — ${detail ?? 'unknown error'} — digest stands over ${d.nodes} ledger nodes`;
-  }
-  if (disposition === 'engine-backoff') {
-    return `watcher synthesis @ ${who}: reading engine backing off (${detail ?? 'unknown error'}) — digest only this trigger`;
   }
   return `watcher synthesis @ ${who}: digest over ${d.nodes} ledger nodes (no reading engine on this client)`;
 }
