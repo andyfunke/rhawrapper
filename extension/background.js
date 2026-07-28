@@ -637,6 +637,7 @@ const REPORT_COUNTER_KEYS = [
   'watcherSyntheses', 'watcherReadings', 'watcherObservations',
   'metaWatcherSyntheses', 'metaWatcherReadings',
   'nodeRepairDraws', 'nodeRepairWins',
+  'observationPolls', 'observationsNew', 'observationsCorroborated',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
@@ -1276,6 +1277,35 @@ async function handle(msg, sender) {
     // Never derive from stored records. No offscreen → not running.
     case 'tier1:live': {
       return queryTier1Live();
+    }
+
+    // SET 85 — the observatory corpus lives in the supercache as explicit
+    // artifacts: append-only records with subject, claim, evidence and
+    // sighting provenance, carried across runs.
+    case 'tier1:observations-load': {
+      const all = await chrome.storage.local.get(['metaObservations']);
+      const rows = Array.isArray(all.metaObservations) ? all.metaObservations : [];
+      return { observations: rows.slice(-400) };
+    }
+
+    case 'tier1:observations-save': {
+      const incoming = Array.isArray(msg.observations) ? msg.observations : [];
+      if (!incoming.length) return { ok: true, stored: 0 };
+      const all = await chrome.storage.local.get(['metaObservations']);
+      const rows = Array.isArray(all.metaObservations) ? all.metaObservations : [];
+      const byKey = new Map();
+      for (const r of [...rows, ...incoming]) {
+        if (!r || !r.kind || !r.subject) continue;
+        const key = `${r.kind}\u0000${String(r.subject).toLowerCase()}\u0000${String(r.claim ?? '').toLowerCase().slice(0, 120)}`;
+        const prev = byKey.get(key);
+        // Append-only merge: sightings accumulate, provenance is preserved.
+        byKey.set(key, prev
+          ? { ...prev, timesSeen: Math.max(prev.timesSeen || 1, r.timesSeen || 1), lastSeenAt: r.lastSeenAt || prev.lastSeenAt }
+          : r);
+      }
+      const merged = [...byKey.values()].slice(-400);
+      await chrome.storage.local.set({ metaObservations: merged });
+      return { ok: true, stored: merged.length };
     }
 
     // SET 64 — metasupercache (offscreen has no chrome.storage; SW owns keys).

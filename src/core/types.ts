@@ -550,6 +550,13 @@ export interface LlmClient {
    * system prompt. Returns EXHAUSTED/PRODUCTIVE/SUMMARY lines. Optional.
    */
   summarizeMeta?(digestPrompt: string, opts?: DrawOpts): Promise<string>;
+  /**
+   * SET 85 — ONE observation poll: a single question over AST facts. The
+   * observatory issues these separately (idioms, dependencies, tropes,
+   * schemes) so a small model answers one thing at a time, and each call is a
+   * fresh decoupled instance. Returns `ITEM: <subject> — <claim>` lines.
+   */
+  observe?(pollPrompt: string, system: string, opts?: DrawOpts): Promise<string>;
 }
 
 export interface RepairInput {

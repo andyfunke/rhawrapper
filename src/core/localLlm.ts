@@ -755,6 +755,26 @@ export class LocalLlmClient implements LlmClient {
   }
 
   /**
+   * SET 85 — one observation poll. Narrow schema: a list of {subject, claim}
+   * and nothing else, because the question is singular by construction.
+   */
+  async observe(pollPrompt: string, system: string, opts?: DrawOpts): Promise<string> {
+    const out = await this.call<{ items?: { subject?: string; claim?: string }[] }>(
+      'watch',
+      null,
+      system,
+      pollPrompt,
+      OBSERVE_SCHEMA,
+      'observation poll',
+      { ...opts, temperature: opts?.temperature ?? 0.2 },
+    );
+    return (out.items ?? [])
+      .filter(i => i?.subject && i?.claim)
+      .map(i => `ITEM: ${i.subject} — ${i.claim}`)
+      .join('\n');
+  }
+
+  /**
    * SET 76 — meta-watcher engine: one summary of the cross-run search space.
    */
   async summarizeMeta(digestPrompt: string, opts?: DrawOpts): Promise<string> {
@@ -962,6 +982,24 @@ const WATCH_SCHEMA = {
     tropes: { type: 'array', items: { type: 'string' } },
     schemes: { type: 'array', items: { type: 'string' } },
     union: { type: 'string' },
+  },
+};
+
+/** SET 85 — one poll: a list of subject/claim pairs. Strict-mode compliant. */
+const OBSERVE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['items'],
+  properties: {
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['subject', 'claim'],
+        properties: { subject: { type: 'string' }, claim: { type: 'string' } },
+      },
+    },
   },
 };
 

@@ -702,6 +702,14 @@ async function tier1Run(payload) {
         const loaded = await chrome.runtime.sendMessage({ action: 'tier1:metaSb-load' });
         if (Array.isArray(loaded?.corpseHashes)) metaCorpseHashes = loaded.corpseHashes;
       } catch { /* SW asleep — run proceeds without the cross-run cache */ }
+      // SET 85 — the observatory corpus: load prior observations, collect new
+      // ones, save the merged append-only set at the end of the run.
+      let priorObservations = [];
+      try {
+        const loaded = await chrome.runtime.sendMessage({ action: 'tier1:observations-load' });
+        if (Array.isArray(loaded?.observations)) priorObservations = loaded.observations;
+      } catch { /* SW asleep — the run simply starts a fresh corpus */ }
+      const observationsSeen = [];
       const metaSbPending = [];
       let metaSbRefusedOnce = false;
       const flushMetaSb = async () => {
@@ -766,6 +774,8 @@ async function tier1Run(payload) {
           metaSbPending.push(rec);
           if (metaSbPending.length >= 10) void flushMetaSb();
         },
+        observations: priorObservations,
+        onObservation: (o) => { observationsSeen.push(o); },
         // SET 68 — judgment gates. Supervised: pause on the evidence card and
         // await the operator's decision (license). Unsupervised (⚡ opt-out):
         // ONE fresh decoupled LLM ruling over the identical card, parsed
@@ -804,6 +814,13 @@ async function tier1Run(payload) {
         onEvent: notifyPhase,
       });
       await flushMetaSb();
+      if (observationsSeen.length) {
+        try {
+          await chrome.runtime.sendMessage({
+            action: 'tier1:observations-save', observations: observationsSeen,
+          });
+        } catch { /* SW asleep — corpus keeps its prior state */ }
+      }
       tier1.metrics = applyMonotonic({
         ...(tier1.result?.metrics ?? {}),
         ...aggregateUsage(usage),

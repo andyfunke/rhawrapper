@@ -81,6 +81,17 @@ import {
 } from './watcher';
 import type { WatchDisposition, WatchEpoch } from './watcher';
 import {
+  ObservationLedger,
+  OBSERVATION_POLLS,
+  astFacts,
+  formatAstFacts,
+  formatObservatoryEvent,
+  formatObservatoryPage,
+  parsePoll,
+  pollPrompt,
+} from './observatory';
+import type { Observation } from './observatory';
+import {
   buildMetaDigest,
   formatMetaPage,
   formatMetaWatchEvent,
@@ -373,6 +384,10 @@ export interface Tier1Metrics {
   /** SET 80 — repairs that saw the actual node + its schema (repair-in-place). */
   nodeRepairDraws: number;
   nodeRepairWins: number;
+  /** SET 85 — the append-only observatory: decoupled polls and what they accrued. */
+  observationPolls: number;
+  observationsNew: number;
+  observationsCorroborated: number;
   /** SET 68 — judgment gates: total fired, rulings by source, drops. */
   judgmentGates: number;
   judgmentOperator: number;
@@ -533,6 +548,10 @@ export async function runTier1Job(opts: {
   metaSb?: { corpseHashes?: string[] };
   /** SET 64 — candidate record sink; host persists under metaSb:<runId>. */
   onMetaCandidate?: (rec: MetaCandidateRecord) => void;
+  /** SET 85 — observations carried in from prior epochs (append-only corpus). */
+  observations?: Observation[];
+  /** SET 85 — observation sink; the host persists them in the supercache. */
+  onObservation?: (o: Observation) => void;
   /** SET 68 — judgment gate resolver. Supervised hosts pause on the card and
    * return the operator's decision; unsupervised hosts take ONE fresh LLM
    * ruling over the identical evidence. null/undefined → no gate (old
@@ -570,6 +589,7 @@ export async function runTier1Job(opts: {
     watcherSyntheses: 0, watcherReadings: 0, watcherObservations: 0,
     metaWatcherSyntheses: 0, metaWatcherReadings: 0,
     nodeRepairDraws: 0, nodeRepairWins: 0,
+    observationPolls: 0, observationsNew: 0, observationsCorroborated: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
@@ -822,6 +842,56 @@ export async function runTier1Job(opts: {
     }
     emit(stage, featureId, formatWatchEvent(digest, watch.reading, disposition));
     return formatUnionPage(digest, watch.reading);
+  };
+
+  // SET 85 — THE OBSERVATORY: the passive agent, APPEND-ONLY. It never
+  // replaces what it learned; each question is its own decoupled poll over
+  // the SAME deterministic AST facts, and every accepted item accumulates as
+  // an artifact (subject + claim + evidence + sighting count).
+  const observations = new ObservationLedger(opts.observations ?? []);
+  const observatory = { engineDead: false, failures: 0 };
+  const runObservatory = async (artifact: GeneratedFile[], findings: string): Promise<string | null> => {
+    const engine = (opts.llm as {
+      observe?: (p: string, sys: string) => Promise<string>;
+    }).observe;
+    if (typeof engine !== 'function' || observatory.engineDead || !artifact.length) {
+      return formatObservatoryPage(observations);
+    }
+    const facts = astFacts(artifact);
+    const astPage = formatAstFacts(facts);
+    const now = new Date().toISOString();
+    let added = 0;
+    let corroborated = 0;
+    let polled = 0;
+    for (const poll of OBSERVATION_POLLS) {
+      bail();
+      try {
+        const raw = await engine(pollPrompt(poll, astPage, findings), poll.system);
+        polled++;
+        metrics.observationPolls++;
+        for (const item of parsePoll(raw)) {
+          const evidence = facts.declarations
+            .filter(d => d.symbol === item.subject || d.path === item.subject)
+            .slice(0, 2)
+            .map(d => `${d.path}: ${d.kind} ${d.symbol}`);
+          if (observations.append(poll.kind, item.subject, item.claim, evidence, now)) {
+            added++; metrics.observationsNew++;
+          } else {
+            corroborated++; metrics.observationsCorroborated++;
+          }
+        }
+      } catch {
+        observatory.failures++;
+        if (observatory.failures >= 2) { observatory.engineDead = true; break; }
+      }
+    }
+    if (polled) {
+      emit('rha', null, formatObservatoryEvent(polled, added, corroborated, observations.size));
+      for (const o of observations.all().slice(0, 3)) {
+        opts.onObservation?.(o);
+      }
+    }
+    return formatObservatoryPage(observations);
   };
 
   // SET 76 — THE META-WATCHER: the second passive agent, pointed at the
@@ -3654,6 +3724,12 @@ await opts.onPhaseGate?.('ir-contract');
           // SET 76 — the second agent fires on the same trigger: what has the
           // search space already covered across runs?
           const metaRepair = await synthesizeMeta();
+          // SET 85 — the accumulated observatory: what is EXTANT in this
+          // artifact, at the AST level, corroborated across polls.
+          const observatoryPage = await runObservatory(
+            artifactFiles(),
+            focusErrs.map(e => `${e.name}: ${e.message.split('\n')[0] ?? ''}`).join('\n'),
+          );
           {
             const assembly = assembleSuperbuffer({
               spec, feature, parts,
@@ -3688,7 +3764,7 @@ await opts.onPhaseGate?.('ir-contract');
                 ].filter(Boolean).join('\n');
               })(),
               unionText: unionRepair,
-              metaText: metaRepair,
+              metaText: [metaRepair, observatoryPage].filter(Boolean).join('\n\n') || null,
               signature: feature.exports[0]
                 ? {
                   name: feature.exports[0].symbol,
