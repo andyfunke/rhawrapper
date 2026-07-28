@@ -319,6 +319,14 @@ export function cancelRun(): Promise<unknown> {
   return ext({ action: 'tier1:cancel' });
 }
 
+/**
+ * SET 79 — download the built artifact as a real git repository (working tree
+ * + .git + .supergit ledger). The SW already had the path; nothing surfaced it.
+ */
+export function downloadArtifact(): Promise<unknown> {
+  return ext({ action: 'tier1:export' });
+}
+
 export function exportRun(): Promise<unknown> {
   return ext({ action: 'tier1:export' });
 }

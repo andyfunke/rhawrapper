@@ -15,7 +15,7 @@ import { stageProgress } from '../stagePipeline';
 import { formatRelOffset } from '../exportRunLog';
 import { RunReport } from '../RunReport';
 import {
-  cancelRun, exportRun, getSnapshot, refreshRecord, resumeRun, subscribe,
+  cancelRun, downloadArtifact, exportRun, getSnapshot, refreshRecord, resumeRun, subscribe,
   type ShellEvent, type ShellRecord, type ShellStatus,
 } from './store';
 
@@ -172,6 +172,7 @@ export function RunPane() {
   const source: ShellStatus | ShellRecord | null =
     statusMatches && s.status && statusEvents >= recEvents ? s.status : (rec ?? (statusMatches ? s.status : null));
   const events: ShellEvent[] = Array.isArray(source?.events) ? source!.events! : [];
+  const [downloading, setDownloading] = useState(false);
   const running = !!(viewId === s.liveId && s.liveRunning)
     || !!(rec && source === rec && (rec.running || rec.status === 'running'));
   const checkpointFollowing = !!(rec && source === rec && !statusMatches
@@ -205,11 +206,35 @@ export function RunPane() {
         {running && <span className="warn small">· live</span>}
         {source?.model ? <span className="dim small">· {source.model}</span> : null}
         <span className="sh-runhead-actions">
-          {running && (
-            <button type="button" className="btn" onClick={() => void cancelRun().catch(() => {})}>
-              Cancel job
+          {/* SET 79 — cancel is offered whenever ANY job is live, not only
+              when you happen to be viewing it; a runaway run must be
+              stoppable from wherever you are. */}
+          {(running || s.liveRunning) && (
+            <button
+              type="button"
+              className="btn"
+              title={running ? 'Stop this run after the current draw' : 'Stop the live run after the current draw'}
+              onClick={() => void cancelRun().catch(() => {})}
+            >
+              {running ? 'Cancel job' : 'Cancel live job'}
             </button>
           )}
+          {/* SET 79 — the artifact itself: a real git repo with the frozen
+              suites, the implementations, and the supergit ledger. */}
+          <button
+            type="button"
+            className="primary"
+            disabled={downloading}
+            title="Download the built repository (source + frozen tests + .supergit ledger)"
+            onClick={() => {
+              setDownloading(true);
+              void downloadArtifact()
+                .catch(() => {})
+                .finally(() => setDownloading(false));
+            }}
+          >
+            {downloading ? 'Preparing…' : 'Download artifact'}
+          </button>
           <button type="button" className="btn" onClick={() => void exportRun().catch(() => {})}>
             Export log
           </button>

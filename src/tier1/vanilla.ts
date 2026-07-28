@@ -76,7 +76,7 @@ function emptyMetrics(partial?: Partial<Tier1Metrics>): Tier1Metrics {
     artifactFaultsRemaining: 0,
     artifactFaultsAffectedFeatures: 0,
     featuresTotal: 0, featuresFrozenWithoutRedraw: 0, irRedraws: 0,
-    nodesTotal: 0, nodesBuiltCleanFirstPass: 0,
+    nodesTotal: 0, nodesBuildable: 0, nodesBuilt: 0, nodesBuiltCleanFirstPass: 0,
     boundedLoopNodes: 0, boundedLoopIterations: 0,
     candidatesDrawn: 0, candidatesAccepted: 0,
     fillCandidatesDrawn: 0, repairCandidatesDrawn: 0, salvagedCases: 0,

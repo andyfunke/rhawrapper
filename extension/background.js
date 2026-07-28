@@ -623,7 +623,7 @@ function facetCell(latest, avg, min, max, lifetime) {
 // src/tier1/statsAggregate.ts REPORT_COUNTER_KEYS / reportScoresFromMetrics).
 const REPORT_COUNTER_KEYS = [
   'featuresTotal', 'featuresFrozenWithoutRedraw', 'irRedraws',
-  'nodesTotal', 'nodesBuiltCleanFirstPass',
+  'nodesTotal', 'nodesBuildable', 'nodesBuilt', 'nodesBuiltCleanFirstPass',
   'boundedLoopNodes', 'boundedLoopIterations',
   'candidatesDrawn', 'candidatesAccepted',
   'fillCandidatesDrawn', 'repairCandidatesDrawn', 'salvagedCases',
@@ -645,7 +645,9 @@ function reportScoresJs(m) {
   const ratio = (n, d) => (d > 0 ? Math.max(0, Math.min(1, n / d)) : null);
   return {
     scoreIr: ratio(statsNum(m.featuresFrozenWithoutRedraw), statsNum(m.featuresTotal)),
-    scoreBuild: ratio(statsNum(m.nodesBuiltCleanFirstPass), statsNum(m.nodesTotal)),
+    scoreBuild: statsNum(m.nodesBuildable) > 0
+      ? ratio(statsNum(m.nodesBuilt), statsNum(m.nodesBuildable))
+      : ratio(statsNum(m.nodesBuiltCleanFirstPass), statsNum(m.nodesTotal)),
     scoreRha: ratio(statsNum(m.nodesHealed), statsNum(m.boundedLoopNodes)),
   };
 }

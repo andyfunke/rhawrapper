@@ -103,6 +103,11 @@ Runner: capture before/after diffs of every IR-case surgery win and entropy-rese
 
 ### SET 64 — SHIPPED in 1.7.47 · SET 65 + 69 — SHIPPED in 1.7.48 · SET 68 — SHIPPED in 1.7.49
 
+### SET 79 — SHIPPED in 1.7.57 — BUILD metric corrected + artifact download + cancel reachability
+**a. The BUILD score was measuring the wrong thing.** It was `nodesBuiltCleanFirstPass / nodesTotal` — features GREEN on their very first measure. But the IR contract is BORN RED by design, so first-measure-green is the rare exception; the score reads ~0% on runs where every file built fine (Andy's 20-run: 10/10 nodes built, BUILD showed 0%). Now `nodesBuilt / nodesBuildable` — did the build stage produce accepted, vetted files for each node. "Green on first measure" survives as its own row under RHA EFFICACY, where it belongs. Old records fall back to the previous formula.
+**b. Download artifact.** The path existed end-to-end (`tier1:export` → `buildRepoZip` → `chrome.downloads`) and the new shell never surfaced it — the artifact (source + frozen suites + `.supergit/ledger.csv`) was unreachable from the run view. Primary button on the run header.
+**c. Cancel reachability.** The cancel button rendered only when viewing the live run; a runaway job was unstoppable from any other view. Now offered whenever ANY job is live, labeled "Cancel live job" when you are looking elsewhere.
+
 ### SET 78 — SHIPPED in 1.7.56 — no invented thresholds, no naked draws (Andy live-run findings)
 **a. The staleness threshold is GONE** ("Did you make an arbitrary threshold as to how much was substantial enough to matter? It needs to be every single time"). SET 76 gated the model reading behind an invented `WATCH_REFRESH_NODES = 8`; both agents now synthesize IN FULL on every trigger — digest AND reading. `readingIsStale`/`watchSignature`/`WATCH_REFRESH_NODES` deleted (SET 77 rule: dead code comes out). Engine failure handling is retained but is failure handling, not a threshold: two consecutive throws retire the engine.
 **b. Watcher dispositions are honest.** `deterministic digest only (no model reading)` was emitted whether the client had no engine, the engine threw, OR a reading was taken and came back unparseable. Now: `no reading engine on this client` / `reading engine failed` / `reading taken but unparseable — digest stands` / `fresh reading — N idioms…`.

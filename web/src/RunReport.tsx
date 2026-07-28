@@ -18,6 +18,8 @@ export interface RunReportMetrics {
   featuresFrozenWithoutRedraw?: number;
   irRedraws?: number;
   nodesTotal?: number;
+  nodesBuildable?: number;
+  nodesBuilt?: number;
   nodesBuiltCleanFirstPass?: number;
   boundedLoopNodes?: number;
   boundedLoopIterations?: number;
@@ -163,7 +165,9 @@ export function RunReport({ metrics, costUsd }: {
         <ScoreTile
           label="BUILD"
           r={s.build}
-          sub={`${fmt(m.nodesBuiltCleanFirstPass)}/${fmt(m.nodesTotal)} clean first pass`}
+          sub={nz(m.nodesBuildable) > 0
+            ? `${fmt(m.nodesBuilt)}/${fmt(m.nodesBuildable)} nodes fully built`
+            : `${fmt(m.nodesBuiltCleanFirstPass)}/${fmt(m.nodesTotal)} clean first pass`}
         />
         <ScoreTile
           label="RHA"
@@ -212,6 +216,10 @@ export function RunReport({ metrics, costUsd }: {
         </Group>
         <Group title="RHA EFFICACY">
           <Row label="nodes healed" value={fmt(m.nodesHealed)} tone="ok" />
+          <Row
+            label="green on first measure (rare by design)"
+            value={fmt(m.nodesBuiltCleanFirstPass)}
+          />
           <Row label="unsuccessful fixes" value={fmt(m.fixesUnsuccessful)} />
           <Row label="unparseable fixes" value={fmt(m.fixesUnparseable)} />
           <Row label="heal rate" value={pct(healRate)} />

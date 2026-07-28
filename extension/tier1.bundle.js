@@ -23359,6 +23359,8 @@ async function Kg(e) {
 		featuresFrozenWithoutRedraw: 0,
 		irRedraws: 0,
 		nodesTotal: 0,
+		nodesBuildable: 0,
+		nodesBuilt: 0,
 		nodesBuiltCleanFirstPass: 0,
 		boundedLoopNodes: 0,
 		boundedLoopIterations: 0,
@@ -24510,7 +24512,7 @@ async function Kg(e) {
 		}
 		{
 			let e = n.files.filter((e) => Y.has(e)).length;
-			de.recordNode({
+			n.files.length > 0 && (i.nodesBuildable++, e === n.files.length && i.nodesBuilt++), de.recordNode({
 				type: "code",
 				featureId: n.id,
 				causeId: de.testNodeFor(n.id),
@@ -38348,6 +38350,8 @@ function $D(e) {
 		featuresFrozenWithoutRedraw: 0,
 		irRedraws: 0,
 		nodesTotal: 0,
+		nodesBuildable: 0,
+		nodesBuilt: 0,
 		nodesBuiltCleanFirstPass: 0,
 		boundedLoopNodes: 0,
 		boundedLoopIterations: 0,

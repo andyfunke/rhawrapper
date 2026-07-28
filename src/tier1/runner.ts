@@ -307,6 +307,15 @@ export interface Tier1Metrics {
   featuresFrozenWithoutRedraw: number;
   irRedraws: number;
   nodesTotal: number;
+  /**
+   * SET 79 — BUILD is "did the build stage produce accepted, vetted files for
+   * this node", NOT "did the artifact pass its tests immediately". The old
+   * score used `nodesBuiltCleanFirstPass`, which is structurally ~0: the IR
+   * contract is BORN RED on purpose, so a first-measure-green node is the
+   * rare exception, not the definition of a successful build.
+   */
+  nodesBuildable: number;
+  nodesBuilt: number;
   nodesBuiltCleanFirstPass: number;
   boundedLoopNodes: number;
   boundedLoopIterations: number;
@@ -538,7 +547,7 @@ export async function runTier1Job(opts: {
     bugsObserved: 0, bugsPatched: 0, bugsRemaining: 0,
     artifactFaults: 0, artifactFaultsRemaining: 0, artifactFaultsAffectedFeatures: 0,
     featuresTotal: 0, featuresFrozenWithoutRedraw: 0, irRedraws: 0,
-    nodesTotal: 0, nodesBuiltCleanFirstPass: 0,
+    nodesTotal: 0, nodesBuildable: 0, nodesBuilt: 0, nodesBuiltCleanFirstPass: 0,
     boundedLoopNodes: 0, boundedLoopIterations: 0,
     candidatesDrawn: 0, candidatesAccepted: 0,
     fillCandidatesDrawn: 0, repairCandidatesDrawn: 0, salvagedCases: 0,
@@ -2408,6 +2417,11 @@ await opts.onPhaseGate?.('ir-contract');
     // frozen contract it was drawn against.
     {
       const nBuilt = feature.files.filter(p => built.has(p)).length;
+      // SET 79 — the honest build score: files accepted for this node.
+      if (feature.files.length > 0) {
+        metrics.nodesBuildable++;
+        if (nBuilt === feature.files.length) metrics.nodesBuilt++;
+      }
       supergit.recordNode({
         type: 'code', featureId: feature.id,
         causeId: supergit.testNodeFor(feature.id),

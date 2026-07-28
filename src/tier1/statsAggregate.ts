@@ -84,7 +84,7 @@ export interface ReportBucket {
 /** SET 57a/d — the run-report counter facets (identical labels everywhere). */
 export const REPORT_COUNTER_KEYS = [
   'featuresTotal', 'featuresFrozenWithoutRedraw', 'irRedraws',
-  'nodesTotal', 'nodesBuiltCleanFirstPass',
+  'nodesTotal', 'nodesBuildable', 'nodesBuilt', 'nodesBuiltCleanFirstPass',
   'boundedLoopNodes', 'boundedLoopIterations',
   'candidatesDrawn', 'candidatesAccepted',
   'fillCandidatesDrawn', 'repairCandidatesDrawn', 'salvagedCases',
@@ -116,7 +116,11 @@ export function reportScoresFromMetrics(m: Record<string, unknown>): {
 } {
   return {
     scoreIr: reportRatio(num(m.featuresFrozenWithoutRedraw), num(m.featuresTotal)),
-    scoreBuild: reportRatio(num(m.nodesBuiltCleanFirstPass), num(m.nodesTotal)),
+    // SET 79 — BUILD = owned files accepted per node. Falls back to the old
+    // formula only for records predating the counter.
+    scoreBuild: num(m.nodesBuildable) > 0
+      ? reportRatio(num(m.nodesBuilt), num(m.nodesBuildable))
+      : reportRatio(num(m.nodesBuiltCleanFirstPass), num(m.nodesTotal)),
     scoreRha: reportRatio(num(m.nodesHealed), num(m.boundedLoopNodes)),
   };
 }
@@ -881,7 +885,9 @@ const GRID_SPEC: {
       { key: 'featuresFrozenWithoutRedraw', label: 'Frozen w/o redraw', format: 'int', tone: 'ok' },
       { key: 'irRedraws', label: 'IR redraws', format: 'int' },
       { key: 'nodesTotal', label: 'Nodes total', format: 'int' },
-      { key: 'nodesBuiltCleanFirstPass', label: 'Built clean first pass', format: 'int', tone: 'ok' },
+      { key: 'nodesBuilt', label: 'Nodes fully built', format: 'int', tone: 'ok' },
+      { key: 'nodesBuildable', label: 'Nodes with owned files', format: 'int' },
+      { key: 'nodesBuiltCleanFirstPass', label: 'Green on first measure (rare by design)', format: 'int' },
     ],
   },
   {
