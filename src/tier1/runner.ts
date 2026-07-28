@@ -181,6 +181,7 @@ import {
 import type { MetaloopPhase, WorldSignature } from './fillRelay';
 import { METHOD_ANCHOR_CLADE, classifyCaseClade, cladeRatio, isMethodAnchorName, methodAnchorBody, rebindCladeBody } from './clades';
 import {
+  ESCALATED_TEMP,
   PERMUTATION_TEMPS,
   defaultBatchParams,
   escalateBatchParams,
@@ -1578,21 +1579,37 @@ export async function runTier1Job(opts: {
         if (brokenCases.length) {
           emit('ir', feature.id,
             `born-red: ${brokenCases.length} vacuous case(s) → surgery (${VACUOUS_CASE_FINDING})`);
-          try {
-            const fixed = await opts.llm.fixTestCases(
-              spec, feature, brokenCases, [], parts.imports,
-              { purpose: `born-red surgery: ${feature.id}` },
-            );
-            const bound = bindFixTestCases(brokenCases, fixed.cases);
-            metrics.mechanicalFixes += bound.unwrapFixes;
-            const nextCases = parts.cases.map(c => {
-              const i = brokenCases.findIndex(b => caseNamesMatch(b.name, c.name));
-              return i >= 0 && bound.cases[i]
-                ? { ...c, ...bound.cases[i]!, name: brokenCases[i]!.name, kind: brokenCases[i]!.kind, clade: c.clade }
-                : c;
-            });
-            const nextContent = assembleTestFile(feature, parts.imports, nextCases);
-            if (!validateSuiteShape(nextContent).length && !suiteSyntaxError(nextContent)) {
+          // SET 72 — every LLM call gets 3 tries: the surgery walks the
+          // decorrelation ladder, re-targets only still-vacuous cases each
+          // try, and stops at first red.
+          for (let attempt = 0; attempt < PERMUTATION_TEMPS.length && !br.isRed; attempt++) {
+            const stillVacuous = parts.cases
+              .filter(c => !brRun.failures.some(f => f.name.includes(c.name)))
+              .map(c => ({ name: c.name, kind: c.kind as IRCaseGen['kind'], errors: [VACUOUS_CASE_FINDING] }));
+            if (!stillVacuous.length) break;
+            try {
+              const fixed = await opts.llm.fixTestCases(
+                spec, feature, stillVacuous, [], parts.imports,
+                {
+                  purpose: `born-red surgery: ${feature.id}`,
+                  temperature: PERMUTATION_TEMPS[attempt],
+                  candidate: { n: attempt + 1, k: PERMUTATION_TEMPS.length },
+                },
+              );
+              const bound = bindFixTestCases(stillVacuous, fixed.cases);
+              metrics.mechanicalFixes += bound.unwrapFixes;
+              const nextCases: IRCaseGen[] = parts.cases.map(c => {
+                const i = stillVacuous.findIndex(b => caseNamesMatch(b.name, c.name));
+                return i >= 0 && bound.cases[i]
+                  ? { ...c, ...bound.cases[i]!, name: stillVacuous[i]!.name, kind: stillVacuous[i]!.kind, clade: c.clade }
+                  : c;
+              });
+              const nextContent = assembleTestFile(feature, parts.imports, nextCases);
+              if (validateSuiteShape(nextContent).length || suiteSyntaxError(nextContent)) {
+                emit('ir', feature.id,
+                  `born-red surgery try ${attempt + 1}/${PERMUTATION_TEMPS.length}: invalid suite — discarded`);
+                continue;
+              }
               parts = { imports: parts.imports, cases: nextCases };
               // SET 66b — every reassembly re-runs scaffold-wire.
               const rwSurg = wireSuiteScaffoldImports(nextContent, feature.testFile, spec);
@@ -1601,10 +1618,14 @@ export async function runTier1Job(opts: {
               metrics.irSurgeries++;
               brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
               br = scoreBornRed(brRun);
+              if (!br.isRed && attempt < PERMUTATION_TEMPS.length - 1) {
+                emit('ir', feature.id,
+                  `born-red surgery try ${attempt + 1}/${PERMUTATION_TEMPS.length}: still vacuous — retrying hotter`);
+              }
+            } catch (e) {
+              emit('ir', feature.id,
+                `born-red surgery try ${attempt + 1}/${PERMUTATION_TEMPS.length} failed: ${e instanceof Error ? e.message : String(e)}`);
             }
-          } catch (e) {
-            emit('ir', feature.id,
-              `born-red surgery failed: ${e instanceof Error ? e.message : String(e)}`);
           }
         }
       }
@@ -1710,7 +1731,9 @@ export async function runTier1Job(opts: {
             emit('ir', feature.id, `test-rha: ${cls.classKey} → suite-side fix (0 tok)`);
           }
         }
-        // One guided redraw per still-sick case when L1 is out.
+        // Guided redraw per still-sick case when L1 is out.
+        // SET 72 — every LLM call gets 3 tries: the redraw walks the
+        // decorrelation ladder, stopping when the case stops being sick.
         if (!changed && sick[0]) {
           const target = sick.find(s => {
             const hit = caseForFailure(s.caseName);
@@ -1719,32 +1742,44 @@ export async function runTier1Job(opts: {
           const caseHit: IRCaseGen | undefined = caseForFailure(target.caseName);
           if (caseHit && !redrawnAtGate.has(caseHit.name)) {
             redrawnAtGate.add(caseHit.name);
-            metrics.testRhaDraws++;
-            try {
-              const fixed = await opts.llm.fixTestCases(
-                spec, feature,
-                [{
-                  name: caseHit.name,
-                  kind: caseHit.kind as IRCaseGen['kind'],
-                  errors: [
-                    `Sick-red at freeze: ${target.cls.classKey} — ${target.cls.message.split('\n')[0]}`,
-                    'The frozen contract is the stub: call ONLY symbols and shapes the stubs export.',
-                  ],
-                }],
-                [], parts.imports,
-                { purpose: `test-rha: ${feature.id}`, rescue: true },
-              );
-              const body = fixed.cases[0]?.body ?? '';
-              if (body.trim() && acceptCaseBody(body)) {
+            for (let attempt = 0; attempt < PERMUTATION_TEMPS.length; attempt++) {
+              metrics.testRhaDraws++;
+              try {
+                const fixed = await opts.llm.fixTestCases(
+                  spec, feature,
+                  [{
+                    name: caseHit.name,
+                    kind: caseHit.kind as IRCaseGen['kind'],
+                    errors: [
+                      `Sick-red at freeze: ${target.cls.classKey} — ${target.cls.message.split('\n')[0]}`,
+                      'The frozen contract is the stub: call ONLY symbols and shapes the stubs export.',
+                    ],
+                  }],
+                  [], parts.imports,
+                  {
+                    purpose: `test-rha: ${feature.id}`,
+                    rescue: true,
+                    temperature: PERMUTATION_TEMPS[attempt],
+                    candidate: { n: attempt + 1, k: PERMUTATION_TEMPS.length },
+                  },
+                );
+                const body = fixed.cases[0]?.body ?? '';
+                if (!body.trim() || !acceptCaseBody(body)) continue;
                 parts = {
                   imports: parts.imports,
                   cases: parts.cases.map(c => (c.name === caseHit.name ? { ...c, body } : c)),
                 };
                 const asm = assembleTestFile(feature, parts.imports, parts.cases);
                 content = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
-                emit('ir', feature.id, `test-rha: case "${caseHit.name}" redrawn at freeze-gate`);
-              }
-            } catch { /* draw failed — next pass or honest drop */ }
+                emit('ir', feature.id,
+                  `test-rha: case "${caseHit.name}" redrawn at freeze-gate (try ${attempt + 1}/${PERMUTATION_TEMPS.length})`);
+                // Re-measure: stop the ladder once this case is no longer sick.
+                brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
+                br = scoreBornRed(brRun);
+                sick = partitionSick();
+                if (!sick.some(s => caseForFailure(s.caseName)?.name === caseHit.name)) break;
+              } catch { /* draw failed — next try, next pass, or honest drop */ }
+            }
           }
         }
         brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
@@ -1973,63 +2008,79 @@ export async function runTier1Job(opts: {
     });
     emit('build', feature.id, buildSb.logLine);
     metrics.superbufferDraws++;
-    let files = await opts.llm.generateImplementation(spec, feature, frozen, depContext, {
-      context: formatSuperbufferForPrompt(buildSb),
-      purpose: `build: ${feature.files.join(', ')}`,
-    });
-    // SET 65 — shell-locked codegen (flagged): the frame (header + export
-    // declaration heads) is emitted deterministically from the stub; the
-    // draw contributes function bodies only. Duplicate decls and top-level
-    // parse poison are structurally impossible in a locked file.
-    if (gates.shellLock) {
-      files = files.map(f => {
-        const stub = feature.stubs.find(s => s.path === f.path);
-        if (!stub) return f;
-        const frame = buildFileFrame(stub);
-        if (!frame) return f; // no function exports — not lockable
-        const locked = lockDrawToFrame(frame, f.content);
-        if (locked.missing.length) {
-          metrics.shellLockFallbacks++;
-          emit('build', feature.id, formatShellLockFallback(f.path, locked.missing));
-        } else {
-          metrics.shellLockApplied++;
-          emit('build', feature.id, formatShellLock(f.path, frame.slots.length));
-        }
-        return { ...f, content: locked.content };
+    // SET 72 — every LLM call gets 3 tries: a build draw whose owned files
+    // ALL die at the vet/parse gates redraws hotter instead of condemning
+    // the feature to build-failed on one bad sample.
+    const BUILD_TRY_TEMPS: (number | undefined)[] = [undefined, 0.75, 1.0];
+    for (let buildTry = 0; buildTry < BUILD_TRY_TEMPS.length; buildTry++) {
+      let files = await opts.llm.generateImplementation(spec, feature, frozen, depContext, {
+        context: formatSuperbufferForPrompt(buildSb),
+        purpose: `build: ${feature.files.join(', ')}`,
+        temperature: BUILD_TRY_TEMPS[buildTry],
+        attempt: buildTry + 1,
+        attemptLabel: 'attempt',
       });
-    }
-    const violations = boundaryViolations(files, feature);
-    if (violations.length) {
-      // Enforce the write boundary deterministically: drop out-of-boundary files.
-      emit('build', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
-    }
-    // SET 36c — build gate: transpile + lint (probe deferred to auth/substrate).
-    // SET 38a — whole-program parse after every accepted write.
-    const owned = files.filter(f => feature.files.includes(f.path));
-    const baseArt = [...built.values()];
-    const vetted = await vetArtifactWritesAsync(owned, baseArt, 'build');
-    if (vetted.gateUnavailable) noteModuleProbeUnavailable('build', feature.id);
-    for (const r of vetted.rejected) {
-      noteRunError('conformance');
-      emit('build', feature.id, `build draw rejected: ${r.reason} in ${r.path}`);
-    }
-    for (const f of vetted.ok) {
-      const trial = [...baseArt.filter(b => b.path !== f.path), f];
-      const prog = await vetProgramParseAfterWriteAsync(f, trial);
-      if (prog.ok && prog.gateUnavailable) noteParseGateUnavailable('build', feature.id);
-      if (!prog.ok) {
-        metrics.parsePoisonIncidents++;
-        noteRunError('parse');
-        emit('build', feature.id, prog.event);
-        opts.onLesson?.(distillLesson(
-          distillProgramParseLessonKey(f.path, prog.message),
-          prog.message,
-          'program-parse rejection — incumbent kept',
-        ));
-        continue;
+      // SET 65 — shell-locked codegen (flagged): the frame (header + export
+      // declaration heads) is emitted deterministically from the stub; the
+      // draw contributes function bodies only. Duplicate decls and top-level
+      // parse poison are structurally impossible in a locked file.
+      if (gates.shellLock) {
+        files = files.map(f => {
+          const stub = feature.stubs.find(s => s.path === f.path);
+          if (!stub) return f;
+          const frame = buildFileFrame(stub);
+          if (!frame) return f; // no function exports — not lockable
+          const locked = lockDrawToFrame(frame, f.content);
+          if (locked.missing.length) {
+            metrics.shellLockFallbacks++;
+            emit('build', feature.id, formatShellLockFallback(f.path, locked.missing));
+          } else {
+            metrics.shellLockApplied++;
+            emit('build', feature.id, formatShellLock(f.path, frame.slots.length));
+          }
+          return { ...f, content: locked.content };
+        });
       }
-      built.set(f.path, f);
-      baseArt.push(f);
+      const violations = boundaryViolations(files, feature);
+      if (violations.length) {
+        // Enforce the write boundary deterministically: drop out-of-boundary files.
+        emit('build', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
+      }
+      // SET 36c — build gate: transpile + lint (probe deferred to auth/substrate).
+      // SET 38a — whole-program parse after every accepted write.
+      const owned = files.filter(f => feature.files.includes(f.path));
+      const baseArt = [...built.values()];
+      const vetted = await vetArtifactWritesAsync(owned, baseArt, 'build');
+      if (vetted.gateUnavailable) noteModuleProbeUnavailable('build', feature.id);
+      for (const r of vetted.rejected) {
+        noteRunError('conformance');
+        emit('build', feature.id, `build draw rejected: ${r.reason} in ${r.path}`);
+      }
+      let acceptedCount = 0;
+      for (const f of vetted.ok) {
+        const trial = [...baseArt.filter(b => b.path !== f.path), f];
+        const prog = await vetProgramParseAfterWriteAsync(f, trial);
+        if (prog.ok && prog.gateUnavailable) noteParseGateUnavailable('build', feature.id);
+        if (!prog.ok) {
+          metrics.parsePoisonIncidents++;
+          noteRunError('parse');
+          emit('build', feature.id, prog.event);
+          opts.onLesson?.(distillLesson(
+            distillProgramParseLessonKey(f.path, prog.message),
+            prog.message,
+            'program-parse rejection — incumbent kept',
+          ));
+          continue;
+        }
+        built.set(f.path, f);
+        baseArt.push(f);
+        acceptedCount++;
+      }
+      if (acceptedCount > 0) break;
+      if (buildTry < BUILD_TRY_TEMPS.length - 1) {
+        emit('build', feature.id,
+          `build draw yielded 0 accepted files — retry ${buildTry + 2}/${BUILD_TRY_TEMPS.length} (hotter)`);
+      }
     }
     // SET 43c — export-conformance at build-accept (names + arity) before measure.
     const ownedBuilt = feature.files
@@ -3461,24 +3512,36 @@ export async function runTier1Job(opts: {
                     if (dropJudged()) return;
                     emit('rha', feature.id, 'judgment drop produced invalid suite — ruling voided, ladder continues');
                   } else if (decision.action === 'amend') {
-                    try {
-                      const req = [{
-                        name: judgeCase.name,
-                        kind: judgeCase.kind as IRCaseGen['kind'],
-                        errors: [
-                          "JUDGMENT RULING: amend this case to accept the implementation's observed behavior.",
-                          dtl.expected != null ? `previously expected: ${dtl.expected}` : '',
-                          dtl.received != null ? `observed (accept this): ${dtl.received}` : '',
-                          traceText ?? '',
-                        ].filter(Boolean),
-                      }];
-                      const fixed = await opts.llm.fixTestCases(
-                        spec, feature, req, [], parts.imports,
-                        { temperature: 0.3, candidate: { n: 1, k: 1 }, purpose: `judgment-amend: ${feature.id}` },
-                      );
-                      const bound = bindFixTestCases(req.map(r => ({ name: r.name, kind: r.kind })), fixed.cases);
-                      const nb = bound.cases[0]?.body;
-                      if (nb && acceptCaseBody(nb) && !caseSyntaxErrors([{ name: judgeCase.name, body: nb }]).length) {
+                    // SET 72 — every LLM call gets 3 tries: the amend redraw
+                    // walks the ladder before falling back to drop.
+                    let amended = false;
+                    for (let amendTry = 0; amendTry < PERMUTATION_TEMPS.length && !amended; amendTry++) {
+                      try {
+                        const req = [{
+                          name: judgeCase.name,
+                          kind: judgeCase.kind as IRCaseGen['kind'],
+                          errors: [
+                            "JUDGMENT RULING: amend this case to accept the implementation's observed behavior.",
+                            dtl.expected != null ? `previously expected: ${dtl.expected}` : '',
+                            dtl.received != null ? `observed (accept this): ${dtl.received}` : '',
+                            traceText ?? '',
+                          ].filter(Boolean),
+                        }];
+                        const fixed = await opts.llm.fixTestCases(
+                          spec, feature, req, [], parts.imports,
+                          {
+                            temperature: PERMUTATION_TEMPS[amendTry],
+                            candidate: { n: amendTry + 1, k: PERMUTATION_TEMPS.length },
+                            purpose: `judgment-amend: ${feature.id}`,
+                          },
+                        );
+                        const bound = bindFixTestCases(req.map(r => ({ name: r.name, kind: r.kind })), fixed.cases);
+                        const nb = bound.cases[0]?.body;
+                        if (!nb || !acceptCaseBody(nb) || caseSyntaxErrors([{ name: judgeCase.name, body: nb }]).length) {
+                          emit('rha', feature.id,
+                            `judgment amend try ${amendTry + 1}/${PERMUTATION_TEMPS.length}: draw unusable`);
+                          continue;
+                        }
                         const nextCases = parts.cases.map(c =>
                           c.name === judgeCase.name ? { ...c, body: nb } : c);
                         // Containment: the amended case still faces born-red —
@@ -3495,19 +3558,19 @@ export async function runTier1Job(opts: {
                             // Assembled titles may carry a kind prefix ("edge: <name>").
                             || f.name.endsWith(`: ${judgeCase.name}`));
                         if (amendedRed && refreeze(nextCases)) {
+                          amended = true;
                           emit('rha', feature.id,
                             `judgment: case "${judgeCase.name}" amended and re-frozen (born-red honest) — re-measuring`);
                           return;
                         }
                         emit('rha', feature.id,
-                          'judgment amend refused: amended case vacuous vs stubs — dropping instead');
-                      } else {
-                        emit('rha', feature.id, 'judgment amend draw unusable — dropping instead');
+                          `judgment amend try ${amendTry + 1}/${PERMUTATION_TEMPS.length} refused: amended case vacuous vs stubs`);
+                      } catch (e) {
+                        emit('rha', feature.id,
+                          `judgment amend try ${amendTry + 1}/${PERMUTATION_TEMPS.length} failed: ${e instanceof Error ? e.message : String(e)}`);
                       }
-                    } catch (e) {
-                      emit('rha', feature.id,
-                        `judgment amend failed: ${e instanceof Error ? e.message : String(e)} — dropping instead`);
                     }
+                    emit('rha', feature.id, 'judgment amend exhausted — dropping instead');
                     if (dropJudged()) return;
                   } else if (decision.action === 'direct' && decision.intentText) {
                     intentAddenda.push(`${decision.intentText} [${formatRulingStamp(decision.source, ts)}]`);
@@ -3745,64 +3808,74 @@ export async function runTier1Job(opts: {
                 ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
                 : null,
             });
-            const fresh = await opts.llm.generateImplementation(
-              spec, feature, frozen!, depContextOf(feature),
-              {
-                temperature: 1.0,
-                avoid: [...tabu].slice(-20).map(t => `- ${t}`).join('\n'),
-                context: formatSuperbufferForPrompt(resetSb),
-                purpose: `entropy reset: ${feature.files.join(', ')}`,
-                attempt: pass,
-                attemptLabel: 'pass',
-              },
-            );
-            // SET 64 — corpse detection on the reset draw: identical fresh
-            // implementation is rejected without vet/execution.
-            const resetHash = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
-            const resetCorpse = corpseCheck(resetHash, runDrawHashes, metaCorpseHashes);
-            if (resetCorpse) {
-              metrics.corpseRejections++;
-              emit('rha', feature.id, formatCorpseEvent(errs[0]?.cls?.classKey ?? 'entropy-reset', resetCorpse));
-              return false;
-            }
-            runDrawHashes.add(resetHash);
-            noteMetaCandidate({
-              classKey: errs[0]?.cls?.classKey ?? 'entropy-reset',
-              layer: 'L4', temp: 1.0, score: 0, findings: errs.length,
-              parseStatus: 'parsed',
-              hash: resetHash,
-            });
-            // SET 36c / 47a — full vet gate; GATE_UNAVAILABLE fails OPEN.
-            const owned = fresh.filter(f => feature.files.includes(f.path));
-            const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
-            const { rejected, gateUnavailable } = await vetArtifactWritesAsync(owned, base);
-            if (gateUnavailable) noteModuleProbeUnavailable('rha', feature.id);
-            if (rejected.length) {
-              const r0 = rejected[0]!;
-              emit('rha', feature.id,
-                `reset draw rejected: ${r0.reason} in ${r0.path}`);
-              emit('rha', feature.id,
-                `entropy reset rejected @ pass ${pass}: ${r0.reason} in ${r0.path}`);
-              return false;
-            }
-            // SET 62 — stash before→after; pushed to the flywheel only if the
-            // feature subsequently converges (a reset that didn't heal teaches
-            // nothing worth promoting).
-            {
-              const p0 = owned[0]?.path ?? feature.files[0]!;
-              const prev = built.get(p0)?.content ?? '';
-              const next = owned[0]?.content ?? '';
-              resetHeal.cur = {
+            // SET 72 — every LLM call gets 3 tries: a corpse or vet-rejected
+            // reset draw retries hotter instead of ending the ladder.
+            const RESET_TRY_TEMPS = [1.0, 1.1, ESCALATED_TEMP] as const;
+            for (let resetTry = 0; resetTry < RESET_TRY_TEMPS.length; resetTry++) {
+              const resetTemp = RESET_TRY_TEMPS[resetTry]!;
+              const fresh = await opts.llm.generateImplementation(
+                spec, feature, frozen!, depContextOf(feature),
+                {
+                  temperature: resetTemp,
+                  avoid: [...tabu].slice(-20).map(t => `- ${t}`).join('\n'),
+                  context: formatSuperbufferForPrompt(resetSb),
+                  purpose: `entropy reset: ${feature.files.join(', ')}`,
+                  attempt: pass,
+                  attemptLabel: 'pass',
+                  candidate: { n: resetTry + 1, k: RESET_TRY_TEMPS.length },
+                },
+              );
+              // SET 64 — corpse detection on the reset draw: identical fresh
+              // implementation is rejected without vet/execution.
+              const resetHash = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
+              const resetCorpse = corpseCheck(resetHash, runDrawHashes, metaCorpseHashes);
+              if (resetCorpse) {
+                metrics.corpseRejections++;
+                emit('rha', feature.id, formatCorpseEvent(errs[0]?.cls?.classKey ?? 'entropy-reset', resetCorpse)
+                  + (resetTry < RESET_TRY_TEMPS.length - 1 ? ` — reset retry ${resetTry + 2}/${RESET_TRY_TEMPS.length} (t=${RESET_TRY_TEMPS[resetTry + 1]})` : ''));
+                continue;
+              }
+              runDrawHashes.add(resetHash);
+              noteMetaCandidate({
                 classKey: errs[0]?.cls?.classKey ?? 'entropy-reset',
-                before: prev,
-                after: next,
-                path: p0,
-              };
+                layer: 'L4', temp: resetTemp, score: 0, findings: errs.length,
+                parseStatus: 'parsed',
+                hash: resetHash,
+              });
+              // SET 36c / 47a — full vet gate; GATE_UNAVAILABLE fails OPEN.
+              const owned = fresh.filter(f => feature.files.includes(f.path));
+              const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
+              const { rejected, gateUnavailable } = await vetArtifactWritesAsync(owned, base);
+              if (gateUnavailable) noteModuleProbeUnavailable('rha', feature.id);
+              if (rejected.length) {
+                const r0 = rejected[0]!;
+                emit('rha', feature.id,
+                  `reset draw rejected: ${r0.reason} in ${r0.path}`);
+                emit('rha', feature.id,
+                  `entropy reset rejected @ pass ${pass}: ${r0.reason} in ${r0.path}`
+                  + (resetTry < RESET_TRY_TEMPS.length - 1 ? ` — reset retry ${resetTry + 2}/${RESET_TRY_TEMPS.length}` : ''));
+                continue;
+              }
+              // SET 62 — stash before→after; pushed to the flywheel only if the
+              // feature subsequently converges (a reset that didn't heal teaches
+              // nothing worth promoting).
+              {
+                const p0 = owned[0]?.path ?? feature.files[0]!;
+                const prev = built.get(p0)?.content ?? '';
+                const next = owned[0]?.content ?? '';
+                resetHeal.cur = {
+                  classKey: errs[0]?.cls?.classKey ?? 'entropy-reset',
+                  before: prev,
+                  after: next,
+                  path: p0,
+                };
+              }
+              await applyFiles(fresh, { vet: true, label: 'reset draw' });
+              batchParams = defaultBatchParams();
+              noImproveStreak = 0;
+              return true;
             }
-            await applyFiles(fresh, { vet: true, label: 'reset draw' });
-            batchParams = defaultBatchParams();
-            noImproveStreak = 0;
-            return true;
+            return false;
           } catch (e) {
             emit('rha', feature.id, `entropy reset draw failed: ${e instanceof Error ? e.message : String(e)}`);
             return false;

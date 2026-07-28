@@ -187,7 +187,7 @@ describe('SET 68 — judgment gates e2e', () => {
       onJudgment: (e): JudgmentDecision => ({ caseName: e.caseName, action: 'amend', source: 'operator' }),
     });
     const msgs = res.log.map(e => e.message);
-    expect(msgs.some(m => /judgment amend refused: amended case vacuous vs stubs/.test(m))).toBe(true);
+    expect(msgs.some(m => /judgment amend try \d+\/\d+ refused: amended case vacuous vs stubs/.test(m))).toBe(true);
     expect(res.metrics.judgmentDropped).toBe(1);
     expect(res.frozenTests[0]!.content).not.toContain('toBe(42)');
     expect(res.frozenTests[0]!.content).not.toContain('expect(true).toBe(true)');
