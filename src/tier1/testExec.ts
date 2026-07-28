@@ -1112,6 +1112,112 @@ export function probeErrOrNull(err: string | null): string | null {
   return err;
 }
 
+/**
+ * SET 64d — runtime trace: deterministic replay of literal-arg calls against
+ * the real module, capturing return/thrown values at the symbol boundary.
+ * Piggybacks the module-probe channel: the trace program's __RHA_PROBE__
+ * returns `TRACE:<json>` instead of an error string, so the sandboxed host
+ * path needs no protocol change. Any failure → null (trace omitted, fail open).
+ */
+export interface TraceCall { symbol: string; argsSrc: string }
+export interface TraceLine { call: string; outcome: string }
+
+const TRACE_MARK = 'TRACE:';
+
+function assembleTraceProgram(
+  files: GeneratedFile[],
+  targetPath: string,
+  calls: TraceCall[],
+): string {
+  const base = assembleModuleProbeProgram(files, targetPath);
+  const key = targetPath.replace(/\.(ts|js)$/, '');
+  return base + String.raw`
+globalThis.__RHA_PROBE__ = function () {
+  const CALLS = ${JSON.stringify(calls)};
+  const MARK = ${JSON.stringify(TRACE_MARK)};
+  const out = [];
+  function ser(v) {
+    if (typeof v === 'function') return '(function)';
+    if (v && typeof v.then === 'function') return '(promise)';
+    if (typeof v === 'bigint') return String(v) + 'n';
+    try {
+      const s = JSON.stringify(v, function (k, x) {
+        if (typeof x === 'function') return '(function)';
+        if (typeof x === 'bigint') return String(x) + 'n';
+        return x;
+      });
+      return String(s).slice(0, 80);
+    } catch (e) { return '(unserializable)'; }
+  }
+  let mod;
+  try { mod = __require('.', ${JSON.stringify('./' + key)}); }
+  catch (e) {
+    return MARK + JSON.stringify([{ call: '(module load)', outcome: 'threw ' + (e && e.message ? e.message : String(e)).slice(0, 120) }]);
+  }
+  for (const c of CALLS) {
+    const call = c.symbol + '(' + c.argsSrc + ')';
+    try {
+      const args = (0, eval)('[' + c.argsSrc + ']');
+      const fn = mod[c.symbol];
+      if (typeof fn !== 'function') { out.push({ call: call, outcome: 'is not a function (' + typeof fn + ')' }); continue; }
+      out.push({ call: call, outcome: '→ ' + ser(fn.apply(null, args)) });
+    } catch (e) {
+      out.push({ call: call, outcome: '→ threw ' + (e && e.message ? e.message : String(e)).slice(0, 120) });
+    }
+  }
+  return MARK + JSON.stringify(out);
+};`;
+}
+
+function parseTraceResult(raw: string | null): TraceLine[] | null {
+  if (!raw || !raw.startsWith(TRACE_MARK)) return null;
+  try {
+    const arr: unknown = JSON.parse(raw.slice(TRACE_MARK.length));
+    return Array.isArray(arr) ? (arr as TraceLine[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Sync trace replay (Node / eval-allowed hosts). 0 tokens. */
+export function traceSymbolCalls(
+  files: GeneratedFile[],
+  targetPath: string,
+  calls: TraceCall[],
+): TraceLine[] | null {
+  if (!calls.length) return null;
+  const program = assembleTraceProgram(files, targetPath, calls);
+  const g = globalThis as Record<string, unknown>;
+  delete g.__RHA_PROBE__;
+  try {
+    // eslint-disable-next-line no-new-func -- allowlisted trace replay (SET 64d)
+    new Function(program)();
+    const probe = g.__RHA_PROBE__ as (() => string) | undefined;
+    return probe ? parseTraceResult(probe()) : null;
+  } catch {
+    return null;
+  } finally {
+    delete g.__RHA_PROBE__;
+  }
+}
+
+/** Async trace replay — sandbox channel when wired, else sync path. */
+export async function traceSymbolCallsAsync(
+  files: GeneratedFile[],
+  targetPath: string,
+  calls: TraceCall[],
+): Promise<TraceLine[] | null> {
+  if (!calls.length) return null;
+  if (moduleEvalProbe) {
+    try {
+      return parseTraceResult(await moduleEvalProbe(assembleTraceProgram(files, targetPath, calls)));
+    } catch {
+      return null;
+    }
+  }
+  return traceSymbolCalls(files, targetPath, calls);
+}
+
 /** Strip SET 35a/36a execution-position wrapper so probes can match program crashes. */
 function crashCoreMessage(msg: string): string {
   const first = msg.split('\n')[0] ?? '';

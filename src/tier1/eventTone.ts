@@ -59,6 +59,12 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'case-recovered': 'green',
   'case-relay-op': 'yellow',
   'case-final-drop': 'dim',
+  // SET 64 — L2 schema-guided rung + corpse detection + metaSb hygiene.
+  'l2-win': 'green',
+  'l2-loop': 'yellow',
+  'l2-miss': 'friction',
+  'corpse-rejected': 'friction',
+  'metasb-refused': 'friction',
 
   // YELLOW — operational
   'llm-call': 'yellow',
@@ -282,6 +288,12 @@ export function classifyEventKind(input: {
   if (/^case-relay: case ".*" recovered at end-of-run/.test(m)) return 'case-recovered';
   if (/^case-relay: case ".*" final drop/.test(m)) return 'case-final-drop';
   if (/^case-relay: /.test(m)) return 'case-relay-op';
+  // SET 64 — L2 rung + corpse detection + metaSb hygiene.
+  if (/^L2 (bullseye|improvement kept)/.test(m)) return 'l2-win';
+  if (/^L2 procedure loop /.test(m)) return 'l2-loop';
+  if (/^L2 (loop .* no improvement|draw failed)/.test(m)) return 'l2-miss';
+  if (/^corpse detected /.test(m)) return 'corpse-rejected';
+  if (/^metaSb write refused/.test(m)) return 'metasb-refused';
   if (/suite re-frozen after (quarantine|surgery)/i.test(m)) return 'surgery-refrozen';
   // hyphenated "un-parked" and compact "unparked"
   if (/^un-?parked —/.test(m)) return 'unparked';

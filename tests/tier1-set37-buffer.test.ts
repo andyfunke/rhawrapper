@@ -91,8 +91,9 @@ describe('SET 37e superbuffer pages', () => {
     expect(STAGE_PAGE_POLICY.build).toEqual([
       'spec', 'contract', 'constants', 'frozen', 'concept', 'corpus',
     ]);
+    // SET 64c/64d — exhibit + trace pack early on repair (small, position-bearing).
     expect(STAGE_PAGE_POLICY.repair).toEqual([
-      'substrate', 'finding-evidence', 'constants', 'contract', 'frozen', 'lessons', 'concept',
+      'substrate', 'finding-evidence', 'exhibit', 'trace', 'constants', 'contract', 'frozen', 'lessons', 'concept',
     ]);
 
     const f = feature({ id: 'F2' });

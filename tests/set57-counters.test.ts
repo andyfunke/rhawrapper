@@ -80,15 +80,22 @@ describe('SET 57a — counter/event conformance', () => {
     });
     const m = res.metrics;
     const msgs = res.log.map(e => e.message);
-    const repairPassEvents = msgs.filter(x => /^repair pass \d+: /.test(x)).length;
+    // SET 64 — a bounded-loop iteration is now an L2 procedure loop OR an L3
+    // repair pass; both event families pair with the counters.
+    const loopEvent = (x: string) => /^repair pass \d+: /.test(x) || /^L2 procedure loop /.test(x);
+    const repairPassEvents = msgs.filter(loopEvent).length;
     const repairPassFeatures = new Set(
-      res.log.filter(e => /^repair pass \d+: /.test(e.message)).map(e => e.featureId),
+      res.log.filter(e => loopEvent(e.message)).map(e => e.featureId),
     ).size;
     // Event pairing — the load-bearing conformance assertions.
     expect(m.boundedLoopIterations).toBe(repairPassEvents);
     expect(m.boundedLoopNodes).toBe(repairPassFeatures);
     const unsuccessfulEvents = msgs.filter(x =>
-      / no improvement — incumbent kept$/.test(x) || /^repair draw failed: /.test(x)).length;
+      / no improvement — incumbent kept$/.test(x)
+      || /no improvement — incumbent kept \(L2 exhausted/.test(x)
+      || /^repair draw failed: /.test(x)
+      || /^L2 draw failed: /.test(x)
+      || /^corpse detected /.test(x)).length;
     expect(m.fixesUnsuccessful).toBe(unsuccessfulEvents);
     // The stubborn client entered the bounded loop; the run either healed the
     // node (converged event) or it remains unhealed — the counter must agree.

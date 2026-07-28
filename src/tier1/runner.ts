@@ -36,10 +36,19 @@ import {
   probeModuleEval,
   probeWholeArtifactEval,
   suiteSyntaxError,
+  traceSymbolCallsAsync,
   vetArtifactWritesAsync,
   vetProgramParseAfterWriteAsync,
 } from './testExec';
 import type { SuiteRunner } from './testExec';
+import { buildFlawedExhibit } from './exhibit';
+import { buildTracePage, extractTraceCalls, traceEligible } from './traceCapture';
+import {
+  corpseCheck,
+  drawHashForFiles,
+  formatCorpseEvent,
+} from './metaSb';
+import type { MetaCandidateRecord } from './metaSb';
 import {
   formatBornRedEvent,
   scoreBornRed,
@@ -275,6 +284,21 @@ export interface Tier1Metrics {
    * and how many it recovered into the frozen contract. */
   reEnqueuedCases: number;
   recoveredCases: number;
+  /** SET 64 — L2 schema-guided interpretation rung (K=1, ≤3 loops/class). */
+  l2Draws: number;
+  l2Wins: number;
+  l2Bullseyes: number;
+  /** SET 64 — fixes attributed by layer: L1 substrate, L2 schema-guided,
+   * L3 free permutation, L4 entropy reset. */
+  fixesL1: number;
+  fixesL2: number;
+  fixesL3: number;
+  fixesL4: number;
+  /** SET 64 — identical draws rejected without execution (both caches). */
+  corpseRejections: number;
+  /** SET 64 — classification floor accounting (target ≥95% cataloged). */
+  classifyAttempts: number;
+  classifyCataloged: number;
   errorsTotal: number;
   errorsParse: number;
   errorsConformance: number;
@@ -344,6 +368,9 @@ export const TIER1_DEFAULT_GATES: Tier1Gates = {
 /** Decorrelation ladder for repeated draws on the same unit. */
 const TEMPS: (number | undefined)[] = [undefined, 0.5, 0.75, 1.0];
 
+/** SET 64 — L2 schema-guided interpretation: K=1 per loop, ≤3 loops/class. */
+const L2_TEMPS = [0.3, 0.7, 1.0] as const;
+
 export async function runTier1Job(opts: {
   /**
    * User-facing / provenance prompt (RAW — never includes the harness
@@ -402,6 +429,10 @@ export async function runTier1Job(opts: {
   priorDroppedCaseNames?: string[];
   /** SET 38c — prior-run parse-poison count for recurrence report line. */
   priorParsePoisonIncidents?: number;
+  /** SET 64 — metasupercache inputs from prior epochs (host-loaded). */
+  metaSb?: { corpseHashes?: string[] };
+  /** SET 64 — candidate record sink; host persists under metaSb:<runId>. */
+  onMetaCandidate?: (rec: MetaCandidateRecord) => void;
 }): Promise<Tier1Result> {
   const gates = { ...TIER1_DEFAULT_GATES, ...opts.gates };
   const startedAt = Date.now();
@@ -425,6 +456,9 @@ export async function runTier1Job(opts: {
     fillCandidatesDrawn: 0, repairCandidatesDrawn: 0, salvagedCases: 0,
     sickRedCases: 0, testRhaSubstrateFixes: 0, testRhaDraws: 0, irSurgeriesInRha: 0,
     reEnqueuedCases: 0, recoveredCases: 0,
+    l2Draws: 0, l2Wins: 0, l2Bullseyes: 0,
+    fixesL1: 0, fixesL2: 0, fixesL3: 0, fixesL4: 0,
+    corpseRejections: 0, classifyAttempts: 0, classifyCataloged: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
@@ -594,12 +628,22 @@ export async function runTier1Job(opts: {
   const emit = (phase: Tier1Event['phase'], featureId: string | null, message: string) => {
     const e: Tier1Event = { ts: new Date().toISOString(), phase, featureId, message };
     log.push(e);
+    // SET 64 — L1 attribution is definitionally the substrate; derived at the
+    // single snapshot site so the two counters can never drift.
+    metrics.fixesL1 = metrics.substrateFixes;
     opts.onEvent?.(e);
     opts.onMetrics?.({
       ...metrics,
       passesPerFeature: { ...metrics.passesPerFeature },
       elapsedMs: Date.now() - startedAt,
     });
+  };
+  // SET 64 — corpse detection state (per-run + cross-run caches) and the
+  // metasupercache candidate sink (host persists under metaSb:<runId>).
+  const runDrawHashes = new Set<string>();
+  const metaCorpseHashes = new Set<string>(opts.metaSb?.corpseHashes ?? []);
+  const noteMetaCandidate = (rec: MetaCandidateRecord): void => {
+    try { opts.onMetaCandidate?.(rec); } catch { /* host sink must never kill the run */ }
   };
   const noteParseGateUnavailable = (phase: Tier1Event['phase'], featureId: string | null) => {
     if (parseGateUnavailableEmitted) return;
@@ -1964,6 +2008,9 @@ export async function runTier1Job(opts: {
         : r.failures.map(f => ({ name: f.name, message: f.message }))
       ).map(e => {
         const cls = classifyFailure(e.name, e.message);
+        // SET 64 — classification floor accounting (≥95% cataloged target).
+        metrics.classifyAttempts++;
+        if (cls.stratum !== 'catalog-drift') metrics.classifyCataloged++;
         const isCrash = 'crash' in e && !!e.crash;
         if (isCrash && !cls.detail.file) {
           // SET 36b — placeholder in artifact → transpile|<file>, never unattributed.
@@ -2349,6 +2396,8 @@ export async function runTier1Job(opts: {
       let batchParams: BatchParams = defaultBatchParams();
       let noImproveStreak = 0;
       let lastFocusKey = '';
+      // SET 64 — L2 loop budget consumed per focus classKey (≤3 each).
+      const l2Loops = new Map<string, number>();
 
       // After quarantine: skip ladder when already clean (repair passes = 0).
       {
@@ -3021,11 +3070,30 @@ export async function runTier1Job(opts: {
             emit('rha', feature.id, escalateEntropyEvent(pass, 'spread widened'));
           }
 
-          // SET 37e — repair-stage pages on every non-crash model repair draw.
-          // SET 39c — clade/superbuffer residual after stratum exhaust is still
-          // page-backed context; mechanical-first classes that refused already
-          // fell through here only when a model draw is warranted.
-          if (!focusIsCrash) {
+          // SET 64c — flawed-exhibit page on EVERY repair-stage assembly:
+          // evidence of the defect, never a base to patch.
+          const exhibit = buildFlawedExhibit({
+            cls: focus[0] ?? cls0 ?? null,
+            files: artifactFiles(),
+            symbol: feature.exports[0]?.symbol ?? null,
+            fallbackFile: feature.files[0] ?? null,
+          });
+          // SET 64d — runtime trace for semantic classes: deterministic replay
+          // of the failing case's literal-arg calls at the symbol boundary.
+          let traceText: string | null = null;
+          if (focus[0] && traceEligible(focus[0].kind) && parts) {
+            const failCase = parts.cases.find(c =>
+              focusErrs.some(e => e.name === c.name || e.name.includes(c.name)));
+            const traceTarget = feature.exports[0]?.file ?? feature.files[0];
+            if (failCase && traceTarget) {
+              const calls = extractTraceCalls(failCase.body, feature.exports.map(x => x.symbol));
+              traceText = buildTracePage(
+                await traceSymbolCallsAsync(artifactFiles(), traceTarget, calls));
+            }
+          }
+          // SET 37e — repair-stage pages on every model repair draw.
+          // SET 64 — crash-focus draws get the buffer too (bare-draw gap closed).
+          {
             const assembly = assembleSuperbuffer({
               spec, feature, parts,
               stubs: feature.stubs,
@@ -3040,6 +3108,8 @@ export async function runTier1Job(opts: {
                 ...assertionDiffs,
                 ...focusErrs.map(e => e.message.split('\n')[0] ?? ''),
               ].filter(Boolean).join('\n'),
+              exhibitText: exhibit?.text ?? null,
+              traceText,
               signature: feature.exports[0]
                 ? {
                   name: feature.exports[0].symbol,
@@ -3051,14 +3121,129 @@ export async function runTier1Job(opts: {
             emit('rha', feature.id, assembly.logLine);
             superbufferBlock = formatSuperbufferForPrompt(assembly);
             metrics.superbufferDraws++;
-            rhaSbHadTemplates = assembly.templates.length > 0;
-            rhaSbHadSubstratePage = !!assembly.pages.substrate;
+            if (!focusIsCrash) {
+              rhaSbHadTemplates = assembly.templates.length > 0;
+              rhaSbHadSubstratePage = !!assembly.pages.substrate;
+            }
           }
           if (!boundedNodeIds.has(feature.id)) {
             boundedNodeIds.add(feature.id);
             metrics.boundedLoopNodes++;
           }
           metrics.boundedLoopIterations++;
+
+          // SET 64 — L2 schema-guided interpretation: the LLM as procedure
+          // executor over a classified finding without a mechanical handler.
+          // K=1 per loop, ≤3 loops per classKey, temps 0.3→0.7→1.0. Bullseye
+          // exit when the focused finding resolves; strict improvement keeps
+          // the gain and re-enters at L1 (next measure). L3 permutation runs
+          // only after L2 exhausts its loops for the current focus.
+          const l2Used = l2Loops.get(focusKey) ?? 0;
+          if (focusKey && l2Used < L2_TEMPS.length) {
+            l2Loops.set(focusKey, l2Used + 1);
+            const l2Temp = L2_TEMPS[l2Used]!;
+            const preScoreL2 = Math.max(0, lastTotal - errs.length);
+            const dossier = [
+              'L2 procedure dossier — schema-guided interpretation. Execute the playbook below against the finding; do not ideate beyond it.',
+              `bug schema: classKey=${focusKey}; kind=${focus[0]?.kind ?? 'unknown'}; stratum=${focus[0]?.stratum ?? '(uncataloged)'}${focus[0]?.templateId ? `; template=${focus[0].templateId}` : ''}`,
+              oracleHint,
+              ...assertionDiffs,
+              idioms,
+              superbufferBlock,
+              [...tabu].slice(-15).join('\n'),
+            ].filter(Boolean).join('\n\n');
+            metrics.l2Draws++;
+            metrics.repairDraws++;
+            metrics.candidatesDrawn++;
+            metrics.repairCandidatesDrawn++;
+            lastAction = `L2 procedure loop ${l2Used + 1}/${L2_TEMPS.length} on ${focusKey}`;
+            emit('rha', feature.id,
+              `L2 procedure loop ${l2Used + 1}/${L2_TEMPS.length} [${focusKey}] t=${l2Temp} (K=1)`);
+            const l2Input: RepairInput = {
+              spec,
+              feature,
+              findings: findingsOf(focusErrs),
+              parallelInstances: [],
+              frozenTest: frozen!,
+              ownedFiles: [],
+              dependencyContext: depContextOf(feature),
+              failureOutput: dossier,
+              attempt: pass,
+              lineage: [`tier1 L2 loop ${l2Used + 1}: ${focusKey}`],
+            };
+            const snapL2 = new Map(feature.files.map(p => [p, built.get(p)] as const));
+            const restoreL2 = () => {
+              for (const p of feature.files) {
+                const prev = snapL2.get(p);
+                if (prev) built.set(p, prev);
+                else built.delete(p);
+              }
+            };
+            try {
+              const fresh = await opts.llm.repair(l2Input, {
+                temperature: l2Temp,
+                candidate: { n: 1, k: 1 },
+                attempt: pass,
+                attemptLabel: 'pass',
+                purpose: `L2 procedure: ${focusKey}`,
+              });
+              const h = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
+              const corpse = corpseCheck(h, runDrawHashes, metaCorpseHashes);
+              if (corpse) {
+                metrics.corpseRejections++;
+                metrics.fixesUnsuccessful++;
+                emit('rha', feature.id, formatCorpseEvent(focusKey, corpse)
+                  + (l2Used + 1 >= L2_TEMPS.length ? ' (L2 exhausted → L3 permutation next)' : ''));
+                if (!batchParams.escalated) batchParams = escalateBatchParams(batchParams);
+                return;
+              }
+              runDrawHashes.add(h);
+              await applyFiles(fresh);
+              const r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
+              const post = classifyMeasure(feature, r, frozen!);
+              const focusGone = !r.crashed && !post.some(e => e.cls?.classKey === focusKey);
+              const score = r.crashed ? 0 : Math.max(0, r.total - r.failures.length);
+              noteMetaCandidate({
+                classKey: focusKey, layer: 'L2', temp: l2Temp, score,
+                findings: r.crashed ? 1 : r.failures.length,
+                parseStatus: r.crashed ? 'crashed' : 'parsed',
+                hash: h,
+                exhibitHash: exhibit?.hash,
+              });
+              if (focusGone || isStrictImprovement(score, preScoreL2)) {
+                restoreL2();
+                await applyFiles(fresh, { vet: true, label: 'L2 winner' });
+                metrics.l2Wins++;
+                metrics.fixesL2++;
+                metrics.candidatesAccepted++;
+                noImproveStreak = 0;
+                lastFocusKey = focusKey;
+                if (focusGone) {
+                  metrics.l2Bullseyes++;
+                  batchParams = defaultBatchParams();
+                  emit('rha', feature.id,
+                    `L2 bullseye: ${focusKey} resolved (loop ${l2Used + 1}, ${score}/${r.total} passing)`);
+                } else {
+                  emit('rha', feature.id,
+                    `L2 improvement kept: ${score}/${r.total} passing — re-enters L1`);
+                }
+                return;
+              }
+              restoreL2();
+              metrics.fixesUnsuccessful++;
+              if (focusKey === lastFocusKey) noImproveStreak++;
+              else { lastFocusKey = focusKey; noImproveStreak = 1; }
+              emit('rha', feature.id,
+                `L2 loop ${l2Used + 1}/${L2_TEMPS.length} no improvement — incumbent kept`
+                + (l2Used + 1 >= L2_TEMPS.length ? ' (L2 exhausted → L3 permutation next)' : ''));
+              return;
+            } catch (e) {
+              restoreL2();
+              metrics.fixesUnsuccessful++;
+              emit('rha', feature.id, `L2 draw failed: ${e instanceof Error ? e.message : String(e)}`);
+              return;
+            }
+          }
           lastAction = `LLM repair pass ${pass} (permutation) on ${focus[0]?.classKey ?? 'all'}`;
           emit('rha', feature.id,
             `repair pass ${pass}: ${focusErrs.length}/${errs.length} findings`
@@ -3114,6 +3299,17 @@ export async function runTier1Job(opts: {
                 attemptLabel: 'pass',
                 purpose: focusKey || 'all',
               });
+              // SET 64 — corpse detection: identical draw is rejected WITHOUT
+              // execution, and the batch escalates (forced escalation).
+              const l3Hash = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
+              const l3Corpse = corpseCheck(l3Hash, runDrawHashes, metaCorpseHashes);
+              if (l3Corpse) {
+                metrics.corpseRejections++;
+                emit('rha', feature.id, formatCorpseEvent(focusKey, l3Corpse));
+                if (!batchParams.escalated) batchParams = escalateBatchParams(batchParams);
+                continue;
+              }
+              runDrawHashes.add(l3Hash);
               await applyFiles(fresh); // trial write — restored between candidates
               let r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
               if (r.crashed && /transpile |Invalid or unexpected token|Unexpected token|Invalid regular expression/i.test(r.crashed)) {
@@ -3149,6 +3345,15 @@ export async function runTier1Job(opts: {
                 value: fresh, temp: t, score, findings,
                 label: r.crashed ? 'crashed' : `${score}/${r.total} passing`,
               });
+              // SET 64 — metasupercache candidate record for this L3 draw.
+              noteMetaCandidate({
+                classKey: focusKey || 'freeform', layer: 'L3', temp: t, score, findings,
+                parseStatus: r.crashed
+                  ? (/transpile |Invalid or unexpected token|Unexpected token/i.test(r.crashed) ? 'unparseable' : 'crashed')
+                  : 'parsed',
+                hash: l3Hash,
+                exhibitHash: exhibit?.hash,
+              });
             }
             // SET 20d — incumbent + all K candidates share crash signature → external fault.
             if (
@@ -3181,6 +3386,7 @@ export async function runTier1Job(opts: {
               } else {
                 metrics.permImproved++;
                 metrics.candidatesAccepted++;
+                metrics.fixesL3++;
                 emit('rha', feature.id, permutationEvent(pick));
                 restoreOwned();
                 // SET 36c — permanent winner write is vetted.
@@ -3270,6 +3476,22 @@ export async function runTier1Job(opts: {
                 attemptLabel: 'pass',
               },
             );
+            // SET 64 — corpse detection on the reset draw: identical fresh
+            // implementation is rejected without vet/execution.
+            const resetHash = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
+            const resetCorpse = corpseCheck(resetHash, runDrawHashes, metaCorpseHashes);
+            if (resetCorpse) {
+              metrics.corpseRejections++;
+              emit('rha', feature.id, formatCorpseEvent(errs[0]?.cls?.classKey ?? 'entropy-reset', resetCorpse));
+              return false;
+            }
+            runDrawHashes.add(resetHash);
+            noteMetaCandidate({
+              classKey: errs[0]?.cls?.classKey ?? 'entropy-reset',
+              layer: 'L4', temp: 1.0, score: 0, findings: errs.length,
+              parseStatus: 'parsed',
+              hash: resetHash,
+            });
             // SET 36c / 47a — full vet gate; GATE_UNAVAILABLE fails OPEN.
             const owned = fresh.filter(f => feature.files.includes(f.path));
             const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
@@ -3344,6 +3566,7 @@ export async function runTier1Job(opts: {
         // SET 62 — the reset healed this node: mine its delta into promotion.
         const heal = resetHeal.cur;
         if (heal && outcome.passes > 0 && heal.after) {
+          metrics.fixesL4++;
           healedInstances.push({
             classKey: heal.classKey,
             editShape: `reset ${distillEditShape(heal.before, heal.after)}`,
@@ -3598,6 +3821,7 @@ export async function runTier1Job(opts: {
 
   const files = artifactFiles();
   metrics.elapsedMs = Date.now() - startedAt;
+  metrics.fixesL1 = metrics.substrateFixes;
   // SET 6b / 31c — observed = distinct ever-failing (crashes deduped by
   // signature); remaining = distinct final; patched = obs − rem. Artifact
   // faults counted separately for the honest "1 fault affects N features".

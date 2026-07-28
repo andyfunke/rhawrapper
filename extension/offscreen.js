@@ -692,6 +692,31 @@ async function tier1Run(payload) {
       const encodePrompt = mod.composeEncodePrompt
         ? mod.composeEncodePrompt(userPrompt, contract)
         : [userPrompt, contract].join('\n\n');
+      // SET 64 — metasupercache: load prior epochs' corpse hashes from the SW
+      // (offscreen has no chrome.storage), batch candidate records back.
+      let metaCorpseHashes = [];
+      try {
+        const loaded = await chrome.runtime.sendMessage({ action: 'tier1:metaSb-load' });
+        if (Array.isArray(loaded?.corpseHashes)) metaCorpseHashes = loaded.corpseHashes;
+      } catch { /* SW asleep — run proceeds without the cross-run cache */ }
+      const metaSbPending = [];
+      let metaSbRefusedOnce = false;
+      const flushMetaSb = async () => {
+        if (!metaSbPending.length) return;
+        const batch = metaSbPending.splice(0);
+        try {
+          const res = await chrome.runtime.sendMessage({
+            action: 'tier1:metaSb-append', runId: tier1.id, records: batch,
+          });
+          if (res?.refused && !metaSbRefusedOnce) {
+            metaSbRefusedOnce = true;
+            tier1.events.push({
+              ts: new Date().toISOString(), phase: 'rha', featureId: null,
+              message: `metaSb write refused: ${res.bytes} bytes exceeds cap (state kept)`,
+            });
+          }
+        } catch { /* SW asleep — records dropped, run unaffected */ }
+      };
       tier1.result = await mod.runTier1Job({
         prompt: userPrompt,
         encodePrompt,
@@ -732,8 +757,15 @@ async function tier1Run(payload) {
         onCladeCandidate: (proposal) => {
           void chrome.runtime.sendMessage({ action: 'clade-candidates:add', proposal }).catch(() => {});
         },
+        // SET 64 — cross-run candidate memory (corpse cache in, records out).
+        metaSb: { corpseHashes: metaCorpseHashes },
+        onMetaCandidate: (rec) => {
+          metaSbPending.push(rec);
+          if (metaSbPending.length >= 10) void flushMetaSb();
+        },
         onEvent: notifyPhase,
       });
+      await flushMetaSb();
       tier1.metrics = applyMonotonic({
         ...(tier1.result?.metrics ?? {}),
         ...aggregateUsage(usage),

@@ -17,6 +17,9 @@ import { MetricsGridTable } from './MetricsGridTable';
 
 export type LocalStatsPayload = InstallStatsSummary & {
   installHash: string;
+  /** SET 64 — metasupercache footprint (metaSb:* epochs). */
+  metaSbEpochs?: number;
+  metaSbBytes?: number;
   comparativeLifetime?: {
     label: string;
     id: string;
@@ -80,6 +83,9 @@ function InstallGrid({
           <p className="dim small" style={{ marginBottom: 8 }}>
             {stats.totalsRuns} lifetime run{stats.totalsRuns === 1 ? '' : 's'}
             {stats.ringSize != null ? ` · ${stats.ringSize} in ring` : ''}
+            {stats.metaSbBytes != null && stats.metaSbBytes > 0
+              ? ` · metaSb ${(stats.metaSbBytes / 1024).toFixed(0)}KB/${stats.metaSbEpochs ?? 0} epochs`
+              : ''}
             {stats.latestTs ? ` · latest ${fmtGenerated(stats.latestTs)}` : ''}
           </p>
           <MetricsGridTable rows={grid} columns={['latest', 'avg', 'min', 'max', 'lifetime']} />

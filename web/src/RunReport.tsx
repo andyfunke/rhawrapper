@@ -32,6 +32,16 @@ export interface RunReportMetrics {
   irSurgeriesInRha?: number;
   reEnqueuedCases?: number;
   recoveredCases?: number;
+  l2Draws?: number;
+  l2Wins?: number;
+  l2Bullseyes?: number;
+  fixesL1?: number;
+  fixesL2?: number;
+  fixesL3?: number;
+  fixesL4?: number;
+  corpseRejections?: number;
+  classifyAttempts?: number;
+  classifyCataloged?: number;
   errorsTotal?: number;
   errorsParse?: number;
   errorsConformance?: number;
@@ -203,6 +213,30 @@ export function RunReport({ metrics, costUsd }: {
             label="IR surgeries in RHA"
             value={fmt(m.irSurgeriesInRha)}
             tone={nz(m.irSurgeriesInRha) > 0 ? 'bad' : 'ok'}
+          />
+        </Group>
+        <Group title="LAYERS">
+          <Row label="L1 fixes (substrate)" value={fmt(m.fixesL1 ?? m.substrateFixes)} tone="ok" />
+          <Row label="L2 fixes (schema-guided)" value={fmt(m.fixesL2)} tone={nz(m.fixesL2) > 0 ? 'ok' : undefined} />
+          <Row label="L3 fixes (free permutation)" value={fmt(m.fixesL3)} />
+          <Row label="L4 fixes (entropy reset)" value={fmt(m.fixesL4)} tone={nz(m.fixesL4) > 0 ? 'warn' : undefined} />
+          <Row
+            label="L2 draws / wins / bullseyes"
+            value={`${fmt(m.l2Draws)} / ${fmt(m.l2Wins)} / ${fmt(m.l2Bullseyes)}`}
+          />
+          <Row
+            label="corpse rejections (0 exec)"
+            value={fmt(m.corpseRejections)}
+            tone={nz(m.corpseRejections) > 0 ? 'friction' : undefined}
+          />
+          <Row
+            label="classified %"
+            value={pct(ratioOf(m.classifyCataloged, m.classifyAttempts))}
+            tone={(() => {
+              const r = ratioOf(m.classifyCataloged, m.classifyAttempts);
+              // 95% categorization floor (binding doctrine).
+              return r == null ? 'dim' : r >= 0.95 ? 'ok' : 'bad';
+            })()}
           />
         </Group>
       </div>

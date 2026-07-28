@@ -90,6 +90,9 @@ export const REPORT_COUNTER_KEYS = [
   'fillCandidatesDrawn', 'repairCandidatesDrawn', 'salvagedCases',
   'sickRedCases', 'testRhaSubstrateFixes', 'testRhaDraws', 'irSurgeriesInRha',
   'reEnqueuedCases', 'recoveredCases',
+  'l2Draws', 'l2Wins', 'l2Bullseyes',
+  'fixesL1', 'fixesL2', 'fixesL3', 'fixesL4',
+  'corpseRejections', 'classifyAttempts', 'classifyCataloged',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
@@ -908,6 +911,21 @@ const GRID_SPEC: {
       { key: 'deferredRelitigated', label: 'Relitigated', format: 'int' },
       { key: 'deferredResolvedAfterRelitigation', label: 'Resolved after relitigation', format: 'int', tone: 'ok' },
       { key: 'deferredPermanent', label: 'Permanent', format: 'int' },
+    ],
+  },
+  // SET 64 — layer attribution + classification floor + corpse rejections.
+  {
+    category: 'Layers',
+    rows: [
+      { key: 'fixesL1', label: 'L1 fixes (substrate)', format: 'int', tone: 'ok' },
+      { key: 'fixesL2', label: 'L2 fixes (schema-guided)', format: 'int', tone: 'ok' },
+      { key: 'fixesL3', label: 'L3 fixes (free permutation)', format: 'int' },
+      { key: 'fixesL4', label: 'L4 fixes (entropy reset)', format: 'int', tone: 'warn' },
+      { key: 'l2Draws', label: 'L2 draws', format: 'int' },
+      { key: 'l2Bullseyes', label: 'L2 bullseyes', format: 'int', tone: 'ok' },
+      { key: 'corpseRejections', label: 'Corpse rejections (0 exec)', format: 'int' },
+      { key: 'classifyAttempts', label: 'Classify attempts', format: 'int' },
+      { key: 'classifyCataloged', label: 'Classify cataloged', format: 'int', tone: 'ok' },
     ],
   },
   {

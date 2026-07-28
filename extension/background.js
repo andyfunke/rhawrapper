@@ -629,6 +629,9 @@ const REPORT_COUNTER_KEYS = [
   'fillCandidatesDrawn', 'repairCandidatesDrawn', 'salvagedCases',
   'sickRedCases', 'testRhaSubstrateFixes', 'testRhaDraws', 'irSurgeriesInRha',
   'reEnqueuedCases', 'recoveredCases',
+  'l2Draws', 'l2Wins', 'l2Bullseyes',
+  'fixesL1', 'fixesL2', 'fixesL3', 'fixesL4',
+  'corpseRejections', 'classifyAttempts', 'classifyCataloged',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
@@ -1268,6 +1271,60 @@ async function handle(msg, sender) {
       return queryTier1Live();
     }
 
+    // SET 64 — metasupercache (offscreen has no chrome.storage; SW owns keys).
+    // Load: corpse hashes from ALL retained epochs for the LLM negative cache.
+    case 'tier1:metaSb-load': {
+      const all = await chrome.storage.local.get(null);
+      const hashes = [];
+      const seen = new Set();
+      for (const k of Object.keys(all)) {
+        if (!k.startsWith('metaSb:')) continue;
+        const recs = Array.isArray(all[k]) ? all[k] : [];
+        for (const r of recs) {
+          if (r && typeof r.hash === 'string' && !seen.has(r.hash)) {
+            seen.add(r.hash);
+            hashes.push(r.hash);
+            if (hashes.length >= 4000) break;
+          }
+        }
+      }
+      return { corpseHashes: hashes };
+    }
+
+    // Append candidate records to the current run's epoch under the caps:
+    // 256KB/epoch (trim diffs → evict oldest), single write >512KB refused,
+    // 4-epoch ring + 1MB total enforced after every append.
+    case 'tier1:metaSb-append': {
+      const runId = msg.runId;
+      const records = Array.isArray(msg.records) ? msg.records : [];
+      if (!runId || !records.length) return { ok: false, error: 'no runId/records' };
+      const writeBytes = JSON.stringify(records).length;
+      if (writeBytes > META_SB_REFUSE_WRITE_BYTES) {
+        return { ok: false, refused: true, bytes: writeBytes };
+      }
+      const key = `metaSb:${runId}`;
+      const stored = await chrome.storage.local.get([key, 'metaSbIndex']);
+      let epoch = Array.isArray(stored[key]) ? stored[key] : [];
+      for (const rec of records) {
+        const bounded = { ...rec };
+        if (typeof bounded.diffVsIncumbent === 'string') {
+          bounded.diffVsIncumbent = bounded.diffVsIncumbent.slice(0, 1024);
+        }
+        epoch.push(bounded);
+      }
+      // Enforce epoch cap: strip diffs oldest-first, then evict oldest records.
+      const bytesOf = arr => JSON.stringify(arr).length;
+      for (let i = 0; i < epoch.length && bytesOf(epoch) > META_SB_EPOCH_CAP_BYTES; i++) {
+        if (epoch[i] && epoch[i].diffVsIncumbent) epoch[i] = { ...epoch[i], diffVsIncumbent: undefined };
+      }
+      while (bytesOf(epoch) > META_SB_EPOCH_CAP_BYTES && epoch.length > 1) epoch = epoch.slice(1);
+      const index = Array.isArray(stored.metaSbIndex) ? stored.metaSbIndex : [];
+      const nextIndex = index.includes(runId) ? index : [...index, runId];
+      await chrome.storage.local.set({ [key]: epoch, metaSbIndex: nextIndex });
+      await auditMetaSbRing();
+      return { ok: true, bytes: bytesOf(epoch) };
+    }
+
     // Run persistence lives HERE: offscreen documents have no chrome.storage.
     // The offscreen runtime posts the finished record via tier1:persist.
 
@@ -1400,10 +1457,18 @@ async function handle(msg, sender) {
         : fromRecords;
       const pricing = await getPricingTable();
       const summary = summarizeTotals(totals, records, pricing);
+      // SET 64 — metasupercache footprint (metaSb:* epochs, byte total).
+      const metaSbKeys = Object.keys(all).filter(k => k.startsWith('metaSb:'));
+      let metaSbBytes = 0;
+      for (const k of metaSbKeys) {
+        try { metaSbBytes += JSON.stringify(all[k]).length; } catch { /* skip */ }
+      }
       return {
         installHash: hash,
         ringSize: Math.max(records.length, runKeys.length),
         statsBaseline: baseline,
+        metaSbEpochs: metaSbKeys.length,
+        metaSbBytes,
         ...summary,
       };
     }
@@ -1651,6 +1716,41 @@ async function sweepStaleRunning(liveId) {
   }
   if (listDirty) updates.tier1Runs = nextList;
   if (Object.keys(updates).length) await chrome.storage.local.set(updates);
+  // SET 64 — metasupercache boot audit rides the stale-sweep pass.
+  try { await auditMetaSbRing(); } catch { /* audit must never break the sweep */ }
+}
+
+// SET 64 — metasupercache caps (mirror of src/tier1/metaSb.ts; SW imports nothing).
+const META_SB_EPOCH_CAP_BYTES = 256 * 1024;
+const META_SB_RING = 4;
+const META_SB_TOTAL_CAP_BYTES = 1024 * 1024;
+const META_SB_REFUSE_WRITE_BYTES = META_SB_EPOCH_CAP_BYTES * 2;
+
+/**
+ * SET 64 — enforce the 4-epoch ring + 1MB total across metaSb:* keys.
+ * Oldest-first eviction by index order; orphan keys (not in the index) are
+ * adopted into the index front so they age out first. Idempotent.
+ */
+async function auditMetaSbRing() {
+  const all = await chrome.storage.local.get(null);
+  const keys = Object.keys(all).filter(k => k.startsWith('metaSb:'));
+  if (!keys.length) return;
+  const index = Array.isArray(all.metaSbIndex) ? all.metaSbIndex.filter(id => keys.includes(`metaSb:${id}`)) : [];
+  const orphans = keys.map(k => k.slice('metaSb:'.length)).filter(id => !index.includes(id));
+  let ordered = [...orphans, ...index];
+  const bytesFor = id => {
+    try { return JSON.stringify(all[`metaSb:${id}`]).length; } catch { return 0; }
+  };
+  const evict = [];
+  while (ordered.length > META_SB_RING) evict.push(ordered.shift());
+  while (ordered.length > 1 && ordered.reduce((a, id) => a + bytesFor(id), 0) > META_SB_TOTAL_CAP_BYTES) {
+    evict.push(ordered.shift());
+  }
+  if (evict.length) await chrome.storage.local.remove(evict.map(id => `metaSb:${id}`));
+  const currentIndex = Array.isArray(all.metaSbIndex) ? all.metaSbIndex : [];
+  if (evict.length || currentIndex.length !== ordered.length) {
+    await chrome.storage.local.set({ metaSbIndex: ordered });
+  }
 }
 
 /** SET 56a — live truth from offscreen only; never creates the document. */

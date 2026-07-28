@@ -37,6 +37,8 @@ export type SuperbufferPageName =
   | 'siblings'
   | 'concept'
   | 'finding-evidence'
+  | 'exhibit'
+  | 'trace'
   | 'lessons';
 
 export type SuperbufferStage = 'fill' | 'build' | 'repair';
@@ -51,7 +53,8 @@ export interface SuperbufferPage {
 export const STAGE_PAGE_POLICY: Record<SuperbufferStage, SuperbufferPageName[]> = {
   fill: ['substrate', 'spec', 'contract', 'corpus', 'siblings'],
   build: ['spec', 'contract', 'constants', 'frozen', 'concept', 'corpus'],
-  repair: ['substrate', 'finding-evidence', 'constants', 'contract', 'frozen', 'lessons', 'concept'],
+  // SET 64c/64d — exhibit + trace pack early: small, position-bearing evidence.
+  repair: ['substrate', 'finding-evidence', 'exhibit', 'trace', 'constants', 'contract', 'frozen', 'lessons', 'concept'],
 };
 
 /** Re-export handoff types for Integration / tests. */
@@ -133,6 +136,10 @@ export interface SuperbufferContext {
    * null/empty omits the page entirely (no empty-page noise).
    */
   substrateHandoff?: SubstrateHandoff | null;
+  /** SET 64c — flawed-exhibit page text (already headed); repair stage only. */
+  exhibitText?: string | null;
+  /** SET 64d — runtime trace page text (already headed); repair stage only. */
+  traceText?: string | null;
 }
 
 export interface SuperbufferAssembly {
@@ -452,6 +459,8 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
     siblings: siblingsText,
     concept: conceptText,
     'finding-evidence': findingText,
+    exhibit: (ctx.exhibitText ?? '').trim(),
+    trace: (ctx.traceText ?? '').trim(),
     lessons: lessonsOnlyText,
   };
 
