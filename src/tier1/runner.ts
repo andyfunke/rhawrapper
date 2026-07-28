@@ -829,7 +829,14 @@ export async function runTier1Job(opts: {
     const digest = buildEpochDigest({ epoch: stage, rows, artifact, featureId });
     metrics.watcherSyntheses++;
 
-    const engine = (opts.llm as { watchEpoch?: (p: string) => Promise<string> }).watchEpoch;
+    // SET 88e — BIND THE RECEIVER. Extracting the method and calling it bare
+    // left `this` undefined, so the real client's `this.call(...)` threw
+    // "Cannot read properties of undefined (reading 'call')" on EVERY trigger.
+    // Test doubles are object literals whose methods close over their data and
+    // never touch `this`, so the whole suite passed while this agent had never
+    // once run in production.
+    const engine = (opts.llm as { watchEpoch?: (p: string) => Promise<string> })
+      .watchEpoch?.bind(opts.llm);
     let disposition: WatchDisposition = 'no-engine';
     let detail: string | undefined;
     if (typeof engine === 'function') {
@@ -882,9 +889,10 @@ export async function runTier1Job(opts: {
   const observations = new ObservationLedger(opts.observations ?? []);
   const observatory = createAgentHealth();
   const runObservatory = async (artifact: GeneratedFile[], findings: string): Promise<string | null> => {
+    // SET 88e — bound receiver; see the watcher site.
     const engine = (opts.llm as {
       observe?: (p: string, sys: string) => Promise<string>;
-    }).observe;
+    }).observe?.bind(opts.llm);
     if (typeof engine !== 'function' || !artifact.length) {
       return formatObservatoryPage(observations);
     }
@@ -956,7 +964,9 @@ export async function runTier1Job(opts: {
     if (!metaRecords.length) return null;
     const digest = buildMetaDigest(metaRecords);
     metrics.metaWatcherSyntheses++;
-    const engine = (opts.llm as { summarizeMeta?: (p: string) => Promise<string> }).summarizeMeta;
+    // SET 88e — bound receiver; see the watcher site.
+    const engine = (opts.llm as { summarizeMeta?: (p: string) => Promise<string> })
+      .summarizeMeta?.bind(opts.llm);
     let read = false;
     let detail: string | undefined;
     if (typeof engine === 'function') {

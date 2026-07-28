@@ -21,6 +21,34 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 
 ---
 
+## SET 88e — SHIPPED in 1.7.64 — THE CAUSE, NAMED BY 88a: the engines were never bound
+
+One minute after 1.7.63 went live the run answered its own question:
+
+    watcher synthesis @ ir/F1: reading engine threw —
+      Cannot read properties of undefined (reading 'call') — digest stands over 23 ledger nodes
+
+Not a provider fault. `runner.ts` did `const engine = opts.llm.watchEpoch` and then called `engine(...)`
+BARE — an extracted method with no receiver. Inside `LocalLlmClient.watchEpoch`, `this` was undefined,
+so `this.call(...)` threw on EVERY trigger. Same at all three sites (`watchEpoch`, `observe`,
+`summarizeMeta`).
+
+**Therefore all three resident agents have never taken a single reading in production** — the watcher
+since SET 75, the meta-watcher since SET 76, the observatory since SET 85. Every `watcherReadings: 0`
+we have ever looked at, and the SET 83 strict-schema fix that was supposed to explain it, sat
+downstream of this. The schema fix was real but it was never the operative cause.
+
+**Why the suite never saw it:** every LLM double in this repo is an object literal whose methods close
+over their data and never touch `this`. An unbound receiver is invisible to that shape. This is the
+[shipped-dark] pattern again — reachability, not logic.
+
+Fix: `.watchEpoch?.bind(opts.llm)` at all three sites. `tests/set88-agent-failure.test.ts` gains 88e:
+a CLASS-based double that delegates through `this`, mirroring the real client. Verified born-red —
+with the bind reverted, both 88e tests fail with the exact production message; with it, 12/12 pass.
+
+**Standing rule this earns:** any optional engine reached off `opts.llm` must be bound at extraction,
+and at least one test double per capability must be a class that uses `this`.
+
 ## SET 88 — SHIPPED in 1.7.63 — legible agent failure (executed by Claude at Andy's explicit instruction)
 
 **Trigger (Andy, 2026-07-27):** `watcher synthesis @ ir/F1: reading engine retired after repeated

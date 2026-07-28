@@ -23752,7 +23752,7 @@ async function __(e) {
 			featureId: n
 		});
 		i.watcherSyntheses++;
-		let s = e.llm.watchEpoch, c = "no-engine", l;
+		let s = e.llm.watchEpoch?.bind(e.llm), c = "no-engine", l;
 		if (typeof s == "function") if (Ep(me.health)) c = "engine-backoff", l = kp(me.health);
 		else try {
 			let e = tp(await s(ep(o)));
@@ -23770,7 +23770,7 @@ async function __(e) {
 		}
 		return I(t, n, rp(o, me.reading, c, l)), np(o, me.reading);
 	}, z = new lp(e.observations ?? []), he = Cp(), ge = async (t, n) => {
-		let r = e.llm.observe;
+		let r = e.llm.observe?.bind(e.llm);
 		if (typeof r != "function" || !t.length) return pp(z);
 		if (Ep(he)) return I("rha", null, hp(kp(he), z.size)), pp(z);
 		let a = op(t), o = sp(a), s = (/* @__PURE__ */ new Date()).toISOString(), c = 0, l = 0, u = 0, d;
@@ -23803,7 +23803,7 @@ async function __(e) {
 		if (!_e.length) return null;
 		let t = gp(_e);
 		i.metaWatcherSyntheses++;
-		let n = e.llm.summarizeMeta, r = !1, a;
+		let n = e.llm.summarizeMeta?.bind(e.llm), r = !1, a;
 		if (typeof n == "function") if (Ep(ve.health)) a = kp(ve.health);
 		else try {
 			let e = bp(await n(yp(t)));

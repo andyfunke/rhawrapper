@@ -208,3 +208,81 @@ describe('SET 88 — helpers', () => {
     expect(errorMessage(new Error('x'.repeat(400))).length).toBe(200);
   });
 });
+
+/**
+ * SET 88e — THE REACHABILITY TEST.
+ *
+ * The 2026-07-27 run, with 88a shipped, finally named its own cause:
+ *   `reading engine threw — Cannot read properties of undefined (reading 'call')`
+ * The runner extracted `llm.watchEpoch` and called it BARE, so `this` was
+ * undefined and the real client's `this.call(...)` threw on every trigger. All
+ * three resident agents had therefore never taken a single reading in
+ * production, since the day each was written.
+ *
+ * The suite could not see it because every LLM double in this repo is an object
+ * literal whose methods close over their data and never touch `this`. These
+ * doubles are CLASSES that use `this`, exactly like `LocalLlmClient` — the only
+ * shape that can catch an unbound receiver.
+ */
+describe('SET 88e — engines are called with their receiver bound', () => {
+  class ClassLlm {
+    private readonly right = RIGHT;
+    private readonly wrong = WRONG;
+    readonly seen: string[] = [];
+
+    // Mirrors LocalLlmClient: the public engine delegates through `this`.
+    private record(kind: string): void { this.seen.push(kind); }
+
+    async encodeFeatures() { return makeSpec(); }
+    async generateTests() { return { content: '', parts: { imports: [], cases: [] } }; }
+    async fixTestCases(_s: unknown, _f: unknown, req: { name: string }[]) {
+      const n = req[0]!.name;
+      return { cases: [{ name: n, kind: (n === 'zero' ? 'edge' : 'behavior') as 'edge' | 'behavior',
+        body: n === 'zero' ? 'expect(add(7, 0)).toBe(7);' : 'expect(add(2, 3)).toBe(5);' }] };
+    }
+    async generateImplementation() { return [{ path: 'src/adder.ts', content: this.wrong }]; }
+    async repair() { return [{ path: 'src/adder.ts', content: this.right }]; }
+
+    async watchEpoch(): Promise<string> {
+      this.record('watch');                       // throws if `this` is undefined
+      return 'IDIOM: add — subtracts\nUNION: F1 red on the sum assertion';
+    }
+    async observe(): Promise<string> {
+      this.record('observe');
+      return 'ITEM: add — subtracts where the contract requires a sum';
+    }
+    async summarizeMeta(): Promise<string> {
+      this.record('meta');
+      return 'PRODUCTIVE: t=0.3\nSUMMARY: one shape tried';
+    }
+  }
+
+  it('a class-based client (like the real one) takes readings instead of throwing', async () => {
+    const llm = new ClassLlm();
+    const res = await runTier1Job({
+      prompt: 'adder',
+      llm: llm as unknown as LlmClient,
+      runSuite: makeEvalSuiteRunner(),
+    });
+    // Before the bind, every one of these was 0 and the log carried
+    // "Cannot read properties of undefined (reading 'call')".
+    expect(res.metrics.watcherReadings).toBeGreaterThan(0);
+    expect(res.metrics.watcherEngineFailures).toBe(0);
+    expect(llm.seen).toContain('watch');
+    expect(res.log.some(e => /watcher synthesis @ .*fresh reading/.test(e.message))).toBe(true);
+    expect(res.log.some(e => /Cannot read properties of undefined/.test(e.message))).toBe(false);
+  });
+
+  it('the observatory and meta-watcher are bound too', async () => {
+    const llm = new ClassLlm();
+    const res = await runTier1Job({
+      prompt: 'adder',
+      llm: llm as unknown as LlmClient,
+      runSuite: makeEvalSuiteRunner(),
+    });
+    expect(llm.seen).toContain('observe');
+    expect(res.metrics.observationPolls).toBeGreaterThan(0);
+    expect(res.metrics.observatoryEngineFailures).toBe(0);
+    expect(res.metrics.metaWatcherEngineFailures).toBe(0);
+  });
+});
