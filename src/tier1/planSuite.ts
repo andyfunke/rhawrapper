@@ -223,6 +223,53 @@ export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
  * Returns { plan, injected } — `injected` is the anchor case if one was
  * added, else null (caller decides whether to bump event/metrics).
  */
+/**
+ * SET 83 — DETERMINISTIC ANCHOR FILL (Andy: "F1 always has a really rough
+ * time"). F1 is structurally the coldest node in every run: it is first, so
+ * it has no frozen siblings, no in-run lessons, and an empty corpus page —
+ * every warm input the superbuffer exists to supply is empty. On top of that
+ * its injected class-anchor was DRAWN, and in the observed runs it burned six
+ * model draws and still failed (`0/1 passing` ×3, then a corpse).
+ *
+ * The anchor is the one case we never needed a model for: it asserts that the
+ * owned export is reachable and constructible, which is derivable from the
+ * stub alone. Filling it deterministically costs 0 tokens, always lands, and
+ * gives the cold feature a frozen exemplar for the very next batch.
+ */
+export function deterministicAnchorBody(
+  feature: FeatureNode,
+  symbol: string,
+): string | null {
+  const stub = (feature.stubs ?? []).map(s => s.content).join('\n');
+  const esc = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`export\\s+class\\s+${esc}\\b`).test(stub)) {
+    const ctor = new RegExp(`class\\s+${esc}[^{]*\\{[\\s\\S]*?constructor\\s*\\(([^)]*)\\)`).exec(stub);
+    const args = argListFor(ctor?.[1] ?? '');
+    return `expect(() => new ${symbol}(${args})).not.toThrow();`;
+  }
+  const fn = new RegExp(`export\\s+(?:async\\s+)?function\\s+${esc}\\s*\\(([^)]*)\\)`).exec(stub);
+  if (fn) return `expect(() => ${symbol}(${argListFor(fn[1] ?? '')})).not.toThrow();`;
+  if (new RegExp(`export\\s+const\\s+${esc}\\b`).test(stub)) {
+    return `expect(${symbol}).toBeDefined();`;
+  }
+  return null;
+}
+
+/** Typed placeholder arguments from a parameter list. Deterministic. */
+function argListFor(params: string): string {
+  const p = params.trim();
+  if (!p) return '';
+  return p.split(',').map(one => {
+    const t = (one.split(':')[1] ?? '').trim().toLowerCase();
+    if (t.startsWith('number')) return '1';
+    if (t.startsWith('string')) return "'x'";
+    if (t.startsWith('boolean')) return 'true';
+    if (t.endsWith('[]') || t.startsWith('array')) return '[]';
+    if (t.startsWith('date')) return 'new Date(0)';
+    return '{} as never';
+  }).join(', ');
+}
+
 export function injectClassAnchor(
   plan: SuitePlan,
   feature: FeatureNode,

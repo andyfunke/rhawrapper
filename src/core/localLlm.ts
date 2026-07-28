@@ -950,7 +950,13 @@ const CONCEPT_SCHEMA = {
 const WATCH_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['union'],
+  // SET 83 — the request is sent with `strict: true`, under which EVERY
+  // declared property must appear in `required`. Listing only 'union' made
+  // the server reject the schema, so every watcher reading threw and the
+  // agent silently retired its engine ("reading engine failed"). Empty
+  // arrays and empty strings are valid values; optionality is expressed by
+  // the value, not by omission from `required`.
+  required: ['idioms', 'tropes', 'schemes', 'union'],
   properties: {
     idioms: { type: 'array', items: { type: 'string' } },
     tropes: { type: 'array', items: { type: 'string' } },
@@ -963,7 +969,7 @@ const WATCH_SCHEMA = {
 const META_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['summary'],
+  required: ['exhausted', 'productive', 'summary'],
   properties: {
     exhausted: { type: 'array', items: { type: 'string' } },
     productive: { type: 'array', items: { type: 'string' } },
@@ -975,7 +981,7 @@ const META_SCHEMA = {
 const JUDGE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['action'],
+  required: ['action', 'intent'],
   properties: {
     action: { type: 'string', enum: ['amend', 'direct', 'drop'] },
     intent: { type: 'string' },

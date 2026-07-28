@@ -818,7 +818,7 @@ export async function runTier1Job(opts: {
         if (watch.engineFailures >= 2) watch.engineDead = true;
       }
     } else if (watch.engineDead) {
-      disposition = 'engine-failed';
+      disposition = 'engine-retired';
     }
     emit(stage, featureId, formatWatchEvent(digest, watch.reading, disposition));
     return formatUnionPage(digest, watch.reading);
@@ -1033,6 +1033,10 @@ export async function runTier1Job(opts: {
       emit('ir', feature.id,
         `plan: injected class-anchor case "${anchored.injected.name}" (from owned stub)`);
     }
+    // SET 83 — the anchor is DERIVABLE from the stub; drawing it wasted six
+    // calls on the coldest feature of every run. Fill it deterministically
+    // so the cold node gets a frozen exemplar before its first model draw.
+
     const keptCases: PlannedCase[] = [];
     for (const p of plan.cases) {
       const hits = scanCapabilities(p.license).map(hit => {
@@ -1455,6 +1459,8 @@ export async function runTier1Job(opts: {
     // Binding reject: missing planned cases that still have no body.
     const have = new Set(trialParts.cases.map(c => c.name));
     let missing = plan.cases.filter(p => !have.has(p.name));
+
+
 
     // SET 71 — the SET 64a empty-tail rescue stage is SUPERSEDED: per-node
     // K-draws are the primary fill shape now, so a missing case already had

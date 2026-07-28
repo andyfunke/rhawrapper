@@ -209,16 +209,30 @@ export function parseMetaReport(raw: string): MetaReport | null {
   return { exhausted, productive, summary };
 }
 
+/** SET 82 — hard ceiling; the dead SHAPES are the payload, not the tallies. */
+export const META_PAGE_CAP = 420;
+
 /** Advisory page — negative/positive search-space evidence, never instruction. */
 export function formatMetaPage(d: MetaDigest, r: MetaReport | null): string {
-  const head = 'Page meta — cross-run search space already covered (OBSERVATION ONLY; do not repeat exhausted shapes):';
-  const body = [formatMetaDigest(d)];
-  if (r) {
-    if (r.summary) body.push(`Summary: ${r.summary}`);
-    for (const e of r.exhausted) body.push(`Exhausted: ${e}`);
-    for (const p of r.productive) body.push(`Productive: ${p}`);
+  const head = 'Page meta — do not reproduce shapes already tried:';
+  // The SHAPES are the payload. Tallies are context and go last, so the cap
+  // never truncates the one thing a draw can actually act on.
+  const body: string[] = [];
+  if (r?.summary) body.push(r.summary);
+  for (const x of d.deadShapes.slice(0, 2)) {
+    body.push(`DEAD (${x.why}): ${x.body.replace(/\s+/g, ' ').slice(0, 110)}`);
   }
-  return `${head}\n${body.join('\n')}`.slice(0, 1800);
+  for (const w of d.winningShapes.slice(0, 1)) {
+    body.push(`WORKED: ${w.body.replace(/\s+/g, ' ').slice(0, 110)}`);
+  }
+  for (const n of d.stuckNodes.slice(0, 1)) {
+    body.push(`${n.failedDraws} draws against the same node all failed — the node is the obstacle.`);
+  }
+  if (d.intractable.length) {
+    body.push(`Never solved across runs: ${d.intractable.slice(0, 3).join(', ')}.`);
+  }
+  for (const e of (r?.exhausted ?? []).slice(0, 2)) body.push(`Exhausted: ${e}`);
+  return `${head}\n${body.join('\n')}`.slice(0, META_PAGE_CAP);
 }
 
 export function formatMetaWatchEvent(d: MetaDigest, r: MetaReport | null, read: boolean): string {

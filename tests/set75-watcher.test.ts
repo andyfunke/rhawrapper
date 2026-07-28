@@ -21,6 +21,7 @@ import {
   formatDigest,
   formatUnionPage,
   parseWatchReport,
+  UNION_PAGE_CAP,
   watchPrompt,
 } from '../src/tier1/watcher';
 import { Tier1Supergit } from '../src/tier1/supergit';
@@ -133,13 +134,17 @@ describe('SET 75 — the digest is the agent (deterministic)', () => {
     expect(parseWatchReport('')).toBeNull();
   });
 
-  it('the union page is framed as OBSERVATION, never instruction', () => {
+  it('the union page is framed as OBSERVATION, never instruction — and stays small', () => {
     const page = formatUnionPage(digest, parseWatchReport('UNION: things oscillate.'));
-    expect(page).toContain('OBSERVATION ONLY');
-    expect(page).toContain('advisory context, not instruction');
-    expect(page.length).toBeLessThanOrEqual(1400);
-    // With no model reading at all, the page still carries the digest.
-    expect(formatUnionPage(digest, null)).toContain('Repairs accepted so far:');
+    expect(page).toContain('observation only, not instruction');
+    expect(page).toContain('things oscillate.');
+    // SET 82 — a 2B model has a small attention budget: the advisory page is
+    // hard-bounded and must never outweigh the contract pages.
+    expect(page.length).toBeLessThanOrEqual(UNION_PAGE_CAP);
+    // With no model reading at all, the page still carries actionable digest.
+    const bare = formatUnionPage(digest, null);
+    expect(bare).toMatch(/the fix is not holding|Still failing|accepted repairs/);
+    expect(bare.length).toBeLessThanOrEqual(UNION_PAGE_CAP);
   });
 });
 
@@ -209,8 +214,8 @@ describe('SET 75 — the LLM only powers it', () => {
     expect(res.metrics.watcherReadings).toBe(prompts.length);
     expect(res.metrics.watcherObservations).toBe(3 * res.metrics.watcherReadings);
     // The observation reached a subsequent draw as advisory context…
-    expect(seen.some(f => /state of the union/i.test(f))).toBe(true);
-    expect(seen.some(f => /OBSERVATION ONLY/.test(f))).toBe(true);
+    expect(seen.some(f => /observation only, not instruction/.test(f))).toBe(true);
+    expect(seen.some(f => /mechanically healthy but assertion-bound/.test(f))).toBe(true);
     // …and is recorded in the ledger as an advisory lesson node.
     const lesson = res.supergit!.rows.find(r => r.type === 'lesson' && /watcher @/.test(r.summary));
     expect(lesson).toBeTruthy();

@@ -115,9 +115,12 @@ describe('SET 77 rule 2 — output is decipherable', () => {
       { classKey: 'assertion|toBe', layer: 'L3', temp: 1.0, score: 0, findings: 1, parseStatus: 'parsed', hash: 'c' },
     ]);
     const page = formatMetaPage(d, null);
-    expect(page).toContain('NEVER solved in 3 draws across all runs');
-    expect(page).toContain('this temperature has never produced a passing draw');
+    // SET 82 — the PAGE is compact; the full sentences live in the digest the
+    // agent's own engine reads. What a draw needs is the verdict.
+    expect(page).toContain('Never solved across runs: assertion|toBe');
     expect(page).not.toMatch(/meanScore/);
+    expect(formatMetaDigest(d)).toContain('NEVER solved in 3 draws across all runs');
+    expect(formatMetaDigest(d)).toContain('this temperature has never produced a passing draw');
     // Repeats are explained, not just subtracted.
     const withRepeats = formatMetaDigest(buildMetaDigest([
       { classKey: 'k', layer: 'L3', temp: 0.3, score: 0, findings: 1, parseStatus: 'parsed', hash: 'same' },
@@ -239,4 +242,47 @@ describe('SET 80/81 — node-compliant repair + readable epochs', () => {
     expect(all).not.toBe(some);
     expect(none).not.toBe(some);
   });
+});
+
+describe('SET 82/83 — small-model budget + cold-start anchor', () => {
+  it('advisory pages are hard-bounded and never outweigh the contract', async () => {
+    const { UNION_PAGE_CAP } = await import('../src/tier1/watcher');
+    const { META_PAGE_CAP } = await import('../src/tier1/metaWatcher');
+    const { STAGE_PAGE_POLICY } = await import('../src/tier1/superbuffer');
+    // A 2B model reads what it is given first: contract before advisory.
+    for (const stage of ['fill', 'build'] as const) {
+      const order = STAGE_PAGE_POLICY[stage];
+      expect(order.indexOf('union')).toBeGreaterThan(order.indexOf('contract') >= 0
+        ? order.indexOf('contract') : order.indexOf('spec'));
+    }
+    const repair = STAGE_PAGE_POLICY.repair;
+    expect(repair.indexOf('union')).toBeGreaterThan(repair.indexOf('exhibit'));
+    expect(repair.indexOf('meta')).toBeGreaterThan(repair.indexOf('contract'));
+    // Advisory ceilings are a fraction of the old 1400/1800.
+    expect(UNION_PAGE_CAP).toBeLessThanOrEqual(400);
+    expect(META_PAGE_CAP).toBeLessThanOrEqual(500);
+  });
+
+  it('the class anchor is derived from the stub — function, class, and const forms', async () => {
+    const { deterministicAnchorBody } = await import('../src/tier1/planSuite');
+    const fnFeature = {
+      stubs: [{ path: 'src/a.ts', content: 'export function add(a: number, b: string): number { throw new Error("stub"); }' }],
+    } as unknown as import('../src/core/types').FeatureNode;
+    expect(deterministicAnchorBody(fnFeature, 'add')).toBe("expect(() => add(1, 'x')).not.toThrow();");
+
+    const classFeature = {
+      stubs: [{ path: 'src/a.ts', content: 'export class Article { constructor(title: string, hits: number) { throw new Error("stub"); } }' }],
+    } as unknown as import('../src/core/types').FeatureNode;
+    expect(deterministicAnchorBody(classFeature, 'Article'))
+      .toBe("expect(() => new Article('x', 1)).not.toThrow();");
+
+    const constFeature = {
+      stubs: [{ path: 'src/a.ts', content: 'export const LIMITS = { max: 1 };' }],
+    } as unknown as import('../src/core/types').FeatureNode;
+    expect(deterministicAnchorBody(constFeature, 'LIMITS')).toBe('expect(LIMITS).toBeDefined();');
+
+    // Nothing derivable → null, and the model draw still happens.
+    expect(deterministicAnchorBody({ stubs: [] } as unknown as import('../src/core/types').FeatureNode, 'x')).toBeNull();
+  });
+
 });

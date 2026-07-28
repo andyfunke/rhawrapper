@@ -56,10 +56,13 @@ export interface SuperbufferPage {
 export const STAGE_PAGE_POLICY: Record<SuperbufferStage, SuperbufferPageName[]> = {
   // SET 75 — the union page (watcher observation) rides every stage; the
   // ledger page (this node's causal trail) is repair-stage evidence.
-  fill: ['substrate', 'union', 'spec', 'contract', 'corpus', 'siblings'],
-  build: ['spec', 'contract', 'constants', 'frozen', 'union', 'concept', 'corpus'],
+  // SET 82 — CONTRACT FIRST, advisory last. The union page was packing second
+  // on fill and taking more budget than the spec; a small model reads the
+  // first thing it is given, so priority inversion is fatal.
+  fill: ['substrate', 'spec', 'contract', 'corpus', 'siblings', 'union'],
+  build: ['spec', 'contract', 'constants', 'frozen', 'concept', 'corpus', 'union'],
   // SET 64c/64d — exhibit + trace pack early: small, position-bearing evidence.
-  repair: ['substrate', 'finding-evidence', 'exhibit', 'trace', 'ledger', 'union', 'meta', 'constants', 'contract', 'frozen', 'lessons', 'concept'],
+  repair: ['substrate', 'finding-evidence', 'exhibit', 'trace', 'contract', 'constants', 'ledger', 'meta', 'union', 'frozen', 'lessons', 'concept'],
 };
 
 /** Re-export handoff types for Integration / tests. */

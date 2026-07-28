@@ -16287,31 +16287,31 @@ function hl(e) {
 var gl = 1200, _l = {
 	fill: [
 		"substrate",
-		"union",
 		"spec",
 		"contract",
 		"corpus",
-		"siblings"
+		"siblings",
+		"union"
 	],
 	build: [
 		"spec",
 		"contract",
 		"constants",
 		"frozen",
-		"union",
 		"concept",
-		"corpus"
+		"corpus",
+		"union"
 	],
 	repair: [
 		"substrate",
 		"finding-evidence",
 		"exhibit",
 		"trace",
-		"ledger",
-		"union",
-		"meta",
-		"constants",
 		"contract",
+		"constants",
+		"ledger",
+		"meta",
+		"union",
 		"frozen",
 		"lessons",
 		"concept"
@@ -18921,18 +18921,21 @@ function tp(e) {
 	};
 }
 function np(e, t) {
-	let n = `Page union — state of the union at epoch "${e.epoch}" (OBSERVATION ONLY; advisory context, not instruction):`, r = [Qf(e)];
-	if (t) {
-		t.union && r.push(`State of the union: ${t.union}`);
-		for (let e of t.idioms) r.push(`Idiom: ${e}`);
-		for (let e of t.tropes) r.push(`Trope: ${e}`);
-		for (let e of t.schemes) r.push(`Scheme: ${e}`);
+	let n = [];
+	t?.union && n.push(t.union);
+	for (let t of e.oscillating.slice(0, 2)) n.push(`${t.classKey}: repaired ${t.heals}× but seen ${t.recurrences}× — the fix is not holding.`);
+	e.unhealed.length && n.push(`Still failing: ${e.unhealed.slice(0, 4).map((e) => `${e.featureId} (${e.classKey})`).join(", ")}.`);
+	for (let e of (t?.tropes ?? []).slice(0, 2)) n.push(`Trope: ${e}`);
+	for (let e of (t?.idioms ?? []).slice(0, 1)) n.push(`Idiom: ${e}`);
+	{
+		let t = e.layerMix, r = t.L1 + t.L2 + t.L3 + t.L4;
+		r > 0 && n.push(`Of ${r} accepted repairs, ${t.L1} cost no tokens and ${t.L4} needed a full rewrite.`);
 	}
-	return `${n}\n${r.join("\n")}`.slice(0, 1400);
+	return `Page union — observation only, not instruction:\n${n.join("\n")}`.slice(0, 340);
 }
 function rp(e, t, n) {
 	let r = `${e.epoch}${e.featureId ? `/${e.featureId}` : ""}`;
-	return n === "read" && t ? `watcher synthesis @ ${r}: fresh reading — ${t.idioms.length} idioms, ${t.tropes.length} tropes, ${t.schemes.length} schemes over ${e.nodes} ledger nodes (advisory)` : n === "unreadable" ? `watcher synthesis @ ${r}: reading taken but unparseable — digest stands over ${e.nodes} ledger nodes` : n === "engine-failed" ? `watcher synthesis @ ${r}: reading engine failed — digest stands over ${e.nodes} ledger nodes` : `watcher synthesis @ ${r}: digest over ${e.nodes} ledger nodes (no reading engine on this client)`;
+	return n === "read" && t ? `watcher synthesis @ ${r}: fresh reading — ${t.idioms.length} idioms, ${t.tropes.length} tropes, ${t.schemes.length} schemes over ${e.nodes} ledger nodes (advisory)` : n === "unreadable" ? `watcher synthesis @ ${r}: reading taken but unparseable — digest stands over ${e.nodes} ledger nodes` : n === "engine-failed" ? `watcher synthesis @ ${r}: reading engine threw — digest stands over ${e.nodes} ledger nodes` : n === "engine-retired" ? `watcher synthesis @ ${r}: reading engine retired after repeated failures — digest only (not re-attempted)` : `watcher synthesis @ ${r}: digest over ${e.nodes} ledger nodes (no reading engine on this client)`;
 }
 //#endregion
 //#region src/tier1/metaWatcher.ts
@@ -19060,13 +19063,14 @@ function cp(e) {
 	};
 }
 function lp(e, t) {
-	let n = [ap(e)];
-	if (t) {
-		t.summary && n.push(`Summary: ${t.summary}`);
-		for (let e of t.exhausted) n.push(`Exhausted: ${e}`);
-		for (let e of t.productive) n.push(`Productive: ${e}`);
-	}
-	return `Page meta — cross-run search space already covered (OBSERVATION ONLY; do not repeat exhausted shapes):\n${n.join("\n")}`.slice(0, 1800);
+	let n = [];
+	t?.summary && n.push(t.summary);
+	for (let t of e.deadShapes.slice(0, 2)) n.push(`DEAD (${t.why}): ${t.body.replace(/\s+/g, " ").slice(0, 110)}`);
+	for (let t of e.winningShapes.slice(0, 1)) n.push(`WORKED: ${t.body.replace(/\s+/g, " ").slice(0, 110)}`);
+	for (let t of e.stuckNodes.slice(0, 1)) n.push(`${t.failedDraws} draws against the same node all failed — the node is the obstacle.`);
+	e.intractable.length && n.push(`Never solved across runs: ${e.intractable.slice(0, 3).join(", ")}.`);
+	for (let e of (t?.exhausted ?? []).slice(0, 2)) n.push(`Exhausted: ${e}`);
+	return `Page meta — do not reproduce shapes already tried:\n${n.join("\n")}`.slice(0, 420);
 }
 function up(e, t, n) {
 	return n && t ? `meta-watcher: fresh reading — ${t.exhausted.length} exhausted, ${t.productive.length} productive over ${e.records} cross-run draws (advisory)` : `meta-watcher: deterministic digest over ${e.records} cross-run draws, ${e.corpses} distinct shapes${t ? " (reading reused)" : ""}`;
@@ -23575,7 +23579,7 @@ async function Qg(e) {
 		} catch {
 			pe.engineFailures++, c = "engine-failed", pe.engineFailures >= 2 && (pe.engineDead = !0);
 		}
-		else pe.engineDead && (c = "engine-failed");
+		else pe.engineDead && (c = "engine-retired");
 		return L(t, n, rp(o, pe.reading, c)), np(o, pe.reading);
 	}, B = [], me = {
 		reading: null,
@@ -38153,7 +38157,12 @@ var MD = class {
 }, VD = {
 	type: "object",
 	additionalProperties: !1,
-	required: ["union"],
+	required: [
+		"idioms",
+		"tropes",
+		"schemes",
+		"union"
+	],
 	properties: {
 		idioms: {
 			type: "array",
@@ -38172,7 +38181,11 @@ var MD = class {
 }, HD = {
 	type: "object",
 	additionalProperties: !1,
-	required: ["summary"],
+	required: [
+		"exhausted",
+		"productive",
+		"summary"
+	],
 	properties: {
 		exhausted: {
 			type: "array",
@@ -38187,7 +38200,7 @@ var MD = class {
 }, UD = {
 	type: "object",
 	additionalProperties: !1,
-	required: ["action"],
+	required: ["action", "intent"],
 	properties: {
 		action: {
 			type: "string",

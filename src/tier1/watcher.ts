@@ -257,19 +257,39 @@ export function parseWatchReport(raw: string): WatchReport | null {
  * The advisory page. Framed as OBSERVATION, never instruction — a watcher
  * that started dictating repairs would be an LLM judge by the back door.
  */
+/** Hard ceiling for the advisory union page (chars). */
+export const UNION_PAGE_CAP = 340;
+
 export function formatUnionPage(d: EpochDigest, r: WatchReport | null): string {
-  const head = `Page union — state of the union at epoch "${d.epoch}" (OBSERVATION ONLY; advisory context, not instruction):`;
-  const body = [formatDigest(d)];
-  if (r) {
-    if (r.union) body.push(`State of the union: ${r.union}`);
-    for (const i of r.idioms) body.push(`Idiom: ${i}`);
-    for (const t of r.tropes) body.push(`Trope: ${t}`);
-    for (const s of r.schemes) body.push(`Scheme: ${s}`);
+  const head = `Page union — observation only, not instruction:`;
+  // Most actionable first: what the model can act on (oscillation, open
+  // findings, a one-line reading) before the general accounting.
+  const body: string[] = [];
+  if (r?.union) body.push(r.union);
+  for (const o of d.oscillating.slice(0, 2)) {
+    body.push(`${o.classKey}: repaired ${o.heals}× but seen ${o.recurrences}× — the fix is not holding.`);
   }
-  return `${head}\n${body.join('\n')}`.slice(0, 1400);
+  if (d.unhealed.length) {
+    body.push(`Still failing: ${d.unhealed.slice(0, 4).map(u => `${u.featureId} (${u.classKey})`).join(', ')}.`);
+  }
+  for (const t of (r?.tropes ?? []).slice(0, 2)) body.push(`Trope: ${t}`);
+  for (const i of (r?.idioms ?? []).slice(0, 1)) body.push(`Idiom: ${i}`);
+  {
+    const mix = d.layerMix;
+    const total = mix.L1 + mix.L2 + mix.L3 + mix.L4;
+    if (total > 0) {
+      body.push(`Of ${total} accepted repairs, ${mix.L1} cost no tokens and ${mix.L4} needed a full rewrite.`);
+    }
+  }
+  // SET 82 — advisory pages are BOUNDED HARD (Andy: "far too large to be
+  // useful in a 2b model"). Observation must never outweigh the contract:
+  // this page was the largest in the buffer, bigger than the spec itself.
+  // Lines are emitted most-actionable-first, so the cap truncates the
+  // least useful tail rather than the headline.
+  return `${head}\n${body.join('\n')}`.slice(0, UNION_PAGE_CAP);
 }
 
-export type WatchDisposition = 'read' | 'unreadable' | 'no-engine' | 'engine-failed';
+export type WatchDisposition = 'read' | 'unreadable' | 'no-engine' | 'engine-failed' | 'engine-retired';
 
 export function formatWatchEvent(
   d: EpochDigest,
@@ -284,7 +304,10 @@ export function formatWatchEvent(
     return `watcher synthesis @ ${who}: reading taken but unparseable — digest stands over ${d.nodes} ledger nodes`;
   }
   if (disposition === 'engine-failed') {
-    return `watcher synthesis @ ${who}: reading engine failed — digest stands over ${d.nodes} ledger nodes`;
+    return `watcher synthesis @ ${who}: reading engine threw — digest stands over ${d.nodes} ledger nodes`;
+  }
+  if (disposition === 'engine-retired') {
+    return `watcher synthesis @ ${who}: reading engine retired after repeated failures — digest only (not re-attempted)`;
   }
   return `watcher synthesis @ ${who}: digest over ${d.nodes} ledger nodes (no reading engine on this client)`;
 }

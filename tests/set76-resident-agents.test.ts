@@ -17,6 +17,7 @@ import type { FeatureSpec, LlmClient, RepairInput } from '../src/core/types';
 import {
   buildMetaDigest,
   formatMetaPage,
+  META_PAGE_CAP,
   metaWatchPrompt,
   parseMetaReport,
 } from '../src/tier1/metaWatcher';
@@ -182,13 +183,15 @@ describe('SET 76d — the meta-watcher', () => {
     expect(r!.summary).toBe('assertions are the wall.');
     expect(parseMetaReport('nothing structured here')).toBeNull();
     const page = formatMetaPage(d, r);
-    expect(page).toContain('OBSERVATION ONLY');
-    expect(page).toContain('do not repeat exhausted shapes');
-    // SET 77 — the page states what never-solved MEANS, and shows shapes.
-    expect(page).toContain('NEVER solved in 3 draws across all runs');
-    expect(page.length).toBeLessThanOrEqual(1200);
-    // No engine at all → the digest still carries the evidence.
-    expect(formatMetaPage(d, null)).toContain('Metasupercache —');
+    // Observation, never instruction.
+    expect(page).toContain('do not reproduce shapes already tried');
+    expect(page).not.toMatch(/you must|apply this/i);
+    expect(page).toContain('assertions are the wall');
+    // SET 82 — bounded for a small model; the SHAPES and the verdict survive
+    // truncation, the tallies are what gets cut.
+    expect(page.length).toBeLessThanOrEqual(META_PAGE_CAP);
+    // No engine at all → the page still names the never-solved ground.
+    expect(formatMetaPage(d, null)).toContain('Never solved across runs');
   });
 
   it('runs as a second resident agent with its own engine; failure is contained', async () => {
@@ -217,7 +220,7 @@ describe('SET 76d — the meta-watcher', () => {
     expect(res.metrics.metaWatcherSyntheses).toBeGreaterThanOrEqual(1);
     expect(metaPrompts[0]).toContain('Metasupercache —');
     // Its page reached the repair dossier as advisory search-space evidence.
-    expect(dossiers.some(d => /Page meta — cross-run search space/.test(d))).toBe(true);
+    expect(dossiers.some(d => /Page meta — do not reproduce shapes already tried/.test(d))).toBe(true);
     expect(res.problems).toEqual([]);
   });
 
