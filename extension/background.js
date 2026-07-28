@@ -633,6 +633,7 @@ const REPORT_COUNTER_KEYS = [
   'fixesL1', 'fixesL2', 'fixesL3', 'fixesL4',
   'corpseRejections', 'classifyAttempts', 'classifyCataloged',
   'grammarConformant', 'grammarFallbacks', 'shellLockApplied', 'shellLockFallbacks',
+  'judgmentGates', 'judgmentOperator', 'judgmentLlm', 'judgmentDropped',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',

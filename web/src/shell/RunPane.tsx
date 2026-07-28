@@ -99,6 +99,61 @@ function LogRows({ events, startTs }: { events: ShellEvent[]; startTs: string })
   );
 }
 
+/**
+ * SET 68 — judgment gate card: the identical evidence card the unsupervised
+ * LLM judge sees, surfaced to the operator with the three resolutions.
+ * The decision travels back on tier1:resume and becomes the case's license.
+ */
+function JudgmentGateCard({ card }: { card: NonNullable<ShellStatus['judgmentCard']> }) {
+  const [intent, setIntent] = useState('');
+  const decide = (action: 'amend' | 'direct' | 'drop') => {
+    void resumeRun({
+      caseName: card.caseName,
+      action,
+      intentText: action === 'direct' ? intent.trim() : undefined,
+    }).catch(() => {});
+  };
+  return (
+    <div className="sh-gate card" data-rha-shell="judgment-gate">
+      <b>⚖ Judgment required — case “{card.caseName}” <span className="dim">[{card.classKey}]</span></b>
+      <span className="dim small">
+        This expectation has no licensing chain to your prompt, and honest implementations keep
+        failing it. That makes it a decision, not a bug — your ruling becomes the license.
+      </span>
+      <pre className="small" style={{ whiteSpace: 'pre-wrap', margin: '6px 0' }}>{card.assertion}</pre>
+      {(card.expected != null || card.received != null) && (
+        <div className="small">
+          {card.expected != null && <div>expected: <code>{card.expected}</code></div>}
+          {card.received != null && <div>received: <code>{card.received}</code></div>}
+        </div>
+      )}
+      {card.exhibit && <pre className="small dim" style={{ whiteSpace: 'pre-wrap' }}>{card.exhibit}</pre>}
+      {card.trace && <pre className="small dim" style={{ whiteSpace: 'pre-wrap' }}>{card.trace}</pre>}
+      <div className="dim small">{card.licenseSearch}</div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 6 }}>
+        <button type="button" className="primary" onClick={() => decide('amend')}>
+          Amend case — accept implementation behavior
+        </button>
+        <button type="button" className="btn" onClick={() => decide('drop')}>
+          Drop case — coverage reduced, honest
+        </button>
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+        <input
+          type="text"
+          value={intent}
+          placeholder="…or state the missing intent (one line) and direct the repair"
+          onChange={e => setIntent(e.target.value)}
+          style={{ flex: 1 }}
+        />
+        <button type="button" className="btn" disabled={!intent.trim()} onClick={() => decide('direct')}>
+          Direct repair
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function RunPane() {
   const s = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const logRef = useRef<HTMLDivElement | null>(null);
@@ -161,7 +216,10 @@ export function RunPane() {
         </span>
       </div>
 
-      {statusMatches && s.status?.paused && (
+      {statusMatches && s.status?.paused && s.status.pausedGate === 'judgment' && s.status.judgmentCard && (
+        <JudgmentGateCard card={s.status.judgmentCard} />
+      )}
+      {statusMatches && s.status?.paused && s.status.pausedGate !== 'judgment' && (
         <div className="sh-gate card" data-rha-shell="gate">
           <b>
             {s.status.pausedGate === 'ir-contract'

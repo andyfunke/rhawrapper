@@ -288,6 +288,12 @@ export function classifyEventKind(input: {
   if (/^case-relay: case ".*" recovered at end-of-run/.test(m)) return 'case-recovered';
   if (/^case-relay: case ".*" final drop/.test(m)) return 'case-final-drop';
   if (/^case-relay: /.test(m)) return 'case-relay-op';
+  // SET 68 — judgment gates: the gate is friction, the ruling is operational.
+  if (/^judgment gate: /.test(m)) return 'incumbent-kept';
+  if (/^judgment: case ".*" dropped/.test(m)) return 'test-rha-drop';
+  if (/^judgment: /.test(m)) return 'l2-win';
+  if (/^judgment (resolver failed|amend|drop produced)/.test(m)) return 'l2-miss';
+  if (/^gate: judgment required/.test(m)) return 'l2-loop';
   // SET 65 — synthesis grammar + shell-lock (flagged).
   if (/^grammar: case ".*" conformed to /.test(m)) return 'healed';
   if (/^grammar fallback: /.test(m)) return 'incumbent-kept';

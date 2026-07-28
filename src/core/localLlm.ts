@@ -706,6 +706,31 @@ export class LocalLlmClient implements LlmClient {
   }
 
   /**
+   * SET 68 — unsupervised judgment ruling: ONE fresh decoupled call, t=0,
+   * structured output, canonical two-line text back to the caller's parser.
+   */
+  async judgeRuling(evidencePrompt: string, opts?: DrawOpts): Promise<string> {
+    const JUDGE_SYSTEM = [
+      'You are ruling on ONE under-determined test expectation. The evidence card is complete;',
+      'no other context exists. Choose exactly one action:',
+      'amend — the implementation behavior is right; the case should accept it.',
+      'direct — the expectation is right but unlicensed; supply the ONE missing intent line.',
+      'drop — the case cannot be adjudicated; remove it (coverage reduced, honest).',
+      'Return JSON only.',
+    ].join(' ');
+    const out = await this.call<{ action?: string; intent?: string }>(
+      'judge',
+      null,
+      JUDGE_SYSTEM,
+      evidencePrompt,
+      JUDGE_SCHEMA,
+      'judgment ruling',
+      { ...opts, temperature: opts?.temperature ?? 0 },
+    );
+    return `ACTION: ${out.action ?? ''}\nINTENT: ${out.intent ?? ''}`;
+  }
+
+  /**
    * SET 13 — single raw draw: implementation + the model's own tests.
    * No harness contract is appended by the caller; op is bucketed as `vanilla`.
    */
@@ -874,6 +899,17 @@ const CONCEPT_SCHEMA = {
   required: ['concept'],
   properties: {
     concept: { type: 'string' },
+  },
+};
+
+/** SET 68 — one judgment ruling: action + optional intent line. */
+const JUDGE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['action'],
+  properties: {
+    action: { type: 'string', enum: ['amend', 'direct', 'drop'] },
+    intent: { type: 'string' },
   },
 };
 

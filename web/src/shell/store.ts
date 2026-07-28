@@ -18,9 +18,17 @@ export type ShellRunEntry = {
 
 export type ShellEvent = { ts: string; phase: string; featureId: string | null; message: string };
 
+/** SET 68 — judgment-gate evidence card surfaced on tier1:status while paused. */
+export type JudgmentCard = {
+  featureId: string; caseName: string; classKey: string;
+  assertion: string; expected?: string; received?: string;
+  exhibit?: string; trace?: string; licenseSearch: string;
+};
+
 export type ShellStatus = {
   id?: string | null; running?: boolean; hasResult?: boolean;
   paused?: boolean; pausedGate?: string | null;
+  judgmentCard?: JudgmentCard | null;
   prompt?: string | null; model?: string | null; mode?: string;
   events?: ShellEvent[]; metrics?: Record<string, unknown> | null;
   cost?: { usdTotal?: number | null } | null; error?: string | null;
@@ -295,8 +303,10 @@ export async function compile(prompt: string, mode: 'rha' | 'vanilla', supervise
   publish();
 }
 
-export function resumeRun(): Promise<unknown> {
-  return ext({ action: 'tier1:resume' });
+export function resumeRun(
+  decision?: { caseName: string; action: 'amend' | 'direct' | 'drop'; intentText?: string },
+): Promise<unknown> {
+  return ext(decision ? { action: 'tier1:resume', decision } : { action: 'tier1:resume' });
 }
 
 export async function continueProject(prompt: string, fromId: string, mode: 'rha' | 'vanilla'): Promise<void> {

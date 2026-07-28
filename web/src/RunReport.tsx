@@ -42,6 +42,10 @@ export interface RunReportMetrics {
   corpseRejections?: number;
   classifyAttempts?: number;
   classifyCataloged?: number;
+  judgmentGates?: number;
+  judgmentOperator?: number;
+  judgmentLlm?: number;
+  judgmentDropped?: number;
   errorsTotal?: number;
   errorsParse?: number;
   errorsConformance?: number;
@@ -237,6 +241,11 @@ export function RunReport({ metrics, costUsd }: {
               // 95% categorization floor (binding doctrine).
               return r == null ? 'dim' : r >= 0.95 ? 'ok' : 'bad';
             })()}
+          />
+          <Row
+            label="judgment gates (operator/llm/dropped)"
+            value={`${fmt(m.judgmentGates)} (${fmt(m.judgmentOperator)}/${fmt(m.judgmentLlm)}/${fmt(m.judgmentDropped)})`}
+            tone={nz(m.judgmentLlm) > 0 ? 'warn' : nz(m.judgmentGates) > 0 ? 'ok' : undefined}
           />
         </Group>
       </div>

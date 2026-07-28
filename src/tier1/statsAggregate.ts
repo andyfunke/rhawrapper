@@ -94,6 +94,7 @@ export const REPORT_COUNTER_KEYS = [
   'fixesL1', 'fixesL2', 'fixesL3', 'fixesL4',
   'corpseRejections', 'classifyAttempts', 'classifyCataloged',
   'grammarConformant', 'grammarFallbacks', 'shellLockApplied', 'shellLockFallbacks',
+  'judgmentGates', 'judgmentOperator', 'judgmentLlm', 'judgmentDropped',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
@@ -931,6 +932,10 @@ const GRID_SPEC: {
       { key: 'grammarFallbacks', label: 'Grammar fallbacks', format: 'int', tone: 'warn' },
       { key: 'shellLockApplied', label: 'Shell-locked builds', format: 'int', tone: 'ok' },
       { key: 'shellLockFallbacks', label: 'Shell-lock fallbacks', format: 'int', tone: 'warn' },
+      { key: 'judgmentGates', label: 'Judgment gates', format: 'int' },
+      { key: 'judgmentOperator', label: 'Judgment · operator rulings', format: 'int', tone: 'ok' },
+      { key: 'judgmentLlm', label: 'Judgment · LLM rulings (provisional)', format: 'int', tone: 'warn' },
+      { key: 'judgmentDropped', label: 'Judgment · dropped', format: 'int' },
     ],
   },
   {

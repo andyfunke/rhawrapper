@@ -89,6 +89,7 @@ describe('SET 3c TRACEABILITY.md', () => {
         corpseRejections: 0, classifyAttempts: 0, classifyCataloged: 0,
         grammarConformant: 0, grammarFallbacks: 0,
         shellLockApplied: 0, shellLockFallbacks: 0,
+        judgmentGates: 0, judgmentOperator: 0, judgmentLlm: 0, judgmentDropped: 0,
         errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
         deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
         deferredPermanent: 0,

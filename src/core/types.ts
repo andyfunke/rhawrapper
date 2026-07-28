@@ -249,7 +249,7 @@ export interface JobReport {
 /** Token expenditure of a single LLM call. */
 export interface LlmCallRecord {
   ts: string;
-  op: 'encode' | 'ir' | 'build' | 'repair' | 'fixStub' | 'vanilla' | 'referee' | 'concept';
+  op: 'encode' | 'ir' | 'build' | 'repair' | 'fixStub' | 'vanilla' | 'referee' | 'concept' | 'judge';
   featureId: string | null;
   model: string;
   ms: number;
@@ -528,6 +528,14 @@ export interface LlmClient {
     feature: FeatureNode,
     opts?: DrawOpts,
   ): Promise<string>;
+  /**
+   * SET 68 — unsupervised judgment ruling: ONE fresh decoupled call over the
+   * evidence card. Returns the canonical two-line ruling text
+   * (`ACTION: …` / `INTENT: …`); the caller parses deterministically and
+   * fail-safes to drop on anything unparseable. Optional — mock/fixture
+   * clients and supervised-only hosts need not implement it.
+   */
+  judgeRuling?(evidencePrompt: string, opts?: DrawOpts): Promise<string>;
 }
 
 export interface RepairInput {

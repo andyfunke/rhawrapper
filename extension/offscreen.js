@@ -35,6 +35,9 @@ const tier1 = {
   /** SET 22d — token-ceiling pause (issuance stopped; state intact). */
   paused: false,
   pauseWaiters: [],
+  /** SET 68 — judgment gate: evidence card + operator decision handoff. */
+  judgmentCard: null,
+  resumeDecision: null,
 };
 
 /**
@@ -763,6 +766,41 @@ async function tier1Run(payload) {
           metaSbPending.push(rec);
           if (metaSbPending.length >= 10) void flushMetaSb();
         },
+        // SET 68 — judgment gates. Supervised: pause on the evidence card and
+        // await the operator's decision (license). Unsupervised (⚡ opt-out):
+        // ONE fresh decoupled LLM ruling over the identical card, parsed
+        // deterministically — unparseable → drop (fail-safe). Rulings never
+        // bypass the runner's mechanical validators.
+        onJudgment: async (evidence) => {
+          if (tier1.cancelRequested) return null;
+          if (supervised) {
+            tier1.paused = true;
+            tier1.pausedGate = 'judgment';
+            tier1.judgmentCard = evidence;
+            tier1.events.push({
+              ts: new Date().toISOString(), phase: 'rha', featureId: evidence.featureId,
+              message: `gate: judgment required — case "${evidence.caseName}" awaits your ruling`,
+            });
+            notifyViaServiceWorker('Judgment required', `case "${evidence.caseName}" — amend / direct / drop`);
+            maybeCheckpoint();
+            await awaitTier1Resume();
+            tier1.pausedGate = null;
+            tier1.judgmentCard = null;
+            const d = tier1.resumeDecision;
+            tier1.resumeDecision = null;
+            if (!d || !['amend', 'direct', 'drop'].includes(d.action)) return null;
+            return { caseName: evidence.caseName, action: d.action, intentText: d.intentText, source: 'operator' };
+          }
+          try {
+            if (typeof llm.judgeRuling !== 'function') return null;
+            const raw = await llm.judgeRuling(mod.formatJudgmentPrompt(evidence));
+            const parsed = mod.parseLlmRuling(raw);
+            if (!parsed) return { caseName: evidence.caseName, action: 'drop', source: 'llm' };
+            return { caseName: evidence.caseName, ...parsed, source: 'llm' };
+          } catch {
+            return { caseName: evidence.caseName, action: 'drop', source: 'llm' };
+          }
+        },
         onEvent: notifyPhase,
       });
       await flushMetaSb();
@@ -784,6 +822,8 @@ async function tier1Run(payload) {
   } finally {
     tier1.running = false;
     tier1.paused = false;
+    tier1.judgmentCard = null;
+    tier1.resumeDecision = null;
     const waiters = tier1.pauseWaiters.splice(0);
     for (const w of waiters) w();
     stopHeartbeat();
@@ -867,6 +907,14 @@ async function tier1Handle(msg) {
     case 'tier1:resume': {
       if (!tier1.running) return { error: 'No job is running' };
       if (!tier1.paused) return { ok: true, paused: false };
+      // SET 68 — a judgment-gate resume carries the operator's decision.
+      if (msg.decision && typeof msg.decision === 'object') {
+        tier1.resumeDecision = {
+          caseName: String(msg.decision.caseName ?? ''),
+          action: String(msg.decision.action ?? ''),
+          intentText: msg.decision.intentText ? String(msg.decision.intentText) : undefined,
+        };
+      }
       tier1.paused = false;
       tier1.pausedGate = null;
       const waiters = tier1.pauseWaiters.splice(0);
@@ -925,6 +973,7 @@ async function tier1Handle(msg) {
         running: tier1.running,
         paused: !!tier1.paused,
         pausedGate: tier1.pausedGate || null,
+        judgmentCard: tier1.judgmentCard || null,
         id: tier1.id,
         startedAt: tier1.startedAt,
         prompt: tier1.prompt,

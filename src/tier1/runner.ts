@@ -65,6 +65,12 @@ import {
   lockDrawToFrame,
 } from './shellLock';
 import {
+  formatJudgmentEvent,
+  formatRulingStamp,
+  licenseChainFor,
+} from './judgment';
+import type { JudgmentDecision, JudgmentEvidence } from './judgment';
+import {
   formatBornRedEvent,
   scoreBornRed,
   stubArtifact,
@@ -320,6 +326,11 @@ export interface Tier1Metrics {
   /** SET 65 — shell-locked build re-emissions (flagged). */
   shellLockApplied: number;
   shellLockFallbacks: number;
+  /** SET 68 — judgment gates: total fired, rulings by source, drops. */
+  judgmentGates: number;
+  judgmentOperator: number;
+  judgmentLlm: number;
+  judgmentDropped: number;
   errorsTotal: number;
   errorsParse: number;
   errorsConformance: number;
@@ -458,6 +469,11 @@ export async function runTier1Job(opts: {
   metaSb?: { corpseHashes?: string[] };
   /** SET 64 — candidate record sink; host persists under metaSb:<runId>. */
   onMetaCandidate?: (rec: MetaCandidateRecord) => void;
+  /** SET 68 — judgment gate resolver. Supervised hosts pause on the card and
+   * return the operator's decision; unsupervised hosts take ONE fresh LLM
+   * ruling over the identical evidence. null/undefined → no gate (old
+   * behavior: the ladder proceeds to L3). ≤1 gate per case, runner-enforced. */
+  onJudgment?: (evidence: JudgmentEvidence) => Promise<JudgmentDecision | null | undefined> | JudgmentDecision | null | undefined;
 }): Promise<Tier1Result> {
   const gates = { ...TIER1_DEFAULT_GATES, ...opts.gates };
   const startedAt = Date.now();
@@ -486,6 +502,7 @@ export async function runTier1Job(opts: {
     corpseRejections: 0, classifyAttempts: 0, classifyCataloged: 0,
     grammarConformant: 0, grammarFallbacks: 0,
     shellLockApplied: 0, shellLockFallbacks: 0,
+    judgmentGates: 0, judgmentOperator: 0, judgmentLlm: 0, judgmentDropped: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
@@ -2497,6 +2514,10 @@ export async function runTier1Job(opts: {
       let lastFocusKey = '';
       // SET 64 — L2 loop budget consumed per focus classKey (≤3 each).
       const l2Loops = new Map<string, number>();
+      // SET 68 — one judgment gate per case; directed intent addenda are
+      // licensed spec context injected into every subsequent repair draw.
+      const judgedCases = new Set<string>();
+      const intentAddenda: string[] = [];
 
       // After quarantine: skip ladder when already clean (repair passes = 0).
       {
@@ -3182,7 +3203,10 @@ export async function runTier1Job(opts: {
           let traceText: string | null = null;
           if (focus[0] && traceEligible(focus[0].kind) && parts) {
             const failCase = parts.cases.find(c =>
-              focusErrs.some(e => e.name === c.name || e.name.includes(c.name)));
+              focusErrs.some(e =>
+                e.name === c.name
+                || e.name.endsWith(`> ${c.name}`)
+                || e.name.endsWith(`: ${c.name}`)));
             const traceTarget = feature.exports[0]?.file ?? feature.files[0];
             if (failCase && traceTarget) {
               const calls = extractTraceCalls(failCase.body, feature.exports.map(x => x.symbol));
@@ -3247,6 +3271,7 @@ export async function runTier1Job(opts: {
               `bug schema: classKey=${focusKey}; kind=${focus[0]?.kind ?? 'unknown'}; stratum=${focus[0]?.stratum ?? '(uncataloged)'}${focus[0]?.templateId ? `; template=${focus[0].templateId}` : ''}`,
               oracleHint,
               ...assertionDiffs,
+              ...intentAddenda.map(t => `licensed intent addendum: ${t}`),
               idioms,
               superbufferBlock,
               [...tabu].slice(-15).join('\n'),
@@ -3343,6 +3368,161 @@ export async function runTier1Job(opts: {
               return;
             }
           }
+
+          // SET 68 — judgment gate: a semantic finding survived L1 AND L2,
+          // and the intent-oracle license lookup finds no chain. That is a
+          // spec DECISION, not a bug — surfaced to the operator (supervised)
+          // or ruled ONCE by a fresh decoupled LLM instance (unsupervised).
+          // Never triggered by mere difficulty; ≤1 gate per case. Rulings
+          // never bypass mechanical validators.
+          if (
+            opts.onJudgment
+            && focus[0]
+            && (focus[0].kind === 'assertion' || focus[0].kind === 'throw-mismatch')
+            && parts
+          ) {
+            // The gate targets the first UNLICENSED disputed case among the
+            // focus findings — licensed cases stay in the mechanical ladder.
+            // Exact-name attribution (SET 66 lesson): a short case name must
+            // never be vouched into a sibling's failure title.
+            const errOwns = (errName: string, caseName: string): boolean =>
+              errName === caseName
+              || errName.endsWith(`> ${caseName}`)
+              || errName.endsWith(`: ${caseName}`);
+            const disputed = (() => {
+              for (const c of parts!.cases) {
+                const err = focusErrs.find(e => errOwns(e.name, c.name));
+                if (!err || judgedCases.has(c.name)) continue;
+                const ch = licenseChainFor({
+                  caseName: c.name,
+                  expected: err.cls?.detail.expected ?? focus[0]!.detail.expected,
+                  feature,
+                  prompt: opts.rawPrompt ?? opts.prompt,
+                });
+                if (!ch.licensed) return { judgeCase: c, chain: ch, err };
+              }
+              return null;
+            })();
+            if (disputed) {
+              const { judgeCase, chain } = disputed;
+              {
+                judgedCases.add(judgeCase.name);
+                metrics.judgmentGates++;
+                const dtl = disputed.err.cls?.detail ?? focus[0].detail;
+                const evidence: JudgmentEvidence = {
+                  featureId: feature.id,
+                  caseName: judgeCase.name,
+                  classKey: focusKey,
+                  assertion: judgeCase.body.slice(0, 400),
+                  expected: dtl.expected,
+                  received: dtl.received,
+                  exhibit: exhibit?.text,
+                  trace: traceText ?? undefined,
+                  licenseSearch: chain.searched,
+                };
+                emit('rha', feature.id,
+                  `judgment gate: case "${judgeCase.name}" [${focusKey}] — ${chain.searched}`);
+                let decision: JudgmentDecision | null | undefined = null;
+                try {
+                  decision = await opts.onJudgment(evidence);
+                } catch (e) {
+                  emit('rha', feature.id,
+                    `judgment resolver failed: ${e instanceof Error ? e.message : String(e)} — ladder continues`);
+                }
+                if (decision) {
+                  const ts = new Date().toISOString();
+                  if (decision.source === 'operator') metrics.judgmentOperator++;
+                  else metrics.judgmentLlm++;
+                  emit('rha', feature.id, formatJudgmentEvent(decision, ts));
+                  // Provenance: the ruling is now the case's license.
+                  const prov = provenance.find(pv =>
+                    pv.featureId === feature.id && pv.caseName === judgeCase.name);
+                  if (prov) prov.license = `${prov.license} → ${formatRulingStamp(decision.source, ts)}`;
+                  const refreeze = (nextCases: IRCaseGen[]): boolean => {
+                    const asm = assembleTestFile(feature, parts!.imports, nextCases);
+                    const content = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
+                    if (validateSuiteShape(content).length) return false;
+                    parts = { imports: parts!.imports, cases: nextCases };
+                    frozen = content;
+                    frozenByFeature.set(feature.id, content);
+                    const ix = frozenTests.findIndex(t => t.path === feature.testFile);
+                    if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content };
+                    irPartsByFeature.set(feature.id, parts);
+                    return true;
+                  };
+                  const dropJudged = (): boolean => {
+                    if (!refreeze(parts!.cases.filter(c => c.name !== judgeCase.name))) return false;
+                    metrics.judgmentDropped++;
+                    emit('rha', feature.id,
+                      `judgment: case "${judgeCase.name}" dropped — suite re-frozen (coverage reduced, honest)`);
+                    return true;
+                  };
+                  if (decision.action === 'drop') {
+                    if (dropJudged()) return;
+                    emit('rha', feature.id, 'judgment drop produced invalid suite — ruling voided, ladder continues');
+                  } else if (decision.action === 'amend') {
+                    try {
+                      const req = [{
+                        name: judgeCase.name,
+                        kind: judgeCase.kind as IRCaseGen['kind'],
+                        errors: [
+                          "JUDGMENT RULING: amend this case to accept the implementation's observed behavior.",
+                          dtl.expected != null ? `previously expected: ${dtl.expected}` : '',
+                          dtl.received != null ? `observed (accept this): ${dtl.received}` : '',
+                          traceText ?? '',
+                        ].filter(Boolean),
+                      }];
+                      const fixed = await opts.llm.fixTestCases(
+                        spec, feature, req, [], parts.imports,
+                        { temperature: 0.3, candidate: { n: 1, k: 1 }, purpose: `judgment-amend: ${feature.id}` },
+                      );
+                      const bound = bindFixTestCases(req.map(r => ({ name: r.name, kind: r.kind })), fixed.cases);
+                      const nb = bound.cases[0]?.body;
+                      if (nb && acceptCaseBody(nb) && !caseSyntaxErrors([{ name: judgeCase.name, body: nb }]).length) {
+                        const nextCases = parts.cases.map(c =>
+                          c.name === judgeCase.name ? { ...c, body: nb } : c);
+                        // Containment: the amended case still faces born-red —
+                        // an amendment that is vacuous vs stubs is refused.
+                        const asm = assembleTestFile(feature, parts.imports, nextCases);
+                        const wired = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
+                        const br = await opts.runSuite!(stubArtifact(spec), { path: feature.testFile, content: wired });
+                        // Exact-name attribution (SET 66 lesson): a sibling
+                        // failure must never vouch for a vacuous amendment.
+                        const amendedRed = br.crashed != null
+                          || br.failures.some(f =>
+                            f.name === judgeCase.name
+                            || f.name.endsWith(`> ${judgeCase.name}`)
+                            // Assembled titles may carry a kind prefix ("edge: <name>").
+                            || f.name.endsWith(`: ${judgeCase.name}`));
+                        if (amendedRed && refreeze(nextCases)) {
+                          emit('rha', feature.id,
+                            `judgment: case "${judgeCase.name}" amended and re-frozen (born-red honest) — re-measuring`);
+                          return;
+                        }
+                        emit('rha', feature.id,
+                          'judgment amend refused: amended case vacuous vs stubs — dropping instead');
+                      } else {
+                        emit('rha', feature.id, 'judgment amend draw unusable — dropping instead');
+                      }
+                    } catch (e) {
+                      emit('rha', feature.id,
+                        `judgment amend failed: ${e instanceof Error ? e.message : String(e)} — dropping instead`);
+                    }
+                    if (dropJudged()) return;
+                  } else if (decision.action === 'direct' && decision.intentText) {
+                    intentAddenda.push(`${decision.intentText} [${formatRulingStamp(decision.source, ts)}]`);
+                    // Directed repairs still face strict-improvement; the
+                    // addendum re-arms one L2 loop for the focus class.
+                    l2Loops.set(focusKey, L2_TEMPS.length - 1);
+                    emit('rha', feature.id,
+                      'judgment: repair now carries the licensed intent addendum — ladder continues directed');
+                    return;
+                  }
+                }
+              }
+            }
+          }
+
           lastAction = `LLM repair pass ${pass} (permutation) on ${focus[0]?.classKey ?? 'all'}`;
           emit('rha', feature.id,
             `repair pass ${pass}: ${focusErrs.length}/${errs.length} findings`
@@ -3359,6 +3539,7 @@ export async function runTier1Job(opts: {
             failureOutput: [
               oracleHint,
               ...assertionDiffs,
+              ...intentAddenda.map(t => `licensed intent addendum: ${t}`),
               superbufferBlock,
               idioms,
               [...tabu].slice(-30).join('\n'),

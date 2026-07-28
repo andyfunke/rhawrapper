@@ -11,6 +11,10 @@ const g = globalThis as { Buffer?: unknown };
 if (typeof g.Buffer === 'undefined') g.Buffer = BufferPolyfill;
 
 export { runTier1Job, TIER1_DEFAULT_GATES } from './runner';
+// SET 68 — judgment gates: evidence formatting + deterministic ruling parse
+// (the offscreen host builds the card and parses the unsupervised ruling).
+export { formatJudgmentPrompt, parseLlmRuling } from './judgment';
+export type { JudgmentDecision, JudgmentEvidence } from './judgment';
 export type { Tier1Event, Tier1Result, Tier1Gates } from './runner';
 export { fetchCorpus, DEFAULT_CORPUS_BASE } from './corpus';
 export type { Corpus, CorpusManifest } from './corpus';
