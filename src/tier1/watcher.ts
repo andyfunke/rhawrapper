@@ -289,12 +289,23 @@ export function formatUnionPage(d: EpochDigest, r: WatchReport | null): string {
   return `${head}\n${body.join('\n')}`.slice(0, UNION_PAGE_CAP);
 }
 
-export type WatchDisposition = 'read' | 'unreadable' | 'no-engine' | 'engine-failed' | 'engine-retired';
+/**
+ * SET 88 — `engine-retired` is gone. There is no terminal state: an engine
+ * that has been failing is in `engine-backoff`, which expires by itself.
+ */
+export type WatchDisposition =
+  | 'read' | 'unreadable' | 'no-engine' | 'engine-failed' | 'engine-backoff';
 
 export function formatWatchEvent(
   d: EpochDigest,
   r: WatchReport | null,
   disposition: WatchDisposition,
+  /**
+   * SET 88 — the failure text. The old signature had no way to carry it, so
+   * every failure line named the fact and never the cause, and the run log
+   * could not answer "why did the watcher die".
+   */
+  detail?: string,
 ): string {
   const who = `${d.epoch}${d.featureId ? `/${d.featureId}` : ''}`;
   if (disposition === 'read' && r) {
@@ -304,10 +315,10 @@ export function formatWatchEvent(
     return `watcher synthesis @ ${who}: reading taken but unparseable — digest stands over ${d.nodes} ledger nodes`;
   }
   if (disposition === 'engine-failed') {
-    return `watcher synthesis @ ${who}: reading engine threw — digest stands over ${d.nodes} ledger nodes`;
+    return `watcher synthesis @ ${who}: reading engine threw — ${detail ?? 'unknown error'} — digest stands over ${d.nodes} ledger nodes`;
   }
-  if (disposition === 'engine-retired') {
-    return `watcher synthesis @ ${who}: reading engine retired after repeated failures — digest only (not re-attempted)`;
+  if (disposition === 'engine-backoff') {
+    return `watcher synthesis @ ${who}: reading engine backing off (${detail ?? 'unknown error'}) — digest only this trigger`;
   }
   return `watcher synthesis @ ${who}: digest over ${d.nodes} ledger nodes (no reading engine on this client)`;
 }

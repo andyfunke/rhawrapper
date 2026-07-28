@@ -85,6 +85,7 @@ import {
   OBSERVATION_POLLS,
   astFacts,
   formatAstFacts,
+  formatObservatoryBackoff,
   formatObservatoryEvent,
   formatObservatoryPage,
   parsePoll,
@@ -98,6 +99,14 @@ import {
   metaWatchPrompt,
   parseMetaReport,
 } from './metaWatcher';
+import {
+  backoffDetail,
+  createAgentHealth,
+  noteFailure,
+  noteSuccess,
+  shouldSkip,
+} from './agentHealth';
+import type { AgentHealth } from './agentHealth';
 import type { LedgerRow } from '../core/types';
 import {
   formatJudgmentEvent,
@@ -381,6 +390,14 @@ export interface Tier1Metrics {
   /** SET 76 — the meta-watcher over the cross-run candidate cache. */
   metaWatcherSyntheses: number;
   metaWatcherReadings: number;
+  /**
+   * SET 88 — agent-engine failures, per agent. A run with readings==0 and
+   * failures==0 had no engine; readings==0 with failures>0 had one that threw,
+   * and the event log now names what it threw.
+   */
+  watcherEngineFailures: number;
+  observatoryEngineFailures: number;
+  metaWatcherEngineFailures: number;
   /** SET 80 — repairs that saw the actual node + its schema (repair-in-place). */
   nodeRepairDraws: number;
   nodeRepairWins: number;
@@ -588,6 +605,7 @@ export async function runTier1Job(opts: {
     judgmentGates: 0, judgmentOperator: 0, judgmentLlm: 0, judgmentDropped: 0,
     watcherSyntheses: 0, watcherReadings: 0, watcherObservations: 0,
     metaWatcherSyntheses: 0, metaWatcherReadings: 0,
+    watcherEngineFailures: 0, observatoryEngineFailures: 0, metaWatcherEngineFailures: 0,
     nodeRepairDraws: 0, nodeRepairWins: 0,
     observationPolls: 0, observationsNew: 0, observationsCorroborated: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
@@ -787,12 +805,14 @@ export async function runTier1Job(opts: {
   // (0 tok). The model READING refreshes only when the ledger materially
   // moved since the last one — that is the "applicable epoch-cycle" — so a
   // resident agent does not multiply model calls.
-  /** Cached reading + the ledger signature it was taken at. */
+  /**
+   * Cached reading + SET 88 health. `engineDead` is gone: an engine that has
+   * been failing backs off and comes back, it never dies for the run.
+   */
   const watch: {
     reading: ReturnType<typeof parseWatchReport>;
-    engineFailures: number;
-    engineDead: boolean;
-  } = { reading: null, engineFailures: 0, engineDead: false };
+    health: AgentHealth;
+  } = { reading: null, health: createAgentHealth() };
 
   /**
    * Fires on every need-to-submit-context trigger. Returns the union page for
@@ -811,36 +831,47 @@ export async function runTier1Job(opts: {
 
     const engine = (opts.llm as { watchEpoch?: (p: string) => Promise<string> }).watchEpoch;
     let disposition: WatchDisposition = 'no-engine';
-    if (typeof engine === 'function' && !watch.engineDead) {
-      // SET 78 — no staleness gate: every submission of context to a model is
-      // preceded by a full, fresh synthesis. The digest is node-scoped and the
-      // ledger moves constantly, so a "nothing changed" shortcut would be
-      // lying about the very thing the page claims to report.
-      try {
-        const fresh = parseWatchReport(await engine(watchPrompt(digest)));
-        metrics.watcherReadings++;
-        if (fresh) {
-          watch.reading = fresh;
-          metrics.watcherObservations += fresh.idioms.length + fresh.tropes.length + fresh.schemes.length;
-          disposition = 'read';
+    let detail: string | undefined;
+    if (typeof engine === 'function') {
+      if (shouldSkip(watch.health)) {
+        // SET 88 — backing off, not dead. This trigger is skipped and the
+        // counter it just consumed brings the next attempt one closer.
+        disposition = 'engine-backoff';
+        detail = backoffDetail(watch.health);
+      } else {
+        // SET 78 — no staleness gate: every submission of context to a model is
+        // preceded by a full, fresh synthesis. The digest is node-scoped and the
+        // ledger moves constantly, so a "nothing changed" shortcut would be
+        // lying about the very thing the page claims to report.
+        try {
+          const fresh = parseWatchReport(await engine(watchPrompt(digest)));
+          metrics.watcherReadings++;
+          noteSuccess(watch.health);
+          if (fresh) {
+            watch.reading = fresh;
+            metrics.watcherObservations += fresh.idioms.length + fresh.tropes.length + fresh.schemes.length;
+            disposition = 'read';
+            supergit.recordNode({
+              type: 'lesson', status: 'info',
+              summary: `watcher @ ${stage}${featureId ? `/${featureId}` : ''} (advisory): ${fresh.union || `${fresh.idioms.length} idioms, ${fresh.tropes.length} tropes`}`,
+            });
+          } else {
+            disposition = 'unreadable';
+          }
+        } catch (err) {
+          // SET 88 — bind it, say it, record it. An agent that dies must leave
+          // a body in the ledger; the old bare catch left none.
+          detail = noteFailure(watch.health, err);
+          metrics.watcherEngineFailures++;
+          disposition = 'engine-failed';
           supergit.recordNode({
-            type: 'lesson', status: 'info',
-            summary: `watcher @ ${stage}${featureId ? `/${featureId}` : ''} (advisory): ${fresh.union || `${fresh.idioms.length} idioms, ${fresh.tropes.length} tropes`}`,
+            type: 'lesson', status: 'fail',
+            summary: `watcher engine threw @ ${stage}${featureId ? `/${featureId}` : ''}: ${detail}`,
           });
-        } else {
-          disposition = 'unreadable';
         }
-      } catch {
-        // Two consecutive failures retire the engine — that is failure
-        // handling, not a threshold on how much change "matters".
-        watch.engineFailures++;
-        disposition = 'engine-failed';
-        if (watch.engineFailures >= 2) watch.engineDead = true;
       }
-    } else if (watch.engineDead) {
-      disposition = 'engine-retired';
     }
-    emit(stage, featureId, formatWatchEvent(digest, watch.reading, disposition));
+    emit(stage, featureId, formatWatchEvent(digest, watch.reading, disposition, detail));
     return formatUnionPage(digest, watch.reading);
   };
 
@@ -849,12 +880,17 @@ export async function runTier1Job(opts: {
   // the SAME deterministic AST facts, and every accepted item accumulates as
   // an artifact (subject + claim + evidence + sighting count).
   const observations = new ObservationLedger(opts.observations ?? []);
-  const observatory = { engineDead: false, failures: 0 };
+  const observatory = createAgentHealth();
   const runObservatory = async (artifact: GeneratedFile[], findings: string): Promise<string | null> => {
     const engine = (opts.llm as {
       observe?: (p: string, sys: string) => Promise<string>;
     }).observe;
-    if (typeof engine !== 'function' || observatory.engineDead || !artifact.length) {
+    if (typeof engine !== 'function' || !artifact.length) {
+      return formatObservatoryPage(observations);
+    }
+    // SET 88 — backoff, not death: one skipped sweep, said out loud.
+    if (shouldSkip(observatory)) {
+      emit('rha', null, formatObservatoryBackoff(backoffDetail(observatory), observations.size));
       return formatObservatoryPage(observations);
     }
     const facts = astFacts(artifact);
@@ -863,12 +899,14 @@ export async function runTier1Job(opts: {
     let added = 0;
     let corroborated = 0;
     let polled = 0;
+    let pollDetail: string | undefined;
     for (const poll of OBSERVATION_POLLS) {
       bail();
       try {
         const raw = await engine(pollPrompt(poll, astPage, findings), poll.system);
         polled++;
         metrics.observationPolls++;
+        noteSuccess(observatory);
         for (const item of parsePoll(raw)) {
           const evidence = facts.declarations
             .filter(d => d.symbol === item.subject || d.path === item.subject)
@@ -880,13 +918,20 @@ export async function runTier1Job(opts: {
             corroborated++; metrics.observationsCorroborated++;
           }
         }
-      } catch {
-        observatory.failures++;
-        if (observatory.failures >= 2) { observatory.engineDead = true; break; }
+      } catch (err) {
+        pollDetail = noteFailure(observatory, err);
+        metrics.observatoryEngineFailures++;
+        supergit.recordNode({
+          type: 'lesson', status: 'fail',
+          summary: `observatory poll "${poll.kind}" threw: ${pollDetail}`,
+        });
+        // Backoff armed → abandon the rest of this sweep; it resumes later.
+        if (observatory.skipsRemaining > 0) break;
       }
     }
-    if (polled) {
-      emit('rha', null, formatObservatoryEvent(polled, added, corroborated, observations.size));
+    if (polled || pollDetail) {
+      emit('rha', null,
+        formatObservatoryEvent(polled, added, corroborated, observations.size, pollDetail));
       for (const o of observations.all().slice(0, 3)) {
         opts.onObservation?.(o);
       }
@@ -904,9 +949,8 @@ export async function runTier1Job(opts: {
   const metaRecords: MetaCandidateRecord[] = [];
   const metaWatch: {
     reading: ReturnType<typeof parseMetaReport>;
-    engineFailures: number;
-    engineDead: boolean;
-  } = { reading: null, engineFailures: 0, engineDead: false };
+    health: AgentHealth;
+  } = { reading: null, health: createAgentHealth() };
 
   const synthesizeMeta = async (): Promise<string | null> => {
     if (!metaRecords.length) return null;
@@ -914,18 +958,28 @@ export async function runTier1Job(opts: {
     metrics.metaWatcherSyntheses++;
     const engine = (opts.llm as { summarizeMeta?: (p: string) => Promise<string> }).summarizeMeta;
     let read = false;
-    if (typeof engine === 'function' && !metaWatch.engineDead) {
-      // SET 78 — every trigger, no threshold.
-      try {
-        const fresh = parseMetaReport(await engine(metaWatchPrompt(digest)));
-        metrics.metaWatcherReadings++;
-        if (fresh) { metaWatch.reading = fresh; read = true; }
-      } catch {
-        metaWatch.engineFailures++;
-        if (metaWatch.engineFailures >= 2) metaWatch.engineDead = true;
+    let detail: string | undefined;
+    if (typeof engine === 'function') {
+      if (shouldSkip(metaWatch.health)) {
+        detail = backoffDetail(metaWatch.health);
+      } else {
+        // SET 78 — every trigger, no threshold.
+        try {
+          const fresh = parseMetaReport(await engine(metaWatchPrompt(digest)));
+          metrics.metaWatcherReadings++;
+          noteSuccess(metaWatch.health);
+          if (fresh) { metaWatch.reading = fresh; read = true; }
+        } catch (err) {
+          detail = noteFailure(metaWatch.health, err);
+          metrics.metaWatcherEngineFailures++;
+          supergit.recordNode({
+            type: 'lesson', status: 'fail',
+            summary: `meta-watcher engine threw: ${detail}`,
+          });
+        }
       }
     }
-    emit('rha', null, formatMetaWatchEvent(digest, metaWatch.reading, read));
+    emit('rha', null, formatMetaWatchEvent(digest, metaWatch.reading, read, detail));
     return formatMetaPage(digest, metaWatch.reading);
   };
 

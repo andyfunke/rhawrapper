@@ -235,9 +235,18 @@ export function formatMetaPage(d: MetaDigest, r: MetaReport | null): string {
   return `${head}\n${body.join('\n')}`.slice(0, META_PAGE_CAP);
 }
 
-export function formatMetaWatchEvent(d: MetaDigest, r: MetaReport | null, read: boolean): string {
+export function formatMetaWatchEvent(
+  d: MetaDigest,
+  r: MetaReport | null,
+  read: boolean,
+  /** SET 88 — failure text when the summary engine threw or is backing off. */
+  detail?: string,
+): string {
   if (read && r) {
     return `meta-watcher: fresh reading — ${r.exhausted.length} exhausted, ${r.productive.length} productive over ${d.records} cross-run draws (advisory)`;
+  }
+  if (detail) {
+    return `meta-watcher: summary engine unavailable (${detail}) — deterministic digest over ${d.records} cross-run draws, ${d.corpses} distinct shapes`;
   }
   return `meta-watcher: deterministic digest over ${d.records} cross-run draws, ${d.corpses} distinct shapes${r ? ' (reading reused)' : ''}`;
 }

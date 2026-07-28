@@ -92,6 +92,7 @@ describe('SET 3c TRACEABILITY.md', () => {
         judgmentGates: 0, judgmentOperator: 0, judgmentLlm: 0, judgmentDropped: 0,
         watcherSyntheses: 0, watcherReadings: 0, watcherObservations: 0,
         metaWatcherSyntheses: 0, metaWatcherReadings: 0,
+    watcherEngineFailures: 0, observatoryEngineFailures: 0, metaWatcherEngineFailures: 0,
         nodeRepairDraws: 0, nodeRepairWins: 0,
         observationPolls: 0, observationsNew: 0, observationsCorroborated: 0,
         errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,

@@ -21,6 +21,41 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 
 ---
 
+## SET 88 — SHIPPED in 1.7.63 — legible agent failure (executed by Claude at Andy's explicit instruction)
+
+**Trigger (Andy, 2026-07-27):** `watcher synthesis @ ir/F1: reading engine retired after repeated
+failures` — and the run log could not say what failed, because the catch block discarded the
+exception. The watcher died 77s in and every later draw went out with `union:47` (digest only).
+
+Three defects, all three copy-pasted across the watcher, the observatory, and the meta-watcher:
+1. **Silent.** `} catch {` — error never bound, logged, or recorded. Now bound, named in the event
+   line, recorded as a `fail` ledger node, counted (`watcherEngineFailures`,
+   `observatoryEngineFailures`, `metaWatcherEngineFailures`).
+2. **Cumulative, not consecutive.** The comment said "two consecutive failures"; the counter never
+   reset on success, so two throws an hour apart retired the agent. Success now resets it.
+3. **Permanently dead.** `engineDead` is DELETED. `src/tier1/agentHealth.ts` (new, shared by all
+   three sites so a fourth agent cannot inherit a fourth copy) implements backoff: after N
+   consecutive failures skip 2^(N-2) triggers, capped 16, then retry. One blip retries immediately.
+
+`WatchDisposition` loses `engine-retired`, gains `engine-backoff`. Event lines now read
+`reading engine threw — <message>` and `reading engine backing off (<n> consecutive failures, last:
+<message> — retrying in <k> triggers)`. `formatMetaWatchEvent` and `formatObservatoryEvent` take the
+same detail; `formatObservatoryBackoff` is new.
+
+`tests/set88-agent-failure.test.ts` (10 tests): the headline one injects a `watchEpoch` throwing
+`provider desync persisted after 2 reissues` and asserts that exact string reaches `res.log` — the
+pre-SET-88 code could not pass it. Also pinned: cold-start recovery (first two calls throw, engine
+fully trusted after), a persistently-dead engine still being retried (`calls > 2`, where the old code
+was capped at exactly 2 forever), and non-Error throws staying legible. `tests/set76` updated: a
+throwing meta engine is still contained, but containment is no longer silent.
+
+**Not diagnosed, deliberately (88d):** what actually threw on the 2026-07-27 run. Timing points at
+cold model load, but the code discarded the evidence. The next live run names it. No timeout was
+raised and no cold-start special case was added on a guess.
+
+
+---
+
 ## SET 55 — SHIPPED in 1.7.31 (landing epigraph position + wording)
 
 Epigraph moved between `.finalbloc` and `<footer>`; wording `Beware of he who…` (SMAC). No tier1 rebuild.

@@ -240,7 +240,12 @@ describe('SET 76d — the meta-watcher', () => {
     const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
     expect(res.metrics.metaWatcherSyntheses).toBeGreaterThanOrEqual(1);
     expect(res.metrics.metaWatcherReadings).toBe(0);
-    expect(res.log.some(e => /^meta-watcher: deterministic digest/.test(e.message))).toBe(true);
+    // SET 88 — containment is no longer silent. The digest still stands, and
+    // the line now NAMES what threw instead of quietly reporting a digest.
+    expect(res.log.some(e =>
+      /^meta-watcher: summary engine unavailable \(.*meta engine exploded/.test(e.message)
+      && /deterministic digest over \d+ cross-run draws/.test(e.message))).toBe(true);
+    expect(res.metrics.metaWatcherEngineFailures).toBeGreaterThan(0);
     expect(res.problems).toEqual([]);
   });
 });
