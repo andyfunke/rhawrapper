@@ -26042,11 +26042,16 @@ async function Qg(e) {
 		K.push(`${We.length} prompt items excluded (capabilities: ${e}) — see TRACEABILITY.md`);
 	}
 	let Ge = p.filter((e) => e.behavioralSplit);
-	return Ge.length && K.push(`${Ge.length} infra binding${Ge.length === 1 ? "" : "s"} excised (behavioral invariants kept under simulated dependencies) — see TRACEABILITY.md`), de.recordNode({
+	Ge.length && K.push(`${Ge.length} infra binding${Ge.length === 1 ? "" : "s"} excised (behavioral invariants kept under simulated dependencies) — see TRACEABILITY.md`), de.recordNode({
 		type: "decision",
 		status: K.length ? "open" : "pass",
 		summary: `run complete: ${ze.length} files, ${Se.length} suites frozen, ${K.length} problems`
-	}), L("done", null, Uf(de)), {
+	});
+	{
+		let e = Se.length, t = K.filter((e) => /crash\|unattributed/.test(e)).length;
+		L("done", null, `funnel: ${i.featuresTotal} feature(s) planned → ${e} froze a contract → ${i.nodesBuilt} built all owned files → ${i.nodesTotal} entered the repair ladder → ${i.nodesHealed} converged.` + (i.nodesTotal === 0 ? " The repair ladder never ran, so the substrate had nothing to attempt —" + (e === 0 ? " no feature froze a contract." : t > 0 ? ` ${t} feature(s) parked on unattributed crashes before repair.` : " every frozen feature was skipped (build-failed or parked).") : ""));
+	}
+	return L("done", null, Uf(de)), {
 		spec: G,
 		files: ze,
 		frozenTests: Se,

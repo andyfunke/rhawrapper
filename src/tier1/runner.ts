@@ -4765,6 +4765,26 @@ await opts.onPhaseGate?.('ir-contract');
     status: problems.length ? 'open' : 'pass',
     summary: `run complete: ${files.length} files, ${frozenTests.length} suites frozen, ${problems.length} problems`,
   });
+  // SET 84 — THE FUNNEL (Andy: "not much substrate activity this run" — the
+  // counters read 0/0/0/0, which is not a weak substrate but a repair ladder
+  // that never executed). A stage that never ran must say so; "—" reads like
+  // missing data when it means "this never happened".
+  {
+    const frozenN = frozenTests.length;
+    const parkedN = problems.filter(pb => /crash\|unattributed/.test(pb)).length;
+    emit('done', null,
+      `funnel: ${metrics.featuresTotal} feature(s) planned → ${frozenN} froze a contract`
+      + ` → ${metrics.nodesBuilt} built all owned files → ${metrics.nodesTotal} entered the repair ladder`
+      + ` → ${metrics.nodesHealed} converged.`
+      + (metrics.nodesTotal === 0
+        ? ' The repair ladder never ran, so the substrate had nothing to attempt —'
+          + (frozenN === 0
+            ? ' no feature froze a contract.'
+            : parkedN > 0
+              ? ` ${parkedN} feature(s) parked on unattributed crashes before repair.`
+              : ' every frozen feature was skipped (build-failed or parked).')
+        : ''));
+  }
   emit('done', null, formatSupergitSummary(supergit));
   return {
     spec, files, frozenTests, problems, metrics, log, provenance,

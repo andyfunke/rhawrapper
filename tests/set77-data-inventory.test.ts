@@ -286,3 +286,73 @@ describe('SET 82/83 — small-model budget + cold-start anchor', () => {
   });
 
 });
+
+describe('SET 84 — a stage that never ran says so', () => {
+  it('the funnel names where the run stopped, not just that counters are zero', async () => {
+    const { runTier1Job } = await import('../src/tier1/runner');
+    const { makeEvalSuiteRunner } = await import('../src/tier1/testExec');
+    const spec = {
+      title: 'Adder', prompt: 'adder',
+      features: [{
+        id: 'F1', name: 'add', description: 'adds two numbers', parentId: null,
+        deps: [], files: ['src/adder.ts'], testFile: 'tests/f1-add.test.ts',
+        edgeCases: ['zero'], envVars: [],
+        exports: [{ file: 'src/adder.ts', symbol: 'add' }],
+        stubs: [{ path: 'src/adder.ts', content: `export function add(a: number, b: number): number { throw new Error('stub: not implemented'); }` }],
+      }],
+    } as unknown as import('../src/core/types').FeatureSpec;
+    // Every fill draw is unusable → nothing freezes → the ladder never runs.
+    const llm = {
+      async encodeFeatures() { return spec; },
+      async generateTests() { return { content: '', parts: { imports: [], cases: [] } }; },
+      async fixTestCases(_s: unknown, _f: unknown, req: { name: string }[]) {
+        return { cases: [{ name: req[0]!.name, kind: 'behavior' as const, body: '' }] };
+      },
+      async generateImplementation() { return [{ path: 'src/adder.ts', content: LIVE_BODY }]; },
+      async repair() { return [{ path: 'src/adder.ts', content: LIVE_BODY }]; },
+    } as unknown as import('../src/core/types').LlmClient;
+
+    const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
+    // The substrate counters are all zero…
+    expect(res.metrics.substrateAttempts).toBe(0);
+    expect(res.metrics.nodesTotal).toBe(0);
+    // …and the log says WHY, in words, rather than leaving a bare 0.
+    const funnel = res.log.map(e => e.message).find(m => m.startsWith('funnel:'));
+    expect(funnel).toBeTruthy();
+    expect(funnel!).toMatch(/1 feature\(s\) planned → \d+ froze a contract/);
+    expect(funnel!).toContain('entered the repair ladder');
+    expect(funnel!).toContain('The repair ladder never ran, so the substrate had nothing to attempt');
+  });
+
+  it('a healthy run reports the funnel without the never-ran clause', async () => {
+    const { runTier1Job } = await import('../src/tier1/runner');
+    const { makeEvalSuiteRunner } = await import('../src/tier1/testExec');
+    const spec = {
+      title: 'Adder', prompt: 'adder',
+      features: [{
+        id: 'F1', name: 'add', description: 'adds two numbers', parentId: null,
+        deps: [], files: ['src/adder.ts'], testFile: 'tests/f1-add.test.ts',
+        edgeCases: ['zero'], envVars: [],
+        exports: [{ file: 'src/adder.ts', symbol: 'add' }],
+        stubs: [{ path: 'src/adder.ts', content: `export function add(a: number, b: number): number { throw new Error('stub: not implemented'); }` }],
+      }],
+    } as unknown as import('../src/core/types').FeatureSpec;
+    const llm = {
+      async encodeFeatures() { return spec; },
+      async generateTests() { return { content: '', parts: { imports: [], cases: [] } }; },
+      async fixTestCases(_s: unknown, _f: unknown, req: { name: string }[]) {
+        const n = req[0]!.name;
+        return { cases: [{ name: n, kind: (n === 'zero' ? 'edge' : 'behavior') as 'edge' | 'behavior',
+          body: n === 'zero' ? 'expect(add(7, 0)).toBe(7);' : 'expect(add(2, 3)).toBe(5);' }] };
+      },
+      async generateImplementation() { return [{ path: 'src/adder.ts', content: DEAD_BODY }]; },
+      async repair() { return [{ path: 'src/adder.ts', content: LIVE_BODY }]; },
+    } as unknown as import('../src/core/types').LlmClient;
+    const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
+    const funnel = res.log.map(e => e.message).find(m => m.startsWith('funnel:'))!;
+    expect(funnel).toContain('1 entered the repair ladder');
+    expect(funnel).not.toContain('never ran');
+    // And the substrate genuinely attempted work.
+    expect(res.metrics.substrateAttempts).toBeGreaterThan(0);
+  });
+});

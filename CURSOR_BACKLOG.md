@@ -103,6 +103,11 @@ Runner: capture before/after diffs of every IR-case surgery win and entropy-rese
 
 ### SET 64 — SHIPPED in 1.7.47 · SET 65 + 69 — SHIPPED in 1.7.48 · SET 68 — SHIPPED in 1.7.49
 
+### SET 84 — SHIPPED in 1.7.60 — a stage that never ran must say so (Andy: "not much substrate activity this run" — attempts 0, fixes 0, refusals 0, no-handler 0, hit-rate —)
+All four substrate counters at exactly 0 is NOT a weak substrate: it is a repair ladder that never executed (verified: all four `substrateAttempts++` sites intact, `tests/tier1-substrate.test.ts` 16/16 green). The ladder is skipped when no feature froze a contract, when every frozen feature failed to build, or when features parked on unattributed crashes — and the report could not distinguish any of that from "the substrate tried and missed". `—` reads like missing data when it means "this never happened".
+**The funnel line** on `done`: `funnel: 10 feature(s) planned → 3 froze a contract → 3 built all owned files → 0 entered the repair ladder → 0 converged.` When the ladder never ran it appends WHY (no contract froze / N parked before repair / build-failed).
+**The report** names it too: the SUBSTRATE group gains a `status` row when attempts are 0 — `never ran — no node entered the repair ladder` — and hit-rate reads `n/a — no attempts` instead of a bare em dash.
+
 ### SET 82 — SHIPPED in 1.7.59 — small-model context budget (Andy: "some of these numbers are far too large to be useful in a 2b model")
 The observed buffer was `union:1211, spec:879, contract:540, substrate:91, corpus:34, siblings:14` — the ADVISORY page was the largest thing in it, larger than the spec, on a run where the watcher engine was dead so it carried a bare digest of 19 nodes. Two fixes: (a) **hard ceilings** — union 340c, meta 420c (were 1400/1800), with both pages re-ordered to emit most-actionable-first (oscillation, still-failing, the one-line reading, dead SHAPES) so the cap truncates the least useful tail rather than the headline; (b) **CONTRACT FIRST** in `STAGE_PAGE_POLICY` — union/meta now pack LAST at every stage. A small model reads what it is given first; priority inversion was starving the contract.
 

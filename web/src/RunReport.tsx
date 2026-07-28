@@ -179,11 +179,25 @@ export function RunReport({ metrics, costUsd }: {
       </div>
       <div className="report-groups">
         <Group title="SUBSTRATE">
+          {nz(m.substrateAttempts) === 0 ? (
+            // SET 84 — 0 attempts is not a weak substrate; it means the repair
+            // ladder never executed. Say which, in words.
+            <Row
+              label="status"
+              value={nz(m.nodesTotal) === 0
+                ? 'never ran — no node entered the repair ladder'
+                : 'never ran — nodes entered the ladder but produced no classified findings'}
+              tone="warn"
+            />
+          ) : null}
           <Row label="attempts" value={fmt(m.substrateAttempts)} />
           <Row label="deterministic fixes" value={fmt(m.substrateFixes)} tone="ok" />
           <Row label="refusals" value={fmt(m.substrateRefusals)} />
           <Row label="no-handler candidates" value={fmt(m.substrateNoHandler)} />
-          <Row label="hit-rate (0 tok)" value={pct(substrateHitRate)} />
+          <Row
+            label="hit-rate (0 tok)"
+            value={nz(m.substrateAttempts) === 0 ? 'n/a — no attempts' : pct(substrateHitRate)}
+          />
         </Group>
         <Group title="BOUNDED LOOPS">
           <Row label="nodes entered" value={fmt(m.boundedLoopNodes)} />
