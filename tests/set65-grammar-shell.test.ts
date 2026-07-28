@@ -159,10 +159,9 @@ describe('SET 65 — flagged e2e', () => {
     },
   } as unknown as LlmClient;
 
-  it('grammar + shell-lock ON: poisoned draw builds clean; fills conform; flags report', async () => {
+  it('grammar + shell-lock ON (the default): poisoned draw builds clean; fills conform; flags report', async () => {
     const res = await runTier1Job({
       prompt: 'adder', llm, runSuite: makeEvalSuiteRunner(),
-      gates: { grammarEnabled: true, shellLock: true },
     });
     const msgs = res.log.map(e => e.message);
     // Shell-lock consumed the duplicate-decl draw structurally.
@@ -180,8 +179,11 @@ describe('SET 65 — flagged e2e', () => {
     expect(msgs.some(m => /unparseable at "\(empty\)"/.test(m))).toBe(false);
   });
 
-  it('flags OFF: prior behavior byte-for-byte (no lock, no grammar events)', async () => {
-    const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
+  it('flags OFF (explicit opt-out): prior behavior byte-for-byte (no lock, no grammar events)', async () => {
+    const res = await runTier1Job({
+      prompt: 'adder', llm, runSuite: makeEvalSuiteRunner(),
+      gates: { grammarEnabled: false, shellLock: false },
+    });
     const msgs = res.log.map(e => e.message);
     expect(res.metrics.shellLockApplied).toBe(0);
     expect(res.metrics.grammarConformant).toBe(0);

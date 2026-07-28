@@ -34,5 +34,20 @@ export function formatBornRedEvent(m: BornRedMeasure): string {
   return `born-red check: ${m.red}/${m.total} cases red (${m.vacuous} vacuous → surgery)`;
 }
 
+/**
+ * SET 73 — throw-expecting cases are PASS-by-construction against throwing
+ * stubs: `expect(() => f('')).toThrow()` goes green because the stub throws
+ * `not implemented`, so green-on-stubs is UNDECIDABLE for them — never
+ * vacuous. The rejection templates are fixture/mutation-verified; born-red
+ * must retain them, not surgically destroy them every run.
+ */
+export function isThrowCamouflaged(body: string): boolean {
+  return /\.(?:rejects\.)?toThrow\w*\s*\(/.test(body);
+}
+
+export function formatThrowCamouflage(n: number): string {
+  return `born-red: ${n} throw-expecting case(s) retained (undecidable vs throwing stubs — verified rejection clade)`;
+}
+
 export const VACUOUS_CASE_FINDING =
   'case passes with no implementation — assert observable behavior';

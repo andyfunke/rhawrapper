@@ -309,26 +309,68 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
   }));
 
   // SET 28c — stub scaffolding always exists by this point.
+  // SET 73 — extraction widened (Andy: "there should be more stubs"): the old
+  // function regex demanded a return-type annotation, and class stubs yielded
+  // one bare `class X` line — untyped functions, arrow-const exports, and
+  // every class METHOD were silently dropped from the contract page, so
+  // draws flew without the very signatures conformance later rejects against.
   const stubSignatures: string[] = [];
   const stubBodies: string[] = [];
+  const seenSigSyms = new Set<string>();
+  const pushSig = (sym: string, sig: string): void => {
+    if (seenSigSyms.has(sym)) return;
+    seenSigSyms.add(sym);
+    stubSignatures.push(sig);
+  };
   for (const stub of ctx.stubs) {
     stubBodies.push(`--- ${stub.path} ---\n${stub.content.slice(0, 400)}`);
+    // Typed-return functions first (richest form wins the dedupe).
     for (const m of stub.content.matchAll(
       /export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*:\s*([^{;]+)/g,
     )) {
-      stubSignatures.push(`${m[1]}(${m[2]}): ${m[3]!.trim()}`);
+      pushSig(m[1]!, `${m[1]}(${m[2]}): ${m[3]!.trim()}`);
     }
+    // Untyped functions (JS-style stubs, inference-typed TS).
+    for (const m of stub.content.matchAll(
+      /export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)/g,
+    )) {
+      pushSig(m[1]!, `${m[1]}(${m[2]})`);
+    }
+    // Arrow-const exports: `export const f = (a, b) => …` (typed or not).
+    for (const m of stub.content.matchAll(
+      /export\s+const\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:async\s*)?\(([^)]*)\)\s*(?::\s*[^=]+)?=>/g,
+    )) {
+      pushSig(m[1]!, `${m[1]}(${m[2]}) =>`);
+    }
+    // Exported classes: name + METHOD signatures from the brace-matched body.
     for (const m of stub.content.matchAll(/export\s+class\s+([A-Za-z_$][\w$]*)/g)) {
-      stubSignatures.push(`class ${m[1]}`);
+      const cls = m[1]!;
+      pushSig(cls, `class ${cls}`);
+      const braceAt = stub.content.indexOf('{', m.index!);
+      if (braceAt < 0) continue;
+      let depth = 0;
+      let end = stub.content.length;
+      for (let i = braceAt; i < stub.content.length; i++) {
+        if (stub.content[i] === '{') depth++;
+        else if (stub.content[i] === '}') { depth--; if (depth === 0) { end = i; break; } }
+      }
+      const body = stub.content.slice(braceAt + 1, end);
+      for (const mm of body.matchAll(
+        /^\s*(?:public\s+|private\s+|protected\s+|static\s+)*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^)]*)\)(?:\s*:\s*([^{\n]+))?\s*\{/gm,
+      )) {
+        const name = mm[1]!;
+        if (['if', 'for', 'while', 'switch', 'catch', 'return'].includes(name)) continue;
+        pushSig(`${cls}.${name}`, `${cls}.${name}(${mm[2]})${mm[3] ? `: ${mm[3].trim()}` : ''}`);
+      }
     }
     for (const m of stub.content.matchAll(/export\s+interface\s+([A-Za-z_$][\w$]*)/g)) {
-      stubSignatures.push(`interface ${m[1]}`);
+      pushSig(`interface ${m[1]}`, `interface ${m[1]}`);
     }
     for (const m of stub.content.matchAll(/export\s+type\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]+);/g)) {
-      stubSignatures.push(`type ${m[1]} = ${m[2]!.trim()}`);
+      pushSig(`type ${m[1]}`, `type ${m[1]} = ${m[2]!.trim()}`);
     }
     for (const m of stub.content.matchAll(/export\s+const\s+([A-Za-z_$][\w$]*)\s*:\s*([^=]+)=/g)) {
-      stubSignatures.push(`${m[1]}: ${m[2]!.trim()}`);
+      pushSig(m[1]!, `${m[1]}: ${m[2]!.trim()}`);
     }
   }
 

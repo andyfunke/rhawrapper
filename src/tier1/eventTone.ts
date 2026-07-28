@@ -245,6 +245,10 @@ export function classifyEventKind(input: {
   // Message-prefix heuristics (Tier1 log).
   if (/^superbuffer:/.test(m) || /^pages:/.test(m)) return 'superbuffer';
   if (/^relay:/.test(m)) return 'relay';
+  // SET 73 — a pick that lands NOTHING is a setback absorbed, not neutral
+  // operational news (Andy: "not BAD but not neutral → dark yellow/orange").
+  // Must precede the generic permutation-select matcher.
+  if (/^permutation-select: .*picked .*\(0\/\d+ (?:passing|healed|redrawn)\)/.test(m)) return 'partial-passing';
   if (/^permutation-select:/.test(m)) return 'permutation-select';
   if (/^fill batch|^fallback batch|^batch \d+:/i.test(m) || /fill targets:/.test(m)) return 'fill-batch';
   if (/^repair pass\b/i.test(m)) return 'repair-pass';
@@ -288,6 +292,7 @@ export function classifyEventKind(input: {
   if (/^case-relay: case ".*" recovered at end-of-run/.test(m)) return 'case-recovered';
   if (/^case-relay: case ".*" final drop/.test(m)) return 'case-final-drop';
   if (/^case-relay: /.test(m)) return 'case-relay-op';
+  if (/^born-red: \d+ throw-expecting case\(s\) retained/.test(m)) return 'templated';
   // SET 68 — judgment gates: the gate is friction, the ruling is operational.
   if (/^judgment gate: /.test(m)) return 'incumbent-kept';
   if (/^judgment: case ".*" dropped/.test(m)) return 'test-rha-drop';

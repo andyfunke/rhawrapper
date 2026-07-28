@@ -173,7 +173,12 @@ describe('SET 36c vet every artifact write', () => {
     });
     expect(res.log.some(e => /reset draw rejected:/.test(e.message))).toBe(true);
     const final = res.files.find(f => f.path === 'src/e.ts')?.content ?? '';
-    expect(final).toBe(incumbent);
+    // SET 73 — shell-lock re-emits accepted builds through the deterministic
+    // frame, so the incumbent is CANONICALLY formatted, not byte-echoed. The
+    // invariant under test is unchanged: a rejected reset leaves the
+    // incumbent's code intact (same statements, no draw content adopted).
+    const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+    expect(norm(final)).toBe(norm(incumbent));
 
     const vet = vetArtifactWrites(
       [{ path: 'src/e.ts', content: 'export function e(): number { return {\n' }],

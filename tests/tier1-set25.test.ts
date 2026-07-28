@@ -308,7 +308,11 @@ describe('SET 25d quarantine heals then un-parks', () => {
         || /crash quarantine diagnosis: .* → fixed/.test(m)
         || /substrate:.*→ fixed.*delimiter oracle heal/.test(m)
         || /substrate:.*regex-literal.*→ fixed/.test(m)
-        || /delimiter oracle heal/.test(m)),
+        || /delimiter oracle heal/.test(m)
+        // SET 73 — shell-lock PREVENTS this class at the frame: the
+        // unbalanced regex declaration never enters the program, so the
+        // downstream heal has nothing left to do. Prevention counts.
+        || /shell-lock:.*parse poison PREVENTED at the frame/.test(m)),
     ).toBe(true);
     expect(repairCalls).toBe(0);
     expect(res.metrics.repairDraws).toBe(0);

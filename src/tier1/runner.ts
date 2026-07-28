@@ -62,6 +62,7 @@ import {
   buildFileFrame,
   formatShellLock,
   formatShellLockFallback,
+  formatShellLockPrevented,
   lockDrawToFrame,
 } from './shellLock';
 import {
@@ -72,6 +73,8 @@ import {
 import type { JudgmentDecision, JudgmentEvidence } from './judgment';
 import {
   formatBornRedEvent,
+  formatThrowCamouflage,
+  isThrowCamouflaged,
   scoreBornRed,
   stubArtifact,
   VACUOUS_CASE_FINDING,
@@ -400,6 +403,12 @@ export interface Tier1Gates {
 
 export const TIER1_DEFAULT_GATES: Tier1Gates = {
   gateRounds: 3, irAttempts: 2, maxPasses: 8, stallLimit: 2, progressStall: 4,
+  // SET 73 — grammar + shell-lock ON by default (Andy: "too many LLM calls
+  // rejected with how much we are preparsing"). The skeleton constrains the
+  // draw so conformant output is REASSEMBLED instead of rejected; the frame
+  // makes build-side parse poison structurally impossible. Nonconformant
+  // draws still fall back to the freeform path — nothing new is rejected.
+  grammarEnabled: true, shellLock: true,
 };
 
 /** Decorrelation ladder for repeated draws on the same unit. */
@@ -1225,13 +1234,43 @@ export async function runTier1Job(opts: {
       emit('ir', feature.id, formatFillBatchTargets(missing.map(p => p.name), 'fallback'));
       usedFallbackFill.add(feature.id);
       for (const p of missing) fillFallBatch.set(p.name, (fillFallBatch.get(p.name) ?? 0) + 1);
-      for (let attempt = 0; attempt < gates.irAttempts; attempt++) {
+      // SET 73 — the fallback fill was the last NAKED draw in the IR phase:
+      // no superbuffer (Andy: "superbuffer isn't invoked before this LLM call
+      // and it should always be") and only gates.irAttempts=2 tries. It now
+      // carries the salient node — this feature's encoded spec, stub contract,
+      // substrate handoff, concept, and the sibling cases already filled this
+      // cycle — and walks the full 3-rung ladder like every other call.
+      const fbSb = assembleSuperbuffer({
+        spec, feature, parts: trialParts,
+        stubs: feature.stubs,
+        lessons: opts.lessons ?? [],
+        siblingParts: irPartsByFeature,
+        target: missing.map(p => p.name).join(' | ') || feature.id,
+        stage: 'fill',
+        conceptText: conceptByFeature.get(feature.id) ?? null,
+        substrateHandoff: substrateHandoffFor(feature.id),
+        signature: feature.exports[0]
+          ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
+          : null,
+      });
+      emit('ir', feature.id, fbSb.logLine);
+      metrics.superbufferDraws++;
+      const fbBuffer = formatSuperbufferForPrompt(fbSb);
+      const fbTries = Math.max(gates.irAttempts, PERMUTATION_TEMPS.length);
+      for (let attempt = 0; attempt < fbTries; attempt++) {
         bail();
         if (attempt > 0) metrics.irRedraws++;
         for (const p of missing) fillDraws.set(p.name, (fillDraws.get(p.name) ?? 0) + 1);
         const out = await opts.llm.generateTests(spec, feature,
-          `Plan-bound fallback. Required cases: ${plan.cases.map(c => `${c.kind}:${c.name}`).join(', ')}`,
-          { attempt: attempt + 1 });
+          [
+            `Plan-bound fallback. Required cases: ${plan.cases.map(c => `${c.kind}:${c.name}`).join(', ')}`,
+            fbBuffer,
+          ].filter(Boolean).join('\n\n'),
+          {
+            attempt: attempt + 1,
+            temperature: PERMUTATION_TEMPS[Math.min(attempt, PERMUTATION_TEMPS.length - 1)],
+            candidate: { n: attempt + 1, k: fbTries },
+          });
         if (out.parts?.cases.length) {
           for (const c of out.parts.cases) {
             const planned = plan.cases.find(p => caseNamesMatch(p.name, c.name));
@@ -1564,9 +1603,16 @@ export async function runTier1Job(opts: {
       let brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
       let br = scoreBornRed(brRun);
       if (!br.isRed) {
+        // SET 73 — throw-camouflage exemption: green-on-stubs is undecidable
+        // for throw-expecting cases (the stub's own throw satisfies them);
+        // they are retained, never surged, never re-enqueued as vacuous.
+        const camoCount = parts.cases.filter(c =>
+          !brRun.failures.some(f => f.name.includes(c.name)) && isThrowCamouflaged(c.body)).length;
+        if (camoCount) emit('ir', feature.id, formatThrowCamouflage(camoCount));
         const vacuousNames = new Set(
           parts.cases
             .filter(c => !brRun.failures.some(f => f.name.includes(c.name)))
+            .filter(c => !isThrowCamouflaged(c.body))
             .map(c => c.name),
         );
         const brokenCases = parts.cases
@@ -1585,6 +1631,7 @@ export async function runTier1Job(opts: {
           for (let attempt = 0; attempt < PERMUTATION_TEMPS.length && !br.isRed; attempt++) {
             const stillVacuous = parts.cases
               .filter(c => !brRun.failures.some(f => f.name.includes(c.name)))
+              .filter(c => !isThrowCamouflaged(c.body))
               .map(c => ({ name: c.name, kind: c.kind as IRCaseGen['kind'], errors: [VACUOUS_CASE_FINDING] }));
             if (!stillVacuous.length) break;
             try {
@@ -1637,7 +1684,10 @@ export async function runTier1Job(opts: {
         let anchored = false;
         const anchor = buildDeterministicAnchor(feature);
         if (anchor) {
-          const anchorParts = { imports: parts.imports, cases: [anchor] };
+          // SET 73 — throw-camouflaged cases (verified rejection clades) ride
+          // along with the anchor instead of being re-enqueued as vacuous.
+          const keepCamo = parts.cases.filter(c => isThrowCamouflaged(c.body));
+          const anchorParts = { imports: parts.imports, cases: [anchor, ...keepCamo] };
           const anchorAsm = assembleTestFile(feature, anchorParts.imports, anchorParts.cases);
           const anchorContent = wireSuiteScaffoldImports(anchorAsm, feature.testFile, spec).content;
           if (!validateSuiteShape(anchorContent).length && !suiteSyntaxError(anchorContent)) {
@@ -1645,6 +1695,7 @@ export async function runTier1Job(opts: {
             if (scoreBornRed(anchorRun).isRed) {
               let reqd = 0;
               for (const c of parts.cases) {
+                if (isThrowCamouflaged(c.body)) continue; // retained, not dropped
                 if (endOfRunCaseStack.length < END_OF_RUN_STACK_CAP) {
                   endOfRunCaseStack.push({
                     featureId: feature.id, name: c.name, kind: c.kind as IRCaseGen['kind'],
@@ -1660,7 +1711,8 @@ export async function runTier1Job(opts: {
               br = scoreBornRed(anchorRun);
               anchored = true;
               emit('ir', feature.id,
-                `born-red: deterministic anchor frozen ("${anchor.name}", 0 tok) — ${reqd} vacuous case(s) re-enqueued`);
+                `born-red: deterministic anchor frozen ("${anchor.name}", 0 tok) — ${reqd} vacuous case(s) re-enqueued`
+                + (keepCamo.length ? `, ${keepCamo.length} throw-expecting retained` : ''));
             }
           }
         }
@@ -2037,6 +2089,18 @@ export async function runTier1Job(opts: {
           } else {
             metrics.shellLockApplied++;
             emit('build', feature.id, formatShellLock(f.path, frame.slots.length));
+          }
+          // SET 73 — poison excluded at the frame is a substrate win, never
+          // a silent deletion: it is emitted, counted, and lesson-distilled.
+          if (locked.dropped.length) {
+            metrics.mechanicalFixes += locked.dropped.length;
+            metrics.substrateFixes += locked.dropped.length;
+            emit('build', feature.id, formatShellLockPrevented(f.path, locked.dropped));
+            opts.onLesson?.(distillLesson(
+              `shell-lock|unbalanced-decl`,
+              `unbalanced top-level declaration(s): ${locked.dropped.join(', ')}`,
+              'shell-lock frame excluded the declaration before it could poison the program',
+            ));
           }
           return { ...f, content: locked.content };
         });
