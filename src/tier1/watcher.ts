@@ -202,40 +202,12 @@ export function formatDigest(d: EpochDigest): string {
 }
 
 /**
- * The agent is CONTINUOUSLY OPERANT (Andy, 2026-07-27: "every stage monitors
- * for a trigger, which is the need to submit context to LLM"). Synthesis runs
- * on EVERY trigger — the deterministic digest is recomputed fresh and
- * node-scoped every time, 0 tok. The model READING is the expensive part, so
- * it refreshes only when the world materially moved since the last one: that
- * is what "every applicable epoch-cycle" means. Signature = ledger size +
- * repair count + the set of failure classes seen.
+ * SET 78 — the agent synthesizes IN FULL on every trigger (Andy, 2026-07-27:
+ * "Did you make an arbitrary threshold as to how much was substantial enough
+ * to matter? It needs to be every single time"). SET 76 gated the model
+ * reading behind an invented staleness threshold; that gate is gone. Context
+ * submitted to a model is always freshly synthesized — digest AND reading.
  */
-export interface WatchSignature {
-  nodes: number;
-  repairs: number;
-  classes: string;
-}
-
-export function watchSignature(rows: readonly LedgerRow[]): WatchSignature {
-  const classes = new Set<string>();
-  let repairs = 0;
-  for (const r of rows) {
-    if (r.bugClass) classes.add(r.bugClass);
-    if (r.type === 'repair') repairs++;
-  }
-  return { nodes: rows.length, repairs, classes: [...classes].sort().join('|') };
-}
-
-/** Growth threshold: below this, a re-reading would say the same thing. */
-export const WATCH_REFRESH_NODES = 8;
-
-/** True when the ledger moved enough that a fresh reading can say something new. */
-export function readingIsStale(prev: WatchSignature | null, now: WatchSignature): boolean {
-  if (!prev) return true;
-  if (now.classes !== prev.classes) return true;      // a new failure class appeared
-  if (now.repairs !== prev.repairs) return true;      // the repair record changed
-  return now.nodes - prev.nodes >= WATCH_REFRESH_NODES; // enough new history
-}
 
 export const WATCH_SYSTEM = [
   'You are a static observer of a code-generation run. You do not repair, choose, or instruct.',
@@ -297,7 +269,7 @@ export function formatUnionPage(d: EpochDigest, r: WatchReport | null): string {
   return `${head}\n${body.join('\n')}`.slice(0, 1400);
 }
 
-export type WatchDisposition = 'read' | 'reused' | 'digest-only';
+export type WatchDisposition = 'read' | 'unreadable' | 'no-engine' | 'engine-failed';
 
 export function formatWatchEvent(
   d: EpochDigest,
@@ -308,8 +280,11 @@ export function formatWatchEvent(
   if (disposition === 'read' && r) {
     return `watcher synthesis @ ${who}: fresh reading — ${r.idioms.length} idioms, ${r.tropes.length} tropes, ${r.schemes.length} schemes over ${d.nodes} ledger nodes (advisory)`;
   }
-  if (disposition === 'reused') {
-    return `watcher synthesis @ ${who}: node-scoped digest refreshed, reading reused (world unchanged, 0 tok)`;
+  if (disposition === 'unreadable') {
+    return `watcher synthesis @ ${who}: reading taken but unparseable — digest stands over ${d.nodes} ledger nodes`;
   }
-  return `watcher synthesis @ ${who}: deterministic digest only over ${d.nodes} ledger nodes (no model reading)`;
+  if (disposition === 'engine-failed') {
+    return `watcher synthesis @ ${who}: reading engine failed — digest stands over ${d.nodes} ledger nodes`;
+  }
+  return `watcher synthesis @ ${who}: digest over ${d.nodes} ledger nodes (no reading engine on this client)`;
 }

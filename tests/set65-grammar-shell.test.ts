@@ -10,6 +10,8 @@ import type { FeatureSpec, LlmClient, RepairInput } from '../src/core/types';
 import {
   chooseInvariants,
   conformDrawToSkeleton,
+  explainConformMiss,
+  formatGrammarFallback,
   renderSkeleton,
   skeletonPrompt,
 } from '../src/tier1/grammar';
@@ -43,6 +45,7 @@ describe('SET 65 — synthesis grammar', () => {
     const ok = conformDrawToSkeleton('expect(add(2, 3)).toEqual(5);', sk);
     expect(ok).not.toBeNull();
     expect(ok!.fills).toEqual({ ARGS: '2, 3', EXPECT: '5' });
+    expect(ok!.setup).toEqual([]);
     expect(ok!.body).toBe('expect(add(2, 3)).toEqual(5);');
     // Whitespace churn conforms; the reassembled body is canonical.
     expect(conformDrawToSkeleton('expect( add(2,3) ).toEqual( 5 );', sk)!.body)
@@ -189,5 +192,32 @@ describe('SET 65 — flagged e2e', () => {
     expect(res.metrics.grammarConformant).toBe(0);
     expect(res.metrics.grammarFallbacks).toBe(0);
     expect(msgs.some(m => /^shell-lock:|^grammar/.test(m))).toBe(false);
+  });
+});
+
+describe('SET 78 — multi-statement conformance', () => {
+  it('a rich body conforms: setup preserved, assertion reassembled', () => {
+    const sk = renderSkeleton('boundary', 'edit');
+    const drawn = [
+      "const doc = { id: 1, rev: 7 };",
+      "expect(edit(2, 3)).toEqual(5);",
+    ].join('\n');
+    const r = conformDrawToSkeleton(drawn, sk)!;
+    expect(r).not.toBeNull();
+    expect(r.setup).toEqual(['const doc = { id: 1, rev: 7 };']);
+    expect(r.body).toBe("const doc = { id: 1, rev: 7 };\nexpect(edit(2, 3)).toEqual(5);");
+    expect(r.fills).toEqual({ ARGS: '2, 3', EXPECT: '5' });
+  });
+
+  it('a genuinely different assertion still falls back, and says why', () => {
+    const sk = renderSkeleton('boundary', 'edit');
+    expect(conformDrawToSkeleton('expect(() => edit(1)).toThrow();', sk)).toBeNull();
+    expect(explainConformMiss('expect(() => edit(1)).toThrow();', sk)).toBe('shape-mismatch');
+    // Computed values are a DIFFERENT miss than a wrong shape.
+    expect(explainConformMiss('expect(edit(compute(), 3)).toEqual(5);', sk)).toBe('non-literal-fill');
+    const line = formatGrammarFallback('x', 'boundary', 'non-literal-fill');
+    expect(line).toContain('accepted freeform and validated');
+    expect(line).toContain('computed values rather than literals');
+    expect(line).toContain('not a defect');
   });
 });

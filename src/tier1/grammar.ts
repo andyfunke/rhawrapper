@@ -111,41 +111,100 @@ export function skeletonPrompt(sk: RenderedSkeleton): string {
  * fills validated (literal-only), then DETERMINISTIC REASSEMBLY — the
  * accepted body is the skeleton with validated fills, never the raw draw.
  */
+export type ConformMiss =
+  | 'shape-mismatch'      // the draw is not this invariant's assertion at all
+  | 'non-literal-fill'    // holes filled with calls/identifiers, not literals
+  | 'inconsistent-fill';  // a repeated hole disagreed with itself
+
+export interface ConformResult {
+  fills: Record<string, string>;
+  /** Setup statements preserved ahead of the conformed assertion. */
+  setup: string[];
+  body: string;
+}
+
+/**
+ * Conform a drawn body to the skeleton. SET 78 — a real case is often
+ * `const x = f(); expect(...)`: the assertion conforms, the setup is
+ * legitimate. Setup lines are preserved verbatim (they already passed the
+ * conformance and accept gates) and only the ASSERTION is reassembled from
+ * the skeleton, so richness no longer forces a freeform fallback.
+ */
 export function conformDrawToSkeleton(
   draw: string,
   sk: RenderedSkeleton,
-): { fills: Record<string, string>; body: string } | null {
-  // Order matters: escape → relax whitespace → wrap punctuation → THEN inject
-  // hole captures (whose own syntax must never be rewritten by earlier steps).
-  const pattern = sk.body
-    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    .replace(/\s+/g, '\\s*')
-    // Optional whitespace at every punctuation boundary — draws may space
-    // where the skeleton doesn't; the reassembled body stays canonical.
-    .replace(/(\\\(|\\\)|\\\.|;|,)/g, m => `\\s*${m}\\s*`)
-    .replace(/⟨([A-Z0-9]+)⟩/g, '([\\s\\S]{1,160}?)');
-  const m = new RegExp(pattern).exec(draw.trim());
-  if (!m) return null;
-  const fills: Record<string, string> = {};
-  for (let i = 0; i < sk.holes.length; i++) {
-    const name = sk.holes[i]!;
-    const val = (m[i + 1] ?? '').trim();
-    if (!val || !isLiteralArgs(val)) return null;
-    // Same hole name appearing twice (determinism/idempotence) must agree.
-    if (fills[name] != null && fills[name] !== val) return null;
-    fills[name] = val;
+): ConformResult | null {
+  const attempt = (text: string): { fills: Record<string, string>; body: string } | { miss: ConformMiss } => {
+    const pattern = sk.body
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\s+/g, '\\s*')
+      .replace(/(\\\(|\\\)|\\\.|;|,)/g, m => `\\s*${m}\\s*`)
+      .replace(/⟨([A-Z0-9]+)⟩/g, '([\\s\\S]{1,160}?)');
+    // ANCHORED: an unanchored match would find the assertion inside a larger
+    // body and silently discard the surrounding setup — deleting real test
+    // code. Whole-text match only; multi-statement is handled explicitly.
+    const m = new RegExp(`^${pattern}$`).exec(text.trim());
+    if (!m) return { miss: 'shape-mismatch' };
+    const fills: Record<string, string> = {};
+    for (let i = 0; i < sk.holes.length; i++) {
+      const name = sk.holes[i]!;
+      const val = (m[i + 1] ?? '').trim();
+      if (!val || !isLiteralArgs(val)) return { miss: 'non-literal-fill' };
+      if (fills[name] != null && fills[name] !== val) return { miss: 'inconsistent-fill' };
+      fills[name] = val;
+    }
+    let body = sk.body;
+    for (const [name, val] of Object.entries(fills)) body = body.split(`⟨${name}⟩`).join(val);
+    return { fills, body };
+  };
+
+  const whole = attempt(draw);
+  if ('body' in whole) return { fills: whole.fills, setup: [], body: whole.body };
+
+  // Multi-statement: conform the LAST statement, keep the rest as setup.
+  const stmts = draw.split('\n').map(l => l.trim()).filter(Boolean);
+  if (stmts.length > 1) {
+    const tail = stmts[stmts.length - 1]!;
+    const tailTry = attempt(tail);
+    if ('body' in tailTry) {
+      const setup = stmts.slice(0, -1);
+      return { fills: tailTry.fills, setup, body: [...setup, tailTry.body].join('\n') };
+    }
   }
-  let body = sk.body;
-  for (const [name, val] of Object.entries(fills)) {
-    body = body.split(`⟨${name}⟩`).join(val);
-  }
-  return { fills, body };
+  return null;
+}
+
+/** Why a draw failed to conform — for the event line, never silent. */
+export function explainConformMiss(draw: string, sk: RenderedSkeleton): ConformMiss {
+  const stmts = draw.split('\n').map(l => l.trim()).filter(Boolean);
+  const probe = stmts.length > 1 ? stmts[stmts.length - 1]! : draw;
+  const loose = sk.body.replace(/⟨[A-Z0-9]+⟩/g, '').replace(/[^A-Za-z(]/g, '');
+  const head = loose.slice(0, 12);
+  if (head && !probe.replace(/[^A-Za-z(]/g, '').includes(head.slice(0, 8))) return 'shape-mismatch';
+  return 'non-literal-fill';
 }
 
 export function formatGrammarConform(caseName: string, invariant: InvariantId): string {
   return `grammar: case "${caseName}" conformed to ${invariant} skeleton (holes-only, reassembled)`;
 }
 
-export function formatGrammarFallback(caseName: string): string {
-  return `grammar fallback: case "${caseName}" accepted freeform (draw did not conform to skeleton)`;
+/**
+ * SET 78 — decipherable fallback (Andy: "is this bad"). It is NOT a failure —
+ * the case was validated and accepted — but the line must say which invariant
+ * was tried and what specifically did not match, so a mis-routed gate is
+ * distinguishable from a legitimately richer body.
+ */
+export function formatGrammarFallback(
+  caseName: string,
+  invariant?: InvariantId,
+  miss?: ConformMiss,
+): string {
+  const why = miss === 'non-literal-fill'
+    ? 'the assertion used computed values rather than literals'
+    : miss === 'inconsistent-fill'
+      ? 'a repeated value disagreed with itself'
+      : 'the draw asserts a different shape than this invariant';
+  return `grammar fallback: case "${caseName}" accepted freeform and validated`
+    + `${invariant ? ` — ${invariant} skeleton did not fit because ${why}` : ''}`
+    + ' (not a defect; the case still passed conformance and born-red)';
 }

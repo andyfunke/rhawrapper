@@ -52,6 +52,7 @@ import type { MetaCandidateRecord } from './metaSb';
 import {
   chooseInvariants,
   conformDrawToSkeleton,
+  explainConformMiss,
   formatGrammarConform,
   formatGrammarFallback,
   renderSkeleton,
@@ -71,9 +72,7 @@ import {
   formatUnionPage,
   formatWatchEvent,
   parseWatchReport,
-  readingIsStale,
   watchPrompt,
-  watchSignature,
 } from './watcher';
 import type { WatchDisposition, WatchEpoch } from './watcher';
 import {
@@ -753,9 +752,9 @@ export async function runTier1Job(opts: {
   /** Cached reading + the ledger signature it was taken at. */
   const watch: {
     reading: ReturnType<typeof parseWatchReport>;
-    signature: ReturnType<typeof watchSignature> | null;
+    engineFailures: number;
     engineDead: boolean;
-  } = { reading: null, signature: null, engineDead: false };
+  } = { reading: null, engineFailures: 0, engineDead: false };
 
   /**
    * Fires on every need-to-submit-context trigger. Returns the union page for
@@ -772,36 +771,37 @@ export async function runTier1Job(opts: {
     const digest = buildEpochDigest({ epoch: stage, rows, artifact, featureId });
     metrics.watcherSyntheses++;
 
-    const sig = watchSignature(rows);
     const engine = (opts.llm as { watchEpoch?: (p: string) => Promise<string> }).watchEpoch;
-    let disposition: WatchDisposition = 'digest-only';
+    let disposition: WatchDisposition = 'no-engine';
     if (typeof engine === 'function' && !watch.engineDead) {
-      if (readingIsStale(watch.signature, sig)) {
-        try {
-          const fresh = parseWatchReport(await engine(watchPrompt(digest)));
-          metrics.watcherReadings++;
-          watch.signature = sig;
-          if (fresh) {
-            watch.reading = fresh;
-            metrics.watcherObservations += fresh.idioms.length + fresh.tropes.length + fresh.schemes.length;
-            disposition = 'read';
-            // A NEW reading is a ledger event; a reused one is not.
-            supergit.recordNode({
-              type: 'lesson', status: 'info',
-              summary: `watcher @ ${stage}${featureId ? `/${featureId}` : ''} (advisory): ${fresh.union || `${fresh.idioms.length} idioms, ${fresh.tropes.length} tropes`}`,
-            });
-          }
-        } catch {
-          // A dead engine must not be retried on every draw for the rest of
-          // the run — the agent falls back to its own digest permanently.
-          watch.engineDead = true;
-          watch.signature = sig;
+      // SET 78 — no staleness gate: every submission of context to a model is
+      // preceded by a full, fresh synthesis. The digest is node-scoped and the
+      // ledger moves constantly, so a "nothing changed" shortcut would be
+      // lying about the very thing the page claims to report.
+      try {
+        const fresh = parseWatchReport(await engine(watchPrompt(digest)));
+        metrics.watcherReadings++;
+        if (fresh) {
+          watch.reading = fresh;
+          metrics.watcherObservations += fresh.idioms.length + fresh.tropes.length + fresh.schemes.length;
+          disposition = 'read';
+          supergit.recordNode({
+            type: 'lesson', status: 'info',
+            summary: `watcher @ ${stage}${featureId ? `/${featureId}` : ''} (advisory): ${fresh.union || `${fresh.idioms.length} idioms, ${fresh.tropes.length} tropes`}`,
+          });
+        } else {
+          disposition = 'unreadable';
         }
-      } else if (watch.reading) {
-        disposition = 'reused';
+      } catch {
+        // Two consecutive failures retire the engine — that is failure
+        // handling, not a threshold on how much change "matters".
+        watch.engineFailures++;
+        disposition = 'engine-failed';
+        if (watch.engineFailures >= 2) watch.engineDead = true;
       }
+    } else if (watch.engineDead) {
+      disposition = 'engine-failed';
     }
-    if (disposition === 'digest-only' && watch.reading) disposition = 'reused';
     emit(stage, featureId, formatWatchEvent(digest, watch.reading, disposition));
     return formatUnionPage(digest, watch.reading);
   };
@@ -816,11 +816,9 @@ export async function runTier1Job(opts: {
   const metaRecords: MetaCandidateRecord[] = [];
   const metaWatch: {
     reading: ReturnType<typeof parseMetaReport>;
-    atRecords: number;
+    engineFailures: number;
     engineDead: boolean;
-  } = { reading: null, atRecords: -1, engineDead: false };
-  /** Refresh cadence over cross-run memory (records added since last reading). */
-  const META_REFRESH_RECORDS = 12;
+  } = { reading: null, engineFailures: 0, engineDead: false };
 
   const synthesizeMeta = async (): Promise<string | null> => {
     if (!metaRecords.length) return null;
@@ -828,16 +826,15 @@ export async function runTier1Job(opts: {
     metrics.metaWatcherSyntheses++;
     const engine = (opts.llm as { summarizeMeta?: (p: string) => Promise<string> }).summarizeMeta;
     let read = false;
-    if (typeof engine === 'function' && !metaWatch.engineDead
-      && (metaWatch.atRecords < 0 || metaRecords.length - metaWatch.atRecords >= META_REFRESH_RECORDS)) {
+    if (typeof engine === 'function' && !metaWatch.engineDead) {
+      // SET 78 — every trigger, no threshold.
       try {
         const fresh = parseMetaReport(await engine(metaWatchPrompt(digest)));
         metrics.metaWatcherReadings++;
-        metaWatch.atRecords = metaRecords.length;
         if (fresh) { metaWatch.reading = fresh; read = true; }
       } catch {
-        metaWatch.engineDead = true;
-        metaWatch.atRecords = metaRecords.length;
+        metaWatch.engineFailures++;
+        if (metaWatch.engineFailures >= 2) metaWatch.engineDead = true;
       }
     }
     emit('rha', null, formatMetaWatchEvent(digest, metaWatch.reading, read));
@@ -1073,8 +1070,11 @@ export async function runTier1Job(opts: {
     // SET 34e / 71b — planner-unwired tripwire, now CLOSING the gap it
     // detects: a matched consumable template gets INSTANTIATED (0 tok), not
     // reported-and-wasted. Only genuinely uninstantiable matches still trip.
-    if (fill.templated === 0) {
-      const unused = countMatchingTemplatesForPlan(plan.cases, feature.edgeCases);
+    // SET 78 — the closure runs whenever ANY match is unconsumed, not only
+    // when nothing templated at all (Andy's F2: templated ≥1 and still
+    // reported "1 matching templates unused").
+    {
+      const unused = countMatchingTemplatesForPlan(fill.holes, feature.edgeCases);
       if (unused >= 1) {
         const rescuedCases: IRCaseGen[] = [];
         const remainingHoles: PlannedCase[] = [];
@@ -1181,7 +1181,11 @@ export async function runTier1Job(opts: {
       /** SET 34d — whether this batch's superbuffer carried templates. */
       let irSbHadTemplates: boolean | null = null;
       {
-        const freeHole = batch.find(h => !h.signature || h.kind === 'edge');
+        // SET 78 — EVERY fill draw is buffered (Andy: "no supercache?"). The
+        // old gate assembled a buffer only for signature-less or edge holes,
+        // so export anchors like `authenticateUser` drew naked — no spec
+        // page, no substrate page, no union page. A draw is a draw.
+        const freeHole = batch.find(h => !h.signature || h.kind === 'edge') ?? batch[0];
         if (freeHole) {
           // SET 76 — trigger: context is about to be submitted for this node.
           const unionFill = await synthesizeForDraw('ir', feature.id, stubArtifact(spec));
@@ -1368,7 +1372,8 @@ export async function runTier1Job(opts: {
                     emit('ir', feature.id, formatGrammarConform(fc.name, grammarSk.invariant));
                   } else {
                     metrics.grammarFallbacks++;
-                    emit('ir', feature.id, formatGrammarFallback(fc.name));
+                    emit('ir', feature.id, formatGrammarFallback(
+                      fc.name, grammarSk.invariant, explainConformMiss(fc.body, grammarSk)));
                   }
                 }
               }

@@ -144,12 +144,13 @@ describe('SET 75 — the digest is the agent (deterministic)', () => {
 });
 
 describe('SET 75 — the LLM only powers it', () => {
-  it('no watchEpoch on the client: run is unaffected, digest-only epochs still fire', async () => {
+  it('no watchEpoch on the client: run is unaffected, digest still synthesized', async () => {
     const res = await runTier1Job({ prompt: 'adder', llm: makeLlm(), runSuite: makeEvalSuiteRunner() });
     const msgs = res.log.map(e => e.message);
     expect(res.metrics.watcherSyntheses).toBeGreaterThanOrEqual(2);
     expect(res.metrics.watcherObservations).toBe(0);
-    expect(msgs.some(m => /^watcher synthesis @ ir.*deterministic digest only/.test(m))).toBe(true);
+    // SET 78 — honest disposition: "no reading engine" ≠ "reading failed".
+    expect(msgs.some(m => /^watcher synthesis @ ir.*no reading engine on this client/.test(m))).toBe(true);
     expect(res.problems).toEqual([]);
   });
 
@@ -160,7 +161,9 @@ describe('SET 75 — the LLM only powers it', () => {
       runSuite: makeEvalSuiteRunner(),
     });
     expect(res.metrics.watcherObservations).toBe(0);
-    expect(res.log.some(e => /deterministic digest only/.test(e.message))).toBe(true);
+    // A reading WAS taken; it just could not be parsed. Say that, precisely.
+    expect(res.metrics.watcherReadings).toBeGreaterThan(0);
+    expect(res.log.some(e => /reading taken but unparseable — digest stands/.test(e.message))).toBe(true);
     expect(res.problems).toEqual([]);
   });
 

@@ -20,7 +20,6 @@ import {
   metaWatchPrompt,
   parseMetaReport,
 } from '../src/tier1/metaWatcher';
-import { readingIsStale, watchSignature, WATCH_REFRESH_NODES } from '../src/tier1/watcher';
 import type { MetaCandidateRecord } from '../src/tier1/metaSb';
 import { Tier1Supergit } from '../src/tier1/supergit';
 import { runTier1Job } from '../src/tier1/runner';
@@ -43,31 +42,34 @@ function makeSpec(): FeatureSpec {
 }
 
 describe('SET 76a — the agent is resident, not scheduled', () => {
-  it('reading refreshes only on material ledger change (the applicable epoch-cycle)', () => {
-    const sg = new Tier1Supergit();
-    const base = watchSignature(sg.allRows());
-    // Same world → not stale.
-    expect(readingIsStale(base, watchSignature(sg.allRows()))).toBe(false);
-    // A new failure class → immediately stale.
-    sg.recordNode({ type: 'error', featureId: 'F1', bugClass: 'assertion|toBe', summary: 'x' });
-    expect(readingIsStale(base, watchSignature(sg.allRows()))).toBe(true);
-    // Bulk growth without new classes → stale at the threshold.
-    const sg2 = new Tier1Supergit();
-    const b2 = watchSignature(sg2.allRows());
-    for (let i = 0; i < WATCH_REFRESH_NODES - 1; i++) {
-      sg2.recordNode({ type: 'decision', summary: `step ${i}` });
-    }
-    expect(readingIsStale(b2, watchSignature(sg2.allRows()))).toBe(false);
-    sg2.recordNode({ type: 'decision', summary: 'one more' });
-    expect(readingIsStale(b2, watchSignature(sg2.allRows()))).toBe(true);
-    // A repair always counts as material.
-    const sg3 = new Tier1Supergit();
-    const b3 = watchSignature(sg3.allRows());
-    sg3.recordNode({ type: 'repair', featureId: 'F1', status: 'healed', summary: 'L1 fix' });
-    expect(readingIsStale(b3, watchSignature(sg3.allRows()))).toBe(true);
+  it('SET 78 — there is NO staleness threshold: synthesis is complete every trigger', async () => {
+    // Andy, 2026-07-27: "Did you make an arbitrary threshold as to how much
+    // was substantial enough to matter? It needs to be every single time."
+    const prompts: string[] = [];
+    const llm = {
+      async encodeFeatures() { return makeSpec(); },
+      async generateTests() { return { content: '', parts: { imports: [], cases: [] } }; },
+      async fixTestCases(_s: unknown, _f: unknown, req: { name: string }[]) {
+        const n = req[0]!.name;
+        return { cases: [{ name: n, kind: (n === 'zero' ? 'edge' : 'behavior') as 'edge' | 'behavior',
+          body: n === 'zero' ? 'expect(add(7, 0)).toBe(7);' : 'expect(add(2, 3)).toBe(5);' }] };
+      },
+      async generateImplementation() { return [{ path: 'src/adder.ts', content: RIGHT }]; },
+      async repair(_i: RepairInput) { return [{ path: 'src/adder.ts', content: RIGHT }]; },
+      async watchEpoch(p: string) {
+        prompts.push(p);
+        return 'IDIOM: steady\nUNION: nothing has changed at all.';
+      },
+    } as unknown as LlmClient;
+    const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
+    // Every synthesis took a reading — no world-unchanged shortcut anywhere.
+    expect(res.metrics.watcherReadings).toBe(res.metrics.watcherSyntheses);
+    expect(prompts.length).toBe(res.metrics.watcherSyntheses);
+    expect(res.log.some(e => /reading reused/.test(e.message))).toBe(false);
+    expect(res.log.some(e => /world unchanged/.test(e.message))).toBe(false);
   });
 
-  it('synthesis fires per draw and is node-scoped; readings stay bounded', async () => {
+  it('synthesis fires per draw and is node-scoped', async () => {
     const prompts: string[] = [];
     const llm = {
       async encodeFeatures() { return makeSpec(); },
@@ -88,13 +90,13 @@ describe('SET 76a — the agent is resident, not scheduled', () => {
     const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
     // Fired on multiple triggers…
     expect(res.metrics.watcherSyntheses).toBeGreaterThanOrEqual(3);
-    // …but the model was NOT asked once per trigger.
-    expect(res.metrics.watcherReadings).toBeLessThan(res.metrics.watcherSyntheses);
+    // SET 78 — asked once per trigger, always.
+    expect(res.metrics.watcherReadings).toBe(res.metrics.watcherSyntheses);
     expect(res.metrics.watcherReadings).toBe(prompts.length);
     // Every reading was scoped to the node whose draw was pending.
     expect(prompts.every(p => /^Supergit state at "\w+" for F1/.test(p))).toBe(true);
-    // Reuse is stated honestly in the log.
-    expect(res.log.some(e => /watcher synthesis @ .*reading reused \(world unchanged, 0 tok\)/.test(e.message))).toBe(true);
+    // Each firing is a fresh reading, stated honestly in the log.
+    expect(res.log.some(e => /watcher synthesis @ .*fresh reading —/.test(e.message))).toBe(true);
     expect(res.problems).toEqual([]);
   });
 });
