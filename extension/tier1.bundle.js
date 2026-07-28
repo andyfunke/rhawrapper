@@ -21462,13 +21462,16 @@ function Vm(e, t) {
 		message: t,
 		detail: { symbol: i[1] }
 	};
-	if (/Invalid regular expression/i.test(n)) return {
-		kind: "regex-literal",
-		classKey: `regex-literal|${n.slice(0, 40)}`,
-		name: e,
-		message: t,
-		detail: {}
-	};
+	if (/Invalid regular expression/i.test(n)) {
+		let r = /Invalid regular expression:\s*(\/[\s\S]*?\/[gimsuy]*)\s*:/.exec(n) ?? /Invalid regular expression:\s*(\/[^\s]+)/.exec(n);
+		return {
+			kind: "regex-literal",
+			classKey: `regex-literal|${n.slice(0, 40)}`,
+			name: e,
+			message: t,
+			detail: r ? { pattern: r[1] } : {}
+		};
+	}
 	if (/Invalid or unexpected token|Unexpected token|Unexpected end of input|Unexpected identifier/i.test(n)) return {
 		kind: "crash",
 		classKey: `crash|token|${n.slice(0, 40)}`,
@@ -22094,6 +22097,14 @@ function ch(e, t, n, r) {
 	};
 	if (e.kind === "regex-literal") {
 		let t = i.find((t) => t.path === e.detail.file) ?? null;
+		if (!t && e.detail.pattern) {
+			let n = e.detail.pattern, r = i.filter((e) => e.content.includes(n));
+			if (r.length === 1) t = r[0], e.detail.file = t.path;
+			else if (r.length > 1) {
+				let n = r.find((e) => !/\.test\.|\/tests?\//.test(e.path));
+				n && (t = n, e.detail.file = n.path);
+			}
+		}
 		if (!t) return {
 			fix: null,
 			status: "refused",

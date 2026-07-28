@@ -69,6 +69,9 @@ export interface ClassifiedFailure {
     /** SET 36f — assertion / throw-mismatch expected vs received. */
     expected?: string;
     received?: string;
+    /** SET 86 — the literal regex source printed by the runtime, used to
+     * attribute an invalid-regex crash to the file that contains it. */
+    pattern?: string;
     /** SET 36f — throw-mismatch: whether the suite expected a throw. */
     expectedThrow?: boolean;
     threw?: boolean;
@@ -338,12 +341,18 @@ function classifyFailureCore(name: string, message: string): ClassifiedFailure {
   }
 
   // SET 6a — eval-time regex literal crash (sucrase accepts; runtime rejects).
+  // SET 86 — the offending PATTERN is printed in the message; capture it so
+  // the file can be attributed by searching the artifact for that literal.
+  // Without this the class was unattributable, every repair refused, and the
+  // feature PARKED — one bad regex in one module parked 7 of 11 features.
   if (/Invalid regular expression/i.test(first)) {
+    const pat = /Invalid regular expression:\s*(\/[\s\S]*?\/[gimsuy]*)\s*:/.exec(first)
+      ?? /Invalid regular expression:\s*(\/[^\s]+)/.exec(first);
     return {
       kind: 'regex-literal',
       classKey: `regex-literal|${first.slice(0, 40)}`,
       name, message,
-      detail: {},
+      detail: pat ? { pattern: pat[1] } : {},
     };
   }
 
@@ -1260,7 +1269,23 @@ export function attemptMechanicalFix(
   // when healUnterminatedRegexLiteral alone can't close the literal (e.g. `/[a-z+;`);
   // also verify the quick heal actually produces parse-clean content before accepting.
   if (failure.kind === 'regex-literal') {
-    const target = everything.find(f => f.path === failure.detail.file) ?? null;
+    // SET 86 — attribute by LITERAL SEARCH when the runtime gave no position:
+    // the pattern text is in the message, and it appears verbatim in exactly
+    // one artifact file. Deterministic, 0 tok, and it is the difference
+    // between a repairable finding and a parked feature.
+    let target = everything.find(f => f.path === failure.detail.file) ?? null;
+    if (!target && failure.detail.pattern) {
+      const needle = failure.detail.pattern;
+      const hits = everything.filter(f => f.content.includes(needle));
+      if (hits.length === 1) {
+        target = hits[0]!;
+        failure.detail.file = target.path;
+      } else if (hits.length > 1) {
+        // Prefer an implementation file over a test file when ambiguous.
+        const impl = hits.find(f => !/\.test\.|\/tests?\//.test(f.path));
+        if (impl) { target = impl; failure.detail.file = impl.path; }
+      }
+    }
     if (!target) {
       return { fix: null, status: 'refused', reason: 'regex offender file not attributed' };
     }

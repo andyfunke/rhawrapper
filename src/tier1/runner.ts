@@ -1941,11 +1941,30 @@ export async function runTier1Job(opts: {
           // SET 72 — every LLM call gets 3 tries: the surgery walks the
           // decorrelation ladder, re-targets only still-vacuous cases each
           // try, and stops at first red.
+          // SET 87 — born-red surgery drew NAKED: no spec page, no contract
+          // page, no substrate. It is asking for a behavioral assertion with
+          // none of the material that says what the behavior IS.
+          const surgerySb = assembleSuperbuffer({
+            spec, feature, parts,
+            stubs: feature.stubs,
+            lessons: opts.lessons ?? [],
+            siblingParts: irPartsByFeature,
+            target: `born-red|${feature.id}`,
+            stage: 'fill',
+            conceptText: conceptByFeature.get(feature.id) ?? null,
+            substrateHandoff: substrateHandoffFor(feature.id),
+          });
+          emit('ir', feature.id, surgerySb.logLine);
+          metrics.superbufferDraws++;
+          const surgeryBuffer = formatSuperbufferForPrompt(surgerySb);
           for (let attempt = 0; attempt < PERMUTATION_TEMPS.length && !br.isRed; attempt++) {
             const stillVacuous = parts.cases
               .filter(c => !brRun.failures.some(f => f.name.includes(c.name)))
               .filter(c => !isThrowCamouflaged(c.body))
-              .map(c => ({ name: c.name, kind: c.kind as IRCaseGen['kind'], errors: [VACUOUS_CASE_FINDING] }));
+              .map(c => ({
+                name: c.name, kind: c.kind as IRCaseGen['kind'],
+                errors: [VACUOUS_CASE_FINDING, surgeryBuffer].filter(Boolean),
+              }));
             if (!stillVacuous.length) break;
             try {
               const fixed = await opts.llm.fixTestCases(
@@ -2118,7 +2137,17 @@ export async function runTier1Job(opts: {
                     errors: [
                       `Sick-red at freeze: ${target.cls.classKey} — ${target.cls.message.split('\n')[0]}`,
                       'The frozen contract is the stub: call ONLY symbols and shapes the stubs export.',
-                    ],
+                      // SET 87 — the freeze-gate redraw drew naked too.
+                      formatSuperbufferForPrompt(assembleSuperbuffer({
+                        spec, feature, parts,
+                        stubs: feature.stubs,
+                        lessons: opts.lessons ?? [],
+                        siblingParts: irPartsByFeature,
+                        target: target.cls.classKey,
+                        stage: 'fill',
+                        substrateHandoff: substrateHandoffFor(feature.id),
+                      })),
+                    ].filter(Boolean),
                   }],
                   [], parts.imports,
                   {
@@ -4640,6 +4669,29 @@ await opts.onPhaseGate?.('ir-contract');
         const frozen0 = feature ? frozenByFeature.get(feature.id) : null;
         let adopted = false;
         if (feature && featParts && frozen0 != null && !parked.has(feature.id)) {
+          // SET 87 — name the target BEFORE drawing (Andy: "what the fuck
+          // happens around 30:03 — just starts randomly shooting off"). The
+          // relay fired 3 draws per case with no line saying which case, so a
+          // dozen identical calls appeared out of nowhere.
+          emit('ir', feature.id,
+            `case-relay: refilling "${entry.name}" against the warm world (K=${PERMUTATION_TEMPS.length}, ${entry.reason})`);
+          // SET 87 — and it drew NAKED. The warm world is precisely what this
+          // stage exists to exploit; give it the buffer.
+          const relaySb = assembleSuperbuffer({
+            spec, feature, parts: featParts,
+            stubs: feature.stubs,
+            lessons: opts.lessons ?? [],
+            siblingParts: irPartsByFeature,
+            siblingImpls: artifactFiles().filter(f => !feature.files.includes(f.path)),
+            target: entry.name,
+            stage: 'fill',
+            conceptText: conceptByFeature.get(feature.id) ?? null,
+            substrateHandoff: substrateHandoffFor(feature.id),
+            unionText: await synthesizeForDraw('ir', feature.id, artifactFiles()),
+          });
+          emit('ir', feature.id, relaySb.logLine);
+          metrics.superbufferDraws++;
+          const relayBuffer = formatSuperbufferForPrompt(relaySb);
           try {
             for (let ci = 0; ci < PERMUTATION_TEMPS.length && !adopted; ci++) {
               const temp = PERMUTATION_TEMPS[ci]!;
@@ -4654,7 +4706,8 @@ await opts.onPhaseGate?.('ir-contract');
                   errors: [
                     'End-of-run refill: siblings are frozen and implementations are built.',
                     'Write the COMPLETE case body now — assert observable behavior.',
-                  ],
+                    relayBuffer,
+                  ].filter(Boolean),
                 }],
                 [], featParts.imports,
                 {

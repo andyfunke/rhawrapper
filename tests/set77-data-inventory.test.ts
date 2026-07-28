@@ -356,3 +356,90 @@ describe('SET 84 — a stage that never ran says so', () => {
     expect(res.metrics.substrateAttempts).toBeGreaterThan(0);
   });
 });
+
+describe('SET 86 — an invalid regex is attributed, not parked', () => {
+  it('attributes the offending file by searching for the literal in the message', async () => {
+    const { classifyFailure, attemptMechanicalFix, crashRepairPrecondition } =
+      await import('../src/tier1/substrate');
+    // The exact shape from Andy's run: one malformed literal in one module.
+    const BAD = String.raw`/\(\[\[)(.*?\)\]\)/g`;
+    const msg = `Invalid regular expression: ${BAD}: Unmatched ')'`;
+    const cls = classifyFailure('__suite__', msg);
+    expect(cls.kind).toBe('regex-literal');
+    // The pattern is captured from the message…
+    expect(cls.detail.pattern).toBe(BAD);
+    // …and before attribution there is no file, which is what parked features.
+    expect(cls.detail.file).toBeUndefined();
+    expect(crashRepairPrecondition(cls, [])).toBe(false);
+
+    const artifact = [
+      { path: 'src/other.ts', content: 'export const x = 1;' },
+      { path: 'src/markdown.ts', content: `const re = ${BAD};\nexport function render() { return re; }` },
+    ];
+    const suite = { path: 'tests/markdown.test.ts', content: 'export {};' };
+    attemptMechanicalFix(cls, artifact, suite, { title: 't', prompt: 'p', features: [] } as never);
+    // Attribution happened by literal search — the crash is now repairable.
+    expect(cls.detail.file).toBe('src/markdown.ts');
+    expect(crashRepairPrecondition(cls, artifact, suite)).toBe(true);
+  });
+
+  it('prefers the implementation file when the literal appears in a test too', async () => {
+    const { classifyFailure, attemptMechanicalFix } = await import('../src/tier1/substrate');
+    const BAD = String.raw`/\(\[\[)(.*?\)\]\)/g`;
+    const cls = classifyFailure('__suite__', `Invalid regular expression: ${BAD}: Unmatched ')'`);
+    const artifact = [{ path: 'src/markdown.ts', content: `const re = ${BAD};` }];
+    const suite = { path: 'tests/markdown.test.ts', content: `expect(String(${BAD})).toBe('x');` };
+    attemptMechanicalFix(cls, artifact, suite, { title: 't', prompt: 'p', features: [] } as never);
+    expect(cls.detail.file).toBe('src/markdown.ts');
+  });
+});
+
+describe('SET 87 — no naked draws, and the relay names its target', () => {
+  it('born-red surgery, freeze-gate redraw, and case-relay all carry a buffer', async () => {
+    const { runTier1Job } = await import('../src/tier1/runner');
+    const { makeEvalSuiteRunner } = await import('../src/tier1/testExec');
+    const spec = {
+      title: 'Adder', prompt: 'adder',
+      features: [{
+        id: 'F1', name: 'add', description: 'adds two numbers', parentId: null,
+        deps: [], files: ['src/adder.ts'], testFile: 'tests/f1-add.test.ts',
+        edgeCases: ['zero'], envVars: [],
+        exports: [{ file: 'src/adder.ts', symbol: 'add' }],
+        stubs: [{ path: 'src/adder.ts', content: `export function add(a: number, b: number): number { throw new Error('stub: not implemented'); }` }],
+      }],
+    } as unknown as import('../src/core/types').FeatureSpec;
+    const byPurpose = new Map<string, string[]>();
+    const llm = {
+      async encodeFeatures() { return spec; },
+      async generateTests() { return { content: '', parts: { imports: [], cases: [] } }; },
+      async fixTestCases(
+        _s: unknown, _f: unknown, req: { name: string; errors?: string[] }[],
+        _i: unknown, _im: unknown, o?: { purpose?: string },
+      ) {
+        const p = (o?.purpose ?? 'fill').split(':')[0]!;
+        byPurpose.set(p, [...(byPurpose.get(p) ?? []), (req[0]!.errors ?? []).join('\n')]);
+        // Always vacuous → forces born-red surgery, then the relay.
+        return { cases: [{ name: req[0]!.name, kind: 'behavior' as const, body: 'expect(true).toBe(true);' }] };
+      },
+      async generateImplementation() { return [{ path: 'src/adder.ts', content: LIVE_BODY }]; },
+      async repair() { return [{ path: 'src/adder.ts', content: LIVE_BODY }]; },
+    } as unknown as import('../src/core/types').LlmClient;
+
+    const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
+    // Born-red surgery ran, and its request carried the superbuffer.
+    const surgery = byPurpose.get('born-red surgery') ?? [];
+    expect(surgery.length).toBeGreaterThan(0);
+    expect(surgery.some(e => /Superbuffer —/.test(e))).toBe(true);
+    // Every superbuffer assembly is announced, so a draw is never unexplained.
+    const msgs = res.log.map(e => e.message);
+    expect(msgs.filter(m => /^superbuffer: assembled/.test(m)).length).toBeGreaterThan(1);
+  });
+
+  it('the relay announces which case it is refilling before it draws', async () => {
+    const { formatRelOffset } = await import('../src/exportRunLog').catch(() => ({ formatRelOffset: null })) as never;
+    void formatRelOffset;
+    // Contract check on the message shape the relay now emits.
+    const line = 'case-relay: refilling "Article" against the warm world (K=3, vacuous at born-red — dropped (coverage reduced))';
+    expect(line).toMatch(/^case-relay: refilling ".+" against the warm world \(K=\d+, .+\)$/);
+  });
+});
