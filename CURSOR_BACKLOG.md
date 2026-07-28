@@ -103,6 +103,12 @@ Runner: capture before/after diffs of every IR-case surgery win and entropy-rese
 
 ### SET 64 — SHIPPED in 1.7.47 · SET 65 + 69 — SHIPPED in 1.7.48 · SET 68 — SHIPPED in 1.7.49
 
+### SET 74 — SHIPPED in 1.7.52 — SUPERGIT IN TIER 1 (Andy: "that was literally the OG spec")
+**The gap:** L3 of the README's own architecture has run in Tier 2 ONLY since Tier 1 was born at cb3af33 — zero commits ever touched supergit/LedgerRow under src/tier1/. `src/core/substrate.ts` is fs+git bound (fs.writeFileSync, execFileSync git, commit trailers), so the browser port dropped the layer and nobody flagged it. Tier 1 ran with an event log and provenance prose instead of a queryable ledger.
+**The fix — `src/tier1/supergit.ts`:** browser-native `Tier1Supergit`, byte-identical ledger schema (same `LEDGER_HEADER`, `N####` ids, monotone steps, tree parents, backward `causeId`, forward `edge` rows, CSV escaping). Append-only in memory; never mutates a written row.
+**Decision calculus is per UNIT OF WORK, all three of Andy's axes:** per test constructed (one `decision` node per frozen case, under a `test` node per contract), per node generated (`code` node caused by the contract it was drawn against), per repair executed (`repair` node at EVERY layer — L1 substrate 0-tok heals included — caused by the `error` node carrying its bugClass), plus `spec` nodes per feature, `result` nodes per measurement with honest pass/fail, and forward `edge` rows for declared dependencies (blast radius).
+**Materialization:** the run record carries `supergit.{rows,csv,graph}`; the exported repo gets `.supergit/ledger.csv`, `.supergit/graph.json`, `.supergit/spec.json`, and every commit carries `Supergit-Node / Supergit-Step / Supergit-Type` trailers — code position ↔ ledger position in both directions, as the OG spec specifies.
+
 ### SET 73 — SHIPPED in 1.7.51 (Andy live-run findings, 2026-07-27)
 **a. The grammar was never in the prompt.** SET 65 shipped behind `grammarEnabled`/`shellLock`, default OFF, and no host enabled them — every deployed run paid the full preparse rejection tax with zero constraint benefit. Both now default TRUE in `TIER1_DEFAULT_GATES`.
 **b. Stub extraction was starving the contract page** ("there should be more stubs"): the function regex demanded a return-type annotation and classes yielded one bare `class X` line. Now covers untyped functions, arrow-const exports, and every class METHOD (`Store.get(key: string): string | null`), deduped by symbol.

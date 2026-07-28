@@ -125,18 +125,40 @@ export async function buildRepo(result: Tier1Result): Promise<RepoBuild> {
     commits.push(await git.commit({ fs: gfs, dir, message, author: AUTHOR }));
   };
 
+  // SET 74 — supergit materialization: the ledger the run actually recorded.
+  // `.supergit/ledger.csv` + `graph.json` + `spec.json`, and commit trailers
+  // that synchronize code position with ledger position in both directions.
+  const sg = result.supergit;
+  const sgFiles: Record<string, string> = sg
+    ? {
+      '.supergit/ledger.csv': sg.csv,
+      '.supergit/graph.json': JSON.stringify(sg.graph, null, 2),
+      '.supergit/spec.json': JSON.stringify(result.spec, null, 2),
+    }
+    : {};
+  /** Ledger coordinates of the newest node of a type (optionally per feature). */
+  const nodeOf = (type: string, featureId?: string) => {
+    const rows = (sg?.rows ?? []).filter(r =>
+      r.type === type && (featureId == null || r.featureId === featureId));
+    return rows.length ? rows[rows.length - 1]! : null;
+  };
+  const trailer = (n: { id: string; step: number; type: string } | null) =>
+    n ? `\nSupergit-Node: ${n.id}\nSupergit-Step: ${n.step}\nSupergit-Type: ${n.type}` : '';
+
   // Commit 1 — encode: spec, scaffold, interface stubs (pre-implementation).
   const ordered = topoOrder(result.spec.features);
   const stubFiles: Record<string, string> = {};
   for (const f of ordered) for (const s of f.stubs) stubFiles[s.path] = s.content;
-  await writeAll({ ...scaffoldFiles(result), ...stubFiles });
-  await commit('encode: feature spec + interface stubs\n\nRHA-Phase: A');
+  await writeAll({ ...scaffoldFiles(result), ...stubFiles, ...sgFiles });
+  await commit('encode: feature spec + interface stubs\n\nRHA-Phase: A'
+    + trailer(nodeOf('decision')));
 
   // Commit 2 — the frozen IR, before implementations.
   const testFiles: Record<string, string> = {};
   for (const t of result.frozenTests) testFiles[t.path] = t.content;
   await writeAll(testFiles);
-  await commit(`ir: freeze ${result.frozenTests.length} test suites\n\nRHA-Phase: B`);
+  await commit(`ir: freeze ${result.frozenTests.length} test suites\n\nRHA-Phase: B`
+    + trailer(nodeOf('test')));
 
   // One build commit per feature node, dependency order, with trailers.
   const byPath = new Map(result.files.map(f => [f.path, f]));
@@ -152,7 +174,8 @@ export async function buildRepo(result: Tier1Result): Promise<RepoBuild> {
     }
     if (!changed) continue;
     await writeAll(owned);
-    await commit(`build(${feature.id}): ${feature.name}\n\nRHA-Phase: C\nRHA-Node: ${feature.id}`);
+    await commit(`build(${feature.id}): ${feature.name}\n\nRHA-Phase: C\nRHA-Node: ${feature.id}`
+      + trailer(nodeOf('code', feature.id)));
   }
 
   return { fs, dir, commits };

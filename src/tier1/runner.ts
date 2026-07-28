@@ -65,6 +65,8 @@ import {
   formatShellLockPrevented,
   lockDrawToFrame,
 } from './shellLock';
+import { Tier1Supergit, formatSupergitSummary } from './supergit';
+import type { LedgerRow } from '../core/types';
 import {
   formatJudgmentEvent,
   formatRulingStamp,
@@ -382,6 +384,17 @@ export interface Tier1Result {
    * surface events/problems.
    */
   evidence?: string[];
+  /**
+   * SET 74 — supergit L3 ledger for THIS run: the append-only decision graph
+   * (same schema as the Tier 2 substrate). Materialized into the exported
+   * repository under `.supergit/`; carried on the record so the ledger
+   * survives the run.
+   */
+  supergit?: {
+    rows: LedgerRow[];
+    csv: string;
+    graph: { nodes: unknown[]; edges: { from: string | null; to: string | null }[] };
+  };
 }
 
 export interface Tier1Gates {
@@ -692,6 +705,14 @@ export async function runTier1Job(opts: {
       elapsedMs: Date.now() - startedAt,
     });
   };
+  // SET 74 — supergit L3 in Tier 1: the append-only decision ledger. Same
+  // schema as the Tier 2 substrate; held in memory, serialized into the run
+  // record, materialized into the exported repo under `.supergit/`.
+  const supergit = new Tier1Supergit();
+  /** spec-node id per feature — the cause of its IR/test rows. */
+  const specNodeByFeature = new Map<string, string>();
+  /** latest error-node id per feature — the cause of the repair that follows. */
+  const errorNodeByFeature = new Map<string, string>();
   // SET 64 — corpse detection state (per-run + cross-run caches) and the
   // metasupercache candidate sink (host persists under metaSb:<runId>).
   const runDrawHashes = new Set<string>();
@@ -783,6 +804,31 @@ export async function runTier1Job(opts: {
 
   const ordered = topoOrder(spec.features);
   metrics.featuresTotal = ordered.length;
+
+  // SET 74 — supergit: the carve is one `decision` node; each feature gets a
+  // `spec` node; declared dependencies become FORWARD `edge` rows (blast
+  // radius), appended when discovered, never mutating earlier rows.
+  {
+    const carve = supergit.recordNode({
+      type: 'decision',
+      artifactPath: '.supergit/spec.json',
+      summary: `encode: ${ordered.length} features carved from the prompt`,
+    });
+    for (const f of ordered) {
+      specNodeByFeature.set(f.id, supergit.recordNode({
+        type: 'spec', featureId: f.id, causeId: carve,
+        artifactPath: f.files[0] ?? null,
+        summary: `${f.id} ${f.name}: ${f.description ?? ''}`.trim(),
+      }));
+    }
+    for (const f of ordered) {
+      for (const depId of f.deps ?? []) {
+        const from = specNodeByFeature.get(depId);
+        const to = specNodeByFeature.get(f.id);
+        if (from && to) supergit.recordEdge(from, to, `${depId} → ${f.id}`);
+      }
+    }
+  }
 
   // Phase B: frozen IR per feature, before any implementation exists.
   const frozenTests: GeneratedFile[] = [];
@@ -1883,6 +1929,25 @@ export async function runTier1Job(opts: {
     frozenTests.push({ path: feature.testFile, content });
     frozenByFeature.set(feature.id, content);
     if (parts) irPartsByFeature.set(feature.id, parts);
+    // SET 74 — supergit: the frozen contract is a `test` node, and every
+    // planned case that made it in is its own decision node (per-test
+    // decision calculus, not per-phase).
+    {
+      const testId = supergit.recordNode({
+        type: 'test', featureId: feature.id,
+        causeId: specNodeByFeature.get(feature.id) ?? null,
+        artifactPath: feature.testFile,
+        status: 'pass',
+        summary: `IR frozen: ${parts.cases.length}/${plan.cases.length} planned cases`,
+      });
+      for (const c of parts.cases) {
+        supergit.recordNode({
+          type: 'decision', featureId: feature.id, parentId: testId,
+          artifactPath: feature.testFile,
+          summary: `case "${c.name}" [${c.kind}${c.clade?.family ? `/${c.clade.family}` : ''}] frozen into the contract`,
+        });
+      }
+    }
     if ((metaloopCount.get(feature.id) ?? 1) <= 1 && !usedFallbackFill.has(feature.id)) {
       metrics.featuresFrozenWithoutRedraw++;
     }
@@ -2163,6 +2228,18 @@ export async function runTier1Job(opts: {
         metrics.substrateFixes++;
       }
       for (const f of conformed.files) built.set(f.path, f);
+    }
+    // SET 74 — supergit: one `code` node per generated node, caused by the
+    // frozen contract it was drawn against.
+    {
+      const nBuilt = feature.files.filter(p => built.has(p)).length;
+      supergit.recordNode({
+        type: 'code', featureId: feature.id,
+        causeId: supergit.testNodeFor(feature.id),
+        artifactPath: feature.files[0] ?? null,
+        status: nBuilt > 0 ? 'pass' : 'fail',
+        summary: `build: ${nBuilt}/${feature.files.length} owned files`,
+      });
     }
     emit('build', feature.id, `built ${feature.files.filter(p => built.has(p)).length}/${feature.files.length} owned files`);
   }
@@ -2762,6 +2839,27 @@ export async function runTier1Job(opts: {
             observedBugKeys.add(`${feature.id}|${e.name}`);
           }
         }
+        // SET 74 — supergit: every measurement is a `result` node; every
+        // finding is an `error` node carrying its bug class, and it becomes
+        // the CAUSE of whatever repair fires next.
+        {
+          const resultId = supergit.recordNode({
+            type: 'result', featureId: feature.id,
+            causeId: supergit.codeNodeFor(feature.id) ?? supergit.testNodeFor(feature.id),
+            artifactPath: feature.testFile,
+            status: errs.length === 0 ? 'pass' : 'fail',
+            summary: describeErrs(errs, r.total),
+          });
+          for (const e of errs) {
+            errorNodeByFeature.set(feature.id, supergit.recordNode({
+              type: 'error', featureId: feature.id, causeId: resultId,
+              artifactPath: e.cls?.detail.file ?? feature.files[0] ?? null,
+              bugClass: e.cls?.classKey ?? null,
+              status: 'open',
+              summary: `${e.name}: ${e.message.split('\n')[0] ?? ''}`,
+            }));
+          }
+        }
         emit('auth', feature.id, describeErrs(errs, r.total));
         return errs;
       };
@@ -3025,6 +3123,14 @@ export async function runTier1Job(opts: {
               lastAction = `substrate: ${fix.note}`;
               const tag = /delimiter oracle/.test(fix.note) ? ' [delimiter oracle heal]' : '';
               emit('rha', feature.id, `substrate: ${c.classKey} → fixed (0 tok)${tag}`);
+              // SET 74 — supergit: L1 mechanical heals are repair nodes too;
+              // the 0-token layer is the one whose provenance matters most.
+              supergit.recordNode({
+                type: 'repair', featureId: feature.id,
+                causeId: errorNodeByFeature.get(feature.id) ?? null,
+                artifactPath: fix.path, bugClass: c.classKey, status: 'healed',
+                summary: `L1 substrate (0 tok): ${fix.note}`,
+              });
               opts.onLesson?.(distillLesson(fix.classKey, c.message, fix.note));
             }
             mechApplied = true;
@@ -3454,6 +3560,14 @@ export async function runTier1Job(opts: {
                 await applyFiles(fresh, { vet: true, label: 'L2 winner' });
                 metrics.l2Wins++;
                 metrics.fixesL2++;
+                // SET 74 — supergit: repair node, caused by the finding.
+                supergit.recordNode({
+                  type: 'repair', featureId: feature.id,
+                  causeId: errorNodeByFeature.get(feature.id) ?? null,
+                  artifactPath: feature.files[0] ?? null,
+                  bugClass: focusKey, status: 'healed',
+                  summary: `L2 schema-guided repair accepted (loop ${l2Used + 1}, t=${l2Temp})`,
+                });
                 metrics.candidatesAccepted++;
                 noImproveStreak = 0;
                 lastFocusKey = focusKey;
@@ -3794,6 +3908,13 @@ export async function runTier1Job(opts: {
                 metrics.permImproved++;
                 metrics.candidatesAccepted++;
                 metrics.fixesL3++;
+                supergit.recordNode({
+                  type: 'repair', featureId: feature.id,
+                  causeId: errorNodeByFeature.get(feature.id) ?? null,
+                  artifactPath: feature.files[0] ?? null,
+                  bugClass: focusKey || null, status: 'healed',
+                  summary: `L3 permutation winner accepted (t=${pick.picked.temp}, ${pick.picked.label})`,
+                });
                 emit('rha', feature.id, permutationEvent(pick));
                 restoreOwned();
                 // SET 36c — permanent winner write is vetted.
@@ -3984,6 +4105,12 @@ export async function runTier1Job(opts: {
         const heal = resetHeal.cur;
         if (heal && outcome.passes > 0 && heal.after) {
           metrics.fixesL4++;
+          supergit.recordNode({
+            type: 'repair', featureId: feature.id,
+            causeId: errorNodeByFeature.get(feature.id) ?? null,
+            artifactPath: heal.path, bugClass: heal.classKey, status: 'healed',
+            summary: 'L4 entropy reset healed the node',
+          });
           healedInstances.push({
             classKey: heal.classKey,
             editShape: `reset ${distillEditShape(heal.before, heal.after)}`,
@@ -4322,10 +4449,23 @@ export async function runTier1Job(opts: {
       `${splitHits.length} infra binding${splitHits.length === 1 ? '' : 's'} excised (behavioral invariants kept under simulated dependencies) — see TRACEABILITY.md`,
     );
   }
+  // SET 74 — close the ledger with the run's terminal decision, then hand it
+  // to the host: the record carries it, the export materializes it.
+  supergit.recordNode({
+    type: 'decision',
+    status: problems.length ? 'open' : 'pass',
+    summary: `run complete: ${files.length} files, ${frozenTests.length} suites frozen, ${problems.length} problems`,
+  });
+  emit('done', null, formatSupergitSummary(supergit));
   return {
     spec, files, frozenTests, problems, metrics, log, provenance,
     contractVersion: opts.contractVersion,
     deferred,
     evidence,
+    supergit: {
+      rows: supergit.allRows(),
+      csv: supergit.toCsv(),
+      graph: supergit.toGraph(),
+    },
   };
 }
