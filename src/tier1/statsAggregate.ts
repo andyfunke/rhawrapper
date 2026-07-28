@@ -93,6 +93,7 @@ export const REPORT_COUNTER_KEYS = [
   'l2Draws', 'l2Wins', 'l2Bullseyes',
   'fixesL1', 'fixesL2', 'fixesL3', 'fixesL4',
   'corpseRejections', 'classifyAttempts', 'classifyCataloged',
+  'grammarConformant', 'grammarFallbacks', 'shellLockApplied', 'shellLockFallbacks',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
@@ -926,6 +927,10 @@ const GRID_SPEC: {
       { key: 'corpseRejections', label: 'Corpse rejections (0 exec)', format: 'int' },
       { key: 'classifyAttempts', label: 'Classify attempts', format: 'int' },
       { key: 'classifyCataloged', label: 'Classify cataloged', format: 'int', tone: 'ok' },
+      { key: 'grammarConformant', label: 'Grammar conformant fills', format: 'int', tone: 'ok' },
+      { key: 'grammarFallbacks', label: 'Grammar fallbacks', format: 'int', tone: 'warn' },
+      { key: 'shellLockApplied', label: 'Shell-locked builds', format: 'int', tone: 'ok' },
+      { key: 'shellLockFallbacks', label: 'Shell-lock fallbacks', format: 'int', tone: 'warn' },
     ],
   },
   {

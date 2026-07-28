@@ -288,6 +288,11 @@ export function classifyEventKind(input: {
   if (/^case-relay: case ".*" recovered at end-of-run/.test(m)) return 'case-recovered';
   if (/^case-relay: case ".*" final drop/.test(m)) return 'case-final-drop';
   if (/^case-relay: /.test(m)) return 'case-relay-op';
+  // SET 65 — synthesis grammar + shell-lock (flagged).
+  if (/^grammar: case ".*" conformed to /.test(m)) return 'healed';
+  if (/^grammar fallback: /.test(m)) return 'incumbent-kept';
+  if (/^shell-lock: .* re-emitted through deterministic frame/.test(m)) return 'healed';
+  if (/^shell-lock: .* — draw missing bodies/.test(m)) return 'incumbent-kept';
   // SET 64 — L2 rung + corpse detection + metaSb hygiene.
   if (/^L2 (bullseye|improvement kept)/.test(m)) return 'l2-win';
   if (/^L2 procedure loop /.test(m)) return 'l2-loop';

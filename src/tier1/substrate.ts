@@ -1855,6 +1855,18 @@ export interface CapabilityHit {
   partial?: boolean;
   /** Capability-gated clause text when partial. */
   clause?: string;
+  /** SET 69 — infra-noun item split: binding excised, behavior kept testable. */
+  behavioralSplit?: BehavioralSplit;
+}
+
+/** SET 69 — behavior/binding split for infra-noun spec items. */
+export interface BehavioralSplit {
+  /** The testable behavioral invariant with the binding clause excised. */
+  behavior: string;
+  /** The excised infrastructure-binding clause. */
+  binding: string;
+  /** Simulated-dependency clade the kept case is tagged with. */
+  simClade: 'sim-store' | 'sim-clock';
 }
 
 /** Numbered (`1.` / `1)`) or bulleted (`-` / `*` / `•`) spec items only. */
@@ -1944,6 +1956,44 @@ function extractCapabilityClause(line: string, capability: OutOfScopeCapability)
   return body.slice(0, 120);
 }
 
+/** SET 69 — infra nouns whose binding clause is excisable. */
+const INFRA_PHRASE_RE =
+  /\s*(?:using|with|via|backed\s+by|persisted\s+(?:in|to)|stored\s+in|in)\s+(?:an?\s+)?(?:redis|ioredis|postgres(?:ql)?|mysql|sqlite|(?:the\s+)?database|prisma|drizzle)(?:\s+(?:sorted\s+sets?|sliding\s+window|tables?|schema))?/gi;
+const INFRA_NOUN_RE = /\b(?:redis|ioredis|postgres(?:ql)?|mysql|sqlite|database|prisma|drizzle)\b/gi;
+/** Behavioral cores that survive a binding excision (deterministic logic). */
+const BEHAVIOR_CORE_RE =
+  /\b(?:rate.?limit|sliding\s+window|throttl\w*|quota|at\s+most\s+\d+|per\s+(?:second|minute|hour|day)|dedup\w*|cache|session|counter|token|expir\w*|returns?|rejects?|allows?|blocks?|enforces?|limits?|tracks?|computes?)\b/i;
+/** Time-boundary semantics → injected-clock clade; else in-memory store. */
+const TIME_SEMANTICS_RE =
+  /\b(?:sliding\s+window|per\s+(?:second|minute|hour|day)|window|expir\w*|ttl|timeout|time-?based|seconds?|minutes?)\b/i;
+
+/**
+ * SET 69 — behavior/binding split (Andy: "does this really require Redis").
+ * An infrastructure noun in a spec item excludes only the BINDING clause;
+ * the behavioral invariant (a sliding-window rate limit is a deterministic
+ * counter + clock — maximally testable) is kept as a testable line tagged
+ * with the simulated-dependency clade. Returns null when no behavioral core
+ * survives the excision — those items remain honestly whole-line excluded.
+ */
+export function splitBehaviorBinding(
+  line: string,
+  capability: OutOfScopeCapability,
+): BehavioralSplit | null {
+  if (capability !== 'redis' && capability !== 'database') return null;
+  const body = line.replace(ITEM_LINE_RE, '').trim();
+  const binding = extractCapabilityClause(line, capability);
+  let behavior = body.replace(INFRA_PHRASE_RE, '').replace(INFRA_NOUN_RE, '').trim()
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,;.])/g, '$1')
+    .replace(/^[,;.\s]+|[,;.\s]+$/g, '');
+  if (behavior.length < 15 || !BEHAVIOR_CORE_RE.test(behavior)) return null;
+  const simClade = TIME_SEMANTICS_RE.test(body) ? 'sim-clock' : 'sim-store';
+  behavior += simClade === 'sim-clock'
+    ? ' [binding excised — simulate with an injected clock; no real timers]'
+    : ' [binding excised — simulate with an in-memory store]';
+  return { behavior, binding, simClade };
+}
+
 /**
  * Context-aware match: keywords inside backticks / quoted HTML do not fire
  * unless assertion verbs + units are present on the line.
@@ -2006,7 +2056,22 @@ export function scanCapabilities(text: string): CapabilityHit[] {
           clause: extractCapabilityClause(line, capability),
         });
       } else {
-        hits.push({ item, capability, line: i + 1 });
+        // SET 69 — infra-noun items: excise the binding, keep the behavior.
+        // Browser-truth capabilities (computed-style, real network I/O, …)
+        // never split — those exclusions are honest whole-line.
+        const split = splitBehaviorBinding(line, capability);
+        if (split) {
+          hits.push({
+            item,
+            capability,
+            line: i + 1,
+            partial: true,
+            clause: split.binding,
+            behavioralSplit: split,
+          });
+        } else {
+          hits.push({ item, capability, line: i + 1 });
+        }
       }
       break; // one capability tag per line
     }

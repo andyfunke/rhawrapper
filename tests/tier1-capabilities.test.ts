@@ -104,11 +104,29 @@ describe('SET 15 capability scanner', () => {
     // Bare meta viewport in backticks — no capability hit.
     expect(hits.some(h => h.item.includes('only') && h.item.includes('meta'))).toBe(false);
 
-    for (const n of [2, 5, 27, 35, 50, 84, 85, 86, 87, 88, 89, 90, 91, 99, 116, 119, 125, 126, 139]) {
+    // SET 69 — infra-noun items with a surviving behavioral core now split
+    // (#35 rate limit, #85 cache, #99 throttle); SQL-bound and browser-truth
+    // items remain honest whole-line exclusions.
+    for (const n of [2, 5, 27, 50, 84, 86, 87, 88, 89, 90, 91, 116, 119, 125, 126, 139]) {
       const hit = hits.find(h => new RegExp(`^\\s*${n}[.)]\\s`).test(h.item));
       expect(hit, `expected full deferral for #${n}`).toBeTruthy();
       expect(hit!.partial, `#${n} should be full deferral`).toBeFalsy();
     }
+
+    // #35 "Redis sliding window rate limit" — the canonical split: a
+    // deterministic counter + clock. Binding excised, injected-clock clade.
+    const rl = hits.find(h => /^\s*35[.)]\s/.test(h.item))!;
+    expect(rl.partial).toBe(true);
+    expect(rl.behavioralSplit?.simClade).toBe('sim-clock');
+    expect(rl.behavioralSplit?.behavior).toMatch(/rate limit/i);
+    expect(rl.behavioralSplit?.behavior).not.toMatch(/redis/i);
+    // #85 caching is protocol-independent → in-memory store clade.
+    const cache = hits.find(h => /^\s*85[.)]\s/.test(h.item))!;
+    expect(cache.behavioralSplit?.simClade).toBe('sim-store');
+    // #99 sliding-window throttle — same class as #35.
+    const throttle = hits.find(h => /^\s*99[.)]\s/.test(h.item))!;
+    expect(throttle.behavioralSplit?.simClade).toBe('sim-clock');
+    expect(throttle.behavioralSplit?.behavior).not.toMatch(/ioredis/i);
   });
 
   it('plan-gate keeps partial items and emits partially excluded; full still drops', async () => {

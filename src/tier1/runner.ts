@@ -50,6 +50,21 @@ import {
 } from './metaSb';
 import type { MetaCandidateRecord } from './metaSb';
 import {
+  chooseInvariants,
+  conformDrawToSkeleton,
+  formatGrammarConform,
+  formatGrammarFallback,
+  renderSkeleton,
+  skeletonPrompt,
+} from './grammar';
+import type { RenderedSkeleton } from './grammar';
+import {
+  buildFileFrame,
+  formatShellLock,
+  formatShellLockFallback,
+  lockDrawToFrame,
+} from './shellLock';
+import {
   formatBornRedEvent,
   scoreBornRed,
   stubArtifact,
@@ -299,6 +314,12 @@ export interface Tier1Metrics {
   /** SET 64 — classification floor accounting (target ≥95% cataloged). */
   classifyAttempts: number;
   classifyCataloged: number;
+  /** SET 65 — synthesis-grammar fill outcomes (flagged). */
+  grammarConformant: number;
+  grammarFallbacks: number;
+  /** SET 65 — shell-locked build re-emissions (flagged). */
+  shellLockApplied: number;
+  shellLockFallbacks: number;
   errorsTotal: number;
   errorsParse: number;
   errorsConformance: number;
@@ -359,6 +380,10 @@ export interface Tier1Gates {
   stallLimit: number;
   /** Passes without meaningful improvement before stall (corpus: progressStall). */
   progressStall: number;
+  /** SET 65 — synthesis grammar for IR fill (skeletons + typed holes). OFF by default. */
+  grammarEnabled?: boolean;
+  /** SET 65 — shell-locked codegen (deterministic frame, body-only draws). OFF by default. */
+  shellLock?: boolean;
 }
 
 export const TIER1_DEFAULT_GATES: Tier1Gates = {
@@ -459,6 +484,8 @@ export async function runTier1Job(opts: {
     l2Draws: 0, l2Wins: 0, l2Bullseyes: 0,
     fixesL1: 0, fixesL2: 0, fixesL3: 0, fixesL4: 0,
     corpseRejections: 0, classifyAttempts: 0, classifyCataloged: 0,
+    grammarConformant: 0, grammarFallbacks: 0,
+    shellLockApplied: 0, shellLockFallbacks: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
@@ -673,6 +700,13 @@ export async function runTier1Job(opts: {
   const fmtLine = (line?: number) => (line != null ? ` (line ${line})` : '');
   for (const hit of scanCapabilities(scanText)) {
     deferred.push(hit);
+    // SET 69 — split hits disclose the retained behavior, not a full loss.
+    if (hit.behavioralSplit) {
+      metrics.deferredTotal++;
+      emit('encode', null,
+        `behavior/binding split: "${hit.behavioralSplit.binding}" excised — behavioral invariant kept (${hit.behavioralSplit.simClade})${fmtLine(hit.line)}`);
+      continue;
+    }
     metrics.deferredTotal++;
     if (hit.partial) {
       emit('encode', null,
@@ -805,10 +839,20 @@ export async function runTier1Job(opts: {
       for (const hit of partial) {
         deferred.push(hit);
         metrics.deferredTotal++;
-        emit('ir', feature.id,
-          `partially excluded: ${hit.clause ?? hit.item}${fmtLine(hit.line)}`);
+        // SET 69 — behavior/binding split: the binding clause is excised,
+        // the behavioral invariant stays planned under a simulated dependency.
+        if (hit.behavioralSplit) {
+          emit('ir', feature.id,
+            `behavior/binding split: case "${p.name}" kept — binding "${hit.behavioralSplit.binding}" excised (${hit.behavioralSplit.simClade})${fmtLine(hit.line)}`);
+        } else {
+          emit('ir', feature.id,
+            `partially excluded: ${hit.clause ?? hit.item}${fmtLine(hit.line)}`);
+        }
       }
-      keptCases.push(p);
+      const behavioralHit = partial.find(h => h.behavioralSplit);
+      keptCases.push(behavioralHit?.behavioralSplit
+        ? { ...p, license: behavioralHit.behavioralSplit.behavior }
+        : p);
     }
     plan = { ...plan, cases: keptCases };
     if (!plan.cases.length) {
@@ -957,6 +1001,17 @@ export async function runTier1Job(opts: {
           irSbHadTemplates = assembly.templates.length > 0;
         }
       }
+      // SET 65 — synthesis grammar (flagged): deterministic invariant gate
+      // renders a typed-hole skeleton for this hole; the model fills holes only.
+      let grammarSk: RenderedSkeleton | null = null;
+      if (gates.grammarEnabled) {
+        const h0 = batch[0];
+        const sym = h0?.symbol ?? feature.exports[0]?.symbol;
+        if (h0 && sym) {
+          const invariants = chooseInvariants({ name: h0.name, kind: h0.kind, license: h0.license });
+          grammarSk = renderSkeleton(invariants[0]!, sym);
+        }
+      }
       const holeReq = batch.map(h => ({
         name: h.name,
         kind: h.kind,
@@ -967,12 +1022,15 @@ export async function runTier1Job(opts: {
             ? `Signature: ${h.signature.name}(${h.signature.params.map(p => `${p.name}: ${p.type}`).join(', ')}): ${h.signature.returnType}`
             : '',
           h.source === 'edge' ? `Edge text (license): ${h.license}` : '',
+          grammarSk ? skeletonPrompt(grammarSk) : '',
           irSuperbuffer,
           'Prior case bodies withheld. Assert behavior — no existence-only checks.',
         ].filter(Boolean),
       }));
       try {
         const cands: PermutationCandidate<IRCaseGen[]>[] = [];
+        /** SET 65 — bodies produced by skeleton reassembly (winner attribution). */
+        const grammarBodies = new Set<string>();
         metrics.permBatches++;
         for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
           const temp = PERMUTATION_TEMPS[ci]!;
@@ -1000,6 +1058,15 @@ export async function runTier1Job(opts: {
             const fc = bound.cases[i]!;
             const hole = batch[i]!;
             let body = fc.body;
+            /** SET 65 — grammar conformance: reassemble skeleton + validated fills. */
+            let grammarConformed = false;
+            if (grammarSk) {
+              const conf = conformDrawToSkeleton(body, grammarSk);
+              if (conf) {
+                body = conf.body;
+                grammarConformed = true;
+              }
+            }
             const syn = caseSyntaxErrors([{ name: hole.name, body }])[0];
             if (syn) {
               const healed = healCaseBody(body, syn.error);
@@ -1017,6 +1084,7 @@ export async function runTier1Job(opts: {
             const surface = surfaceConformanceErrors(body, allowed);
             if (surface.length || !acceptCaseBody(body)) { findings++; continue; }
             score++;
+            if (grammarConformed) grammarBodies.add(body);
             accepted.push({
               name: hole.name, kind: hole.kind, body,
               clade: classifyCaseClade({ name: hole.name, kind: hole.kind, body }, hole.symbol),
@@ -1054,6 +1122,16 @@ export async function runTier1Job(opts: {
               if (!trialParts.cases.some(c => caseNamesMatch(c.name, fc.name))) {
                 trialParts.cases.push(fc);
                 emit('ir', feature.id, `case "${fc.name}" filled by model`);
+                // SET 65 — grammar attribution on the accepted winner only.
+                if (grammarSk) {
+                  if (grammarBodies.has(fc.body)) {
+                    metrics.grammarConformant++;
+                    emit('ir', feature.id, formatGrammarConform(fc.name, grammarSk.invariant));
+                  } else {
+                    metrics.grammarFallbacks++;
+                    emit('ir', feature.id, formatGrammarFallback(fc.name));
+                  }
+                }
               }
             }
             // SET 60 — per-case cross-candidate salvage: a losing candidate's
@@ -1878,10 +1956,31 @@ export async function runTier1Job(opts: {
     });
     emit('build', feature.id, buildSb.logLine);
     metrics.superbufferDraws++;
-    const files = await opts.llm.generateImplementation(spec, feature, frozen, depContext, {
+    let files = await opts.llm.generateImplementation(spec, feature, frozen, depContext, {
       context: formatSuperbufferForPrompt(buildSb),
       purpose: `build: ${feature.files.join(', ')}`,
     });
+    // SET 65 — shell-locked codegen (flagged): the frame (header + export
+    // declaration heads) is emitted deterministically from the stub; the
+    // draw contributes function bodies only. Duplicate decls and top-level
+    // parse poison are structurally impossible in a locked file.
+    if (gates.shellLock) {
+      files = files.map(f => {
+        const stub = feature.stubs.find(s => s.path === f.path);
+        if (!stub) return f;
+        const frame = buildFileFrame(stub);
+        if (!frame) return f; // no function exports — not lockable
+        const locked = lockDrawToFrame(frame, f.content);
+        if (locked.missing.length) {
+          metrics.shellLockFallbacks++;
+          emit('build', feature.id, formatShellLockFallback(f.path, locked.missing));
+        } else {
+          metrics.shellLockApplied++;
+          emit('build', feature.id, formatShellLock(f.path, frame.slots.length));
+        }
+        return { ...f, content: locked.content };
+      });
+    }
     const violations = boundaryViolations(files, feature);
     if (violations.length) {
       // Enforce the write boundary deterministically: drop out-of-boundary files.
@@ -3885,14 +3984,24 @@ export async function runTier1Job(opts: {
     }),
     ...formatClassKeyCoverageRule(coverageRows),
   ]);
-  if (deferred.length) {
+  // SET 69 — split hits are NOT losses: the binding was excised and the
+  // behavioral invariant stayed in the plan. They are disclosed on the
+  // deferred ledger but never counted as excluded prompt items.
+  const excludedHits = deferred.filter(d => !d.behavioralSplit);
+  if (excludedHits.length) {
     // SET 37g / 44 — capability exclusion (not a later revisit / tier promise).
-    for (const d of deferred) {
+    for (const d of excludedHits) {
       problems.push(formatPermanentDeferral(d.capability));
     }
-    const caps = [...new Set(deferred.map(d => d.capability))].sort().join(', ');
+    const caps = [...new Set(excludedHits.map(d => d.capability))].sort().join(', ');
     problems.push(
-      `${deferred.length} prompt items excluded (capabilities: ${caps}) — see TRACEABILITY.md`,
+      `${excludedHits.length} prompt items excluded (capabilities: ${caps}) — see TRACEABILITY.md`,
+    );
+  }
+  const splitHits = deferred.filter(d => d.behavioralSplit);
+  if (splitHits.length) {
+    problems.push(
+      `${splitHits.length} infra binding${splitHits.length === 1 ? '' : 's'} excised (behavioral invariants kept under simulated dependencies) — see TRACEABILITY.md`,
     );
   }
   return {
