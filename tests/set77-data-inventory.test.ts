@@ -177,3 +177,66 @@ describe('SET 79 — the BUILD metric measures the build', () => {
     }).scoreBuild).toBeCloseTo(0.3);
   });
 });
+
+describe('SET 80/81 — node-compliant repair + readable epochs', () => {
+  it('the schema is DERIVED from stubs + the frozen contract, never drawn', async () => {
+    const { buildNodeSchema, formatNodeSchema } = await import('../src/tier1/nodeRepair');
+    const feature = {
+      id: 'F1', name: 'add', files: ['src/adder.ts'],
+      exports: [{ file: 'src/adder.ts', symbol: 'add' }],
+      stubs: [{ path: 'src/adder.ts', content: 'export function add(a: number, b: number): number { throw new Error("stub"); }' }],
+    } as unknown as import('../src/core/types').FeatureNode;
+    const parts = { imports: [], cases: [{ name: 'sums', kind: 'behavior' as const, body: 'expect(add(2, 3)).toBe(5);' }] };
+    const schema = buildNodeSchema(feature, parts, [{ path: 'src/util.ts', content: '' }]);
+    expect(schema.signatures).toEqual(['add(a: number, b: number): number']);
+    expect(schema.behaviors[0]).toEqual({ name: 'sums', assertion: 'expect(add(2, 3)).toBe(5);' });
+    const text = formatNodeSchema(schema);
+    expect(text).toContain('signatures are FIXED');
+    expect(text).toContain('Required behaviors, as the frozen contract states them');
+  });
+
+  it('the dossier supplies node + schema + all three substrata with a repair-in-place order', async () => {
+    const { buildNodeRepairDossier, buildNodeSchema } = await import('../src/tier1/nodeRepair');
+    const feature = {
+      id: 'F1', name: 'add', files: ['src/adder.ts'],
+      exports: [{ file: 'src/adder.ts', symbol: 'add' }],
+      stubs: [{ path: 'src/adder.ts', content: 'export function add(a: number, b: number): number { throw new Error("stub"); }' }],
+    } as unknown as import('../src/core/types').FeatureNode;
+    const d = buildNodeRepairDossier({
+      schema: buildNodeSchema(feature, null, []),
+      source: DEAD_BODY,
+      focusSymbols: ['add'],
+      substrate: 'classified as assertion|toBe',
+      ledger: 'N0007 [error F1 assertion|toBe] expected 5',
+      supercache: 'Shapes already tried and DEAD',
+      findings: 'expected 5, received -1',
+    });
+    expect(d.whole).toBe(true);
+    expect(d.text).toContain('REPAIR THIS NODE SO THAT IT COMPLIES WITH THE SCHEMA');
+    expect(d.text).toContain('You are editing an existing artifact, not writing a new one');
+    expect(d.text).toContain(DEAD_BODY);          // the node itself
+    expect(d.text).toContain('SUBSTRATE');        // deterministic substrate
+    expect(d.text).toContain('SUPERGIT');         // causal history
+    expect(d.text).toContain('SUPERCACHE');       // run + cross-run memory
+  });
+
+  it('an oversized node is excerpted to the declarations under repair, not truncated blindly', async () => {
+    const { formatNodeUnderRepair } = await import('../src/tier1/nodeRepair');
+    const big = `export function other() {\n${'  const pad = 1;\n'.repeat(400)}}\n`
+      + 'export function add(a: number, b: number): number { return a - b; }\n';
+    const out = formatNodeUnderRepair(big, 'src/adder.ts', ['add']);
+    expect(out).toContain('excerpted');
+    expect(out).toContain('return a - b;');
+    expect(out).not.toContain('const pad = 1;');
+  });
+
+  it('feature epochs close with successful/total and tone by outcome', async () => {
+    const { t1EventToneCss } = await import('../src/tier1/eventTone');
+    const all = t1EventToneCss({ phase: 'auth', message: 'epoch closed: 5/5 cases passing' });
+    const some = t1EventToneCss({ phase: 'auth', message: 'epoch closed: 3/5 cases passing — 2 still failing after 4 passes' });
+    const none = t1EventToneCss({ phase: 'auth', message: 'epoch closed: 0/5 cases passing — 5 still failing after 8 passes' });
+    expect(some).toMatch(/friction/);   // dark orange
+    expect(all).not.toBe(some);
+    expect(none).not.toBe(some);
+  });
+});

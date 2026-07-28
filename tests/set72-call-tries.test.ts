@@ -87,7 +87,8 @@ describe('SET 72 — 3 tries per LLM call', () => {
     expect(buildTemps.length).toBe(3);
     expect(msgs.some(m => /build draw yielded 0 accepted files — retry [23]\/3/.test(m))).toBe(true);
     expect(msgs.some(m => /build-failed:/.test(m))).toBe(false);
-    expect(msgs.some(m => /^built 1\/1 owned files$/.test(m))).toBe(true);
+    // SET 81 — build lines state the node's place in the shipment, not "1/1 file".
+    expect(msgs.some(m => /^node 1 of 1 built — add \(src\/adder\.ts\)$/.test(m))).toBe(true);
     expect(res.problems).toEqual([]);
   });
 

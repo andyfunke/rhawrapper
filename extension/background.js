@@ -636,6 +636,7 @@ const REPORT_COUNTER_KEYS = [
   'judgmentGates', 'judgmentOperator', 'judgmentLlm', 'judgmentDropped',
   'watcherSyntheses', 'watcherReadings', 'watcherObservations',
   'metaWatcherSyntheses', 'metaWatcherReadings',
+  'nodeRepairDraws', 'nodeRepairWins',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',

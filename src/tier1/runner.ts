@@ -68,6 +68,11 @@ import {
 } from './shellLock';
 import { Tier1Supergit, formatSupergitSummary } from './supergit';
 import {
+  buildNodeRepairDossier,
+  buildNodeSchema,
+  formatNodeRepairEvent,
+} from './nodeRepair';
+import {
   buildEpochDigest,
   formatUnionPage,
   formatWatchEvent,
@@ -365,6 +370,9 @@ export interface Tier1Metrics {
   /** SET 76 — the meta-watcher over the cross-run candidate cache. */
   metaWatcherSyntheses: number;
   metaWatcherReadings: number;
+  /** SET 80 — repairs that saw the actual node + its schema (repair-in-place). */
+  nodeRepairDraws: number;
+  nodeRepairWins: number;
   /** SET 68 — judgment gates: total fired, rulings by source, drops. */
   judgmentGates: number;
   judgmentOperator: number;
@@ -561,6 +569,7 @@ export async function runTier1Job(opts: {
     judgmentGates: 0, judgmentOperator: 0, judgmentLlm: 0, judgmentDropped: 0,
     watcherSyntheses: 0, watcherReadings: 0, watcherObservations: 0,
     metaWatcherSyntheses: 0, metaWatcherReadings: 0,
+    nodeRepairDraws: 0, nodeRepairWins: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
@@ -2430,7 +2439,16 @@ await opts.onPhaseGate?.('ir-contract');
         summary: `build: ${nBuilt}/${feature.files.length} owned files`,
       });
     }
-    emit('build', feature.id, `built ${feature.files.filter(p => built.has(p)).length}/${feature.files.length} owned files`);
+    // SET 81 — "built 1/1 owned files" says nothing (Andy). State the node's
+    // position in the shipment: which node of how many, and what it produced.
+    {
+      const nBuilt = feature.files.filter(p => built.has(p)).length;
+      const idx = ordered.findIndex(f => f.id === feature.id) + 1;
+      emit('build', feature.id,
+        nBuilt === feature.files.length
+          ? `node ${idx} of ${ordered.length} built — ${feature.name} (${feature.files.join(', ')})`
+          : `node ${idx} of ${ordered.length} INCOMPLETE — ${nBuilt} of ${feature.files.length} files accepted for ${feature.name}`);
+    }
   }
 
   // SET 40f — RHA requires a built artifact. Features with 0/N owned builds
@@ -3698,7 +3716,49 @@ await opts.onPhaseGate?.('ir-contract');
             l2Loops.set(focusKey, l2Used + 1);
             const l2Temp = L2_TEMPS[l2Used]!;
             const preScoreL2 = Math.max(0, lastTotal - errs.length);
-            const dossier = [
+            // SET 80 — NODE-COMPLIANT REPAIR on the first L2 loop: the node
+            // itself, its derived schema, and all three substrata, with an
+            // explicit instruction to repair IN PLACE. Loops 2–3 keep the
+            // exhibit-framed rewrite-from-contract form, so anti-anchoring
+            // remains available when editing in place fails.
+            const ownedNode = feature.files
+              .map(fp => built.get(fp))
+              .find((f): f is GeneratedFile => f != null);
+            const nodeCompliant = l2Used === 0 && !!ownedNode;
+            let nodeDossier: ReturnType<typeof buildNodeRepairDossier> | null = null;
+            if (nodeCompliant && ownedNode) {
+              const nodeSchema = buildNodeSchema(feature, parts, depContextOf(feature));
+              const focusSymbols = [
+                ...new Set([
+                  ...focusErrs.map(e => e.cls?.detail.symbol).filter((x): x is string => !!x),
+                  ...feature.exports.map(x => x.symbol),
+                ]),
+              ];
+              nodeDossier = buildNodeRepairDossier({
+                schema: nodeSchema,
+                source: ownedNode.content,
+                focusSymbols,
+                substrate: [
+                  `classified as ${focusKey} (${focus[0]?.kind ?? 'unknown'}, stratum ${focus[0]?.stratum ?? 'uncataloged'})`,
+                  oracleHint,
+                  idioms,
+                ].filter(Boolean).join('\n'),
+                ledger: (() => {
+                  const anchorNode = errorNodeByFeature.get(feature.id) ?? supergit.lastNodeFor(feature.id);
+                  return anchorNode ? supergit.lineage(anchorNode, 6).join('\n') : '';
+                })(),
+                supercache: [superbufferBlock, metaRepair ?? ''].filter(Boolean).join('\n\n'),
+                findings: [
+                  ...assertionDiffs,
+                  ...focusErrs.map(e => e.message.split('\n')[0] ?? ''),
+                  ...intentAddenda.map(t => `licensed intent addendum: ${t}`),
+                ].filter(Boolean).join('\n'),
+              });
+              metrics.nodeRepairDraws++;
+              emit('rha', feature.id,
+                formatNodeRepairEvent(ownedNode.path, nodeDossier.whole, focusSymbols));
+            }
+            const dossier = nodeDossier ? nodeDossier.text : [
               'L2 procedure dossier — schema-guided interpretation. Execute the playbook below against the finding; do not ideate beyond it.',
               `bug schema: classKey=${focusKey}; kind=${focus[0]?.kind ?? 'unknown'}; stratum=${focus[0]?.stratum ?? '(uncataloged)'}${focus[0]?.templateId ? `; template=${focus[0].templateId}` : ''}`,
               oracleHint,
@@ -3721,7 +3781,8 @@ await opts.onPhaseGate?.('ir-contract');
               findings: findingsOf(focusErrs),
               parallelInstances: [],
               frozenTest: frozen!,
-              ownedFiles: [],
+              // SET 80 — the node IS supplied on the node-compliant loop.
+              ownedFiles: nodeCompliant && ownedNode ? [ownedNode] : [],
               dependencyContext: depContextOf(feature),
               failureOutput: dossier,
               attempt: pass,
@@ -3774,6 +3835,7 @@ await opts.onPhaseGate?.('ir-contract');
                 await applyFiles(fresh, { vet: true, label: 'L2 winner' });
                 metrics.l2Wins++;
                 metrics.fixesL2++;
+                if (nodeCompliant) metrics.nodeRepairWins++;
                 // SET 74 — supergit: repair node, caused by the finding.
                 supergit.recordNode({
                   type: 'repair', featureId: feature.id,
@@ -4299,6 +4361,18 @@ await opts.onPhaseGate?.('ir-contract');
         } else {
           remainingBugKeys.add(`${feature.id}|${e.name}`);
         }
+      }
+      // SET 81 — every feature epoch closes with an explicit verdict in
+      // successful/total terms (Andy), so the log has a readable boundary
+      // between nodes instead of trailing off into the next one's events.
+      {
+        const failing = outcome.errors.length;
+        const total = Math.max(lastTotal, failing);
+        const passing = Math.max(0, total - failing);
+        emit('auth', feature.id,
+          `epoch closed: ${passing}/${total} cases passing`
+          + (failing ? ` — ${failing} still failing after ${outcome.passes} pass${outcome.passes === 1 ? '' : 'es'}` : '')
+          + (parked.has(feature.id) ? ' (parked: crash unattributed)' : ''));
       }
       if (parked.has(feature.id)) {
         // crash|unattributed already recorded

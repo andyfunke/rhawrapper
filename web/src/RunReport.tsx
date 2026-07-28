@@ -52,6 +52,8 @@ export interface RunReportMetrics {
   watcherReadings?: number;
   metaWatcherSyntheses?: number;
   metaWatcherReadings?: number;
+  nodeRepairDraws?: number;
+  nodeRepairWins?: number;
   watcherObservations?: number;
   errorsTotal?: number;
   errorsParse?: number;
@@ -258,6 +260,11 @@ export function RunReport({ metrics, costUsd }: {
           <Row
             label="watcher (syntheses / readings / observations)"
             value={`${fmt(m.watcherSyntheses)} / ${fmt(m.watcherReadings)} / ${fmt(m.watcherObservations)}`}
+          />
+          <Row
+            label="node-compliant repairs (attempted / accepted)"
+            value={`${fmt(m.nodeRepairDraws)} / ${fmt(m.nodeRepairWins)}`}
+            tone={nz(m.nodeRepairWins) > 0 ? 'ok' : undefined}
           />
           <Row
             label="meta-watcher (syntheses / readings)"

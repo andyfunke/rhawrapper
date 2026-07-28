@@ -78,7 +78,7 @@ describe('prompt purity (fresh-only)', () => {
     expect(prompt).not.toContain(SENTINEL);
   });
 
-  it('rhaUser withholds ownedFiles broken impl', () => {
+  it('rhaUser withholds the broken impl when NO ownedFiles are supplied (entropy reset)', () => {
     const f = feature('F1');
     const input: RepairInput = {
       spec: { title: 't', prompt: 'p', features: [f] },
@@ -98,8 +98,38 @@ describe('prompt purity (fresh-only)', () => {
       attempt: 1,
       lineage: [],
     };
-    const prompt = rhaUser(input);
+    // The reset path: caller supplies nothing, prompt shows nothing.
+    const prompt = rhaUser({ ...input, ownedFiles: [] });
     expect(prompt).not.toContain(SENTINEL);
     expect(prompt).not.toContain('Current owned files');
+    expect(prompt).toContain('fresh from the frozen contract');
+  });
+
+  /**
+   * SET 80 — the purity invariant is CALLER-CONTROLLED, not absolute. A
+   * targeted repair supplies the node deliberately and asks for an edit;
+   * withholding it there forced the model to re-derive working code.
+   */
+  it('rhaUser SHOWS the node when ownedFiles are supplied (repair-in-place)', () => {
+    const f = feature('F1');
+    const input: RepairInput = {
+      spec: { title: 't', prompt: 'p', features: [f] },
+      feature: f,
+      findings: [{
+        featureId: 'F1', bugClass: 'test-failure', file: 'src/f1.ts', line: 1, message: 'expected 1',
+      }],
+      parallelInstances: [],
+      frozenTest: 'describe("x", () => { it("y", () => {}); });',
+      ownedFiles: [{ path: 'src/f1.ts', content: SENTINEL }],
+      dependencyContext: [],
+      failureOutput: 'fail',
+      attempt: 1,
+      lineage: [],
+    };
+    const prompt = rhaUser(input);
+    expect(prompt).toContain(SENTINEL);
+    expect(prompt).toContain('this is the node you are repairing');
+    expect(prompt).toContain('Keep every exported signature');
+    expect(prompt).not.toContain('fresh from the frozen contract');
   });
 });

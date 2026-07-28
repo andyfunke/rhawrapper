@@ -86,10 +86,16 @@ describe('SET 64 — L2 rung + corpse + attribution', () => {
     expect(allMsgs.some(m => /^repair pass \d+:/.test(m))).toBe(false);
     // The one repair call was the L2 procedure draw with the full dossier.
     expect(purposes[0]).toMatch(/^L2 procedure: assertion/);
-    expect(dossiers[0]).toContain('L2 procedure dossier');
-    expect(dossiers[0]).toContain('flawed exhibit');
-    expect(dossiers[0]).toContain('return a - b;'); // 64c — the defective node
-    expect(dossiers[0]).toContain('add(2, 3) → -1'); // 64d — observed value
+    // SET 80 — the FIRST L2 loop is now node-compliant repair: schema + the
+    // node itself + all three substrata, with a repair-in-place instruction.
+    expect(dossiers[0]).toContain('REPAIR THIS NODE SO THAT IT COMPLIES WITH THE SCHEMA');
+    expect(dossiers[0]).toContain('SCHEMA — the node at src/adder.ts');
+    expect(dossiers[0]).toContain('NODE UNDER REPAIR');
+    expect(dossiers[0]).toContain('return a - b;'); // the actual node, in full
+    expect(dossiers[0]).toContain('SUPERGIT');
+    expect(dossiers[0]).toContain('SUPERCACHE');
+    expect(dossiers[0]).toContain('SUBSTRATE');
+    expect(res.metrics.nodeRepairDraws).toBeGreaterThanOrEqual(1);
     // Event narrative + metaSb record.
     const msgs = res.log.map(e => e.message);
     expect(msgs.some(m => /^L2 procedure loop 1\/3 \[assertion/.test(m))).toBe(true);

@@ -355,12 +355,25 @@ export function rhaUser(input: RepairInput): string {
     '```ts',
     input.frozenTest,
     '```',
-    // Deliberately NO current ownedFiles / broken impl — fresh from frozen contract.
+    // SET 80 — REPAIR-IN-PLACE vs REGENERATE, decided by the caller.
+    // Historically this prompt ALWAYS withheld the current implementation
+    // ("fresh from frozen contract") to prevent anchoring on a poisoned
+    // basin. That is correct for an entropy reset, and wrong for a targeted
+    // repair: it forced the model to re-derive everything that already
+    // worked. When the caller supplies `ownedFiles`, the node is shown and
+    // the instruction becomes repair-in-place; when it does not, the old
+    // rewrite-from-contract behavior is unchanged.
+    input.ownedFiles.length
+      ? `\nCURRENT IMPLEMENTATION — this is the node you are repairing (edit it; preserve what already satisfies the contract):`
+      : ``,
+    ...input.ownedFiles.map(f => `--- ${f.path} ---\n${f.content}`),
     input.dependencyContext.length ? `\nDependency files (read-only context):` : ``,
     ...input.dependencyContext.map(d => `--- ${d.path} ---\n${d.content}`),
     tabu ? `\nTABU — oracle facts from discarded attempts (error messages only; old code withheld):\n${tabu}` : ``,
     ``,
-    `Produce the implementation files fresh from the frozen contract.`,
+    input.ownedFiles.length
+      ? `Return the COMPLETE repaired file(s). Keep every exported signature. Change only what the findings require.`
+      : `Produce the implementation files fresh from the frozen contract.`,
   ].join('\n');
 }
 

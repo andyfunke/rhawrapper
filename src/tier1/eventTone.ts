@@ -293,6 +293,16 @@ export function classifyEventKind(input: {
   if (/^case-relay: case ".*" final drop/.test(m)) return 'case-final-drop';
   if (/^case-relay: /.test(m)) return 'case-relay-op';
   if (/^born-red: \d+ throw-expecting case\(s\) retained/.test(m)) return 'templated';
+  // SET 81 — every FAILURE reads dark orange (Andy). A substrate miss, a
+  // no-handler, and a cataloged-but-unfixed class are all "we did not repair
+  // this", which is friction, not neutral operational news.
+  if (/^substrate: .* → (cataloged|no-handler|catalog-drift)/.test(m)) return 'partial-passing';
+  if (/^catalog-drift: /.test(m)) return 'partial-passing';
+  if (/^epoch closed: .*\b0\/\d+ cases passing/.test(m)) return 'dropped';
+  if (/^epoch closed: /.test(m)) {
+    const f = /(\d+)\/(\d+) cases passing/.exec(m);
+    return f && f[1] === f[2] ? 'converged' : 'partial-passing';
+  }
   // SET 74/75 — ledger + watcher: bookkeeping, never a claim about health.
   if (/^supergit: \d+ ledger nodes/.test(m)) return 'evidence';
   if (/^watcher (synthesis )?@ /.test(m)) return 'evidence';
