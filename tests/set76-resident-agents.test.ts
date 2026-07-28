@@ -182,7 +182,8 @@ describe('SET 76d — the meta-watcher', () => {
     const page = formatMetaPage(d, r);
     expect(page).toContain('OBSERVATION ONLY');
     expect(page).toContain('do not repeat exhausted shapes');
-    expect(page).toContain('NEVER won');
+    // SET 77 — the page states what never-solved MEANS, and shows shapes.
+    expect(page).toContain('NEVER solved in 3 draws across all runs');
     expect(page.length).toBeLessThanOrEqual(1200);
     // No engine at all → the digest still carries the evidence.
     expect(formatMetaPage(d, null)).toContain('Metasupercache —');

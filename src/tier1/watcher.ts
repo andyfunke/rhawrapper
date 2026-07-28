@@ -153,28 +153,50 @@ export function formatDigest(d: EpochDigest): string {
   if (d.nodeTrail.length) {
     lines.push(`This node's trail (newest first):`, ...d.nodeTrail.map(t => `  ${t}`));
   }
-  lines.push(...[
-    `Repair layer mix: L1(mechanical)=${d.layerMix.L1} L2(schema-guided)=${d.layerMix.L2} L3(free-permutation)=${d.layerMix.L3} L4(entropy-reset)=${d.layerMix.L4}`,
-  ]);
+  // SET 77 — decipherable: a bare `L1=3 L2=1` says nothing about whether the
+  // run is healing cheaply or burning entropy. State the share and its meaning.
+  {
+    const mix = d.layerMix;
+    const total = mix.L1 + mix.L2 + mix.L3 + mix.L4;
+    if (total === 0) {
+      lines.push('No repairs have been accepted yet.');
+    } else {
+      const share = (n: number) => `${n} of ${total}`;
+      lines.push(
+        `Repairs accepted so far: ${share(mix.L1)} were deterministic substrate fixes costing no tokens, `
+        + `${share(mix.L2)} came from schema-guided draws, `
+        + `${share(mix.L3)} from free permutation batches, and `
+        + `${share(mix.L4)} required discarding the implementation entirely (entropy reset).`
+        + (mix.L4 > mix.L1
+          ? ' Whole-file rewrites outnumber mechanical fixes — the substrate is not catching this run.'
+          : ''),
+      );
+    }
+  }
   if (d.recurringClasses.length) {
-    lines.push('Recurring failure classes: '
-      + d.recurringClasses.map(c => `${c.classKey}×${c.count}`).join(', '));
+    lines.push('Failure classes seen, by number of separate sightings: '
+      + d.recurringClasses.map(c => `${c.classKey} (${c.count})`).join(', ')
+      + '.');
   }
   if (d.oscillating.length) {
-    lines.push('Oscillating (healed then returned): '
-      + d.oscillating.map(o => `${o.classKey} (${o.heals} heals / ${o.recurrences} sightings)`).join(', '));
+    for (const o of d.oscillating) {
+      lines.push(`${o.classKey} was repaired ${o.heals} time${o.heals === 1 ? '' : 's'} `
+        + `but has been seen ${o.recurrences} times — the fix is not holding.`);
+    }
   }
   if (d.hotDependencies.length) {
-    lines.push('Widest blast radius: '
-      + d.hotDependencies.map(h => `${h.featureId}→${h.downstream}`).join(', '));
+    lines.push('Blast radius: '
+      + d.hotDependencies.map(h => `changing ${h.featureId} affects ${h.downstream} dependent node${h.downstream === 1 ? '' : 's'}`).join('; ')
+      + '.');
   }
   if (d.unhealed.length) {
-    lines.push('Still open: '
-      + d.unhealed.map(u => `${u.featureId}/${u.classKey}`).join(', '));
+    lines.push(`Still failing with no repair recorded: `
+      + d.unhealed.map(u => `${u.featureId} (${u.classKey})`).join(', ') + '.');
   }
   if (d.artifact.length) {
-    lines.push('Artifact: '
-      + d.artifact.map(a => `${a.path}(${a.bytes}b: ${a.exports.join(',') || 'no exports'})`).join('; '));
+    lines.push('Artifact as it stands: '
+      + d.artifact.map(a => `${a.path} is ${a.bytes} bytes and exports ${a.exports.length ? a.exports.join(', ') : 'NOTHING'}`).join('; ')
+      + '.');
   }
   return lines.join('\n');
 }

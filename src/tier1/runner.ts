@@ -1321,7 +1321,7 @@ export async function runTier1Job(opts: {
               layer: 'fill', temp, score, findings,
               parseStatus: score > 0 ? 'parsed' : 'unparseable',
               hash: fillHash,
-              diffVsIncumbent: drawnBodies.slice(0, 512),
+              body: drawnBodies.slice(0, 400),
             });
           }
           // SET 76 — authenticate, then STOP (Andy: "stop looping once
@@ -3746,6 +3746,9 @@ await opts.onPhaseGate?.('ir-contract');
                 parseStatus: r.crashed ? 'crashed' : 'parsed',
                 hash: h,
                 exhibitHash: exhibit?.hash,
+                // SET 77 — the shape itself, not just its score.
+                body: fresh.filter(f => feature.files.includes(f.path))
+                  .map(f => f.content).join('\n').slice(0, 400),
               });
               if (focusGone || isStrictImprovement(score, preScoreL2)) {
                 restoreL2();
@@ -4066,6 +4069,8 @@ await opts.onPhaseGate?.('ir-contract');
                   : 'parsed',
                 hash: l3Hash,
                 exhibitHash: exhibit?.hash,
+                body: fresh.filter(f => feature.files.includes(f.path))
+                  .map(f => f.content).join('\n').slice(0, 400),
               });
             }
             // SET 20d — incumbent + all K candidates share crash signature → external fault.
@@ -4218,6 +4223,8 @@ await opts.onPhaseGate?.('ir-contract');
                 layer: 'L4', temp: resetTemp, score: 0, findings: errs.length,
                 parseStatus: 'parsed',
                 hash: resetHash,
+                body: fresh.filter(f => feature.files.includes(f.path))
+                  .map(f => f.content).join('\n').slice(0, 400),
               });
               // SET 36c / 47a — full vet gate; GATE_UNAVAILABLE fails OPEN.
               const owned = fresh.filter(f => feature.files.includes(f.path));
@@ -4602,6 +4609,17 @@ await opts.onPhaseGate?.('ir-contract');
   for (const cand of promoteLessonsToHandlerCandidates(healedInstances)) {
     emit('done', null,
       `handler-candidate: ${cand.classKey} support=${cand.support} shape="${cand.editShape}"`);
+    // SET 77 — the before→after FIXTURES were assembled and then read by
+    // nothing: a promotion candidate nobody can inspect cannot be promoted.
+    // One worked example, verbatim, so the shape is judgeable.
+    const fx = cand.fixtures[0];
+    if (fx) {
+      noteEvidence('done', null, [
+        `handler-candidate fixture [${cand.classKey}] — this transform, seen ${cand.support}×:`,
+        `  before: ${fx.before.replace(/\s+/g, ' ').slice(0, 160)}`,
+        `  after:  ${fx.after.replace(/\s+/g, ' ').slice(0, 160)}`,
+      ]);
+    }
   }
   // SET 43f — driving metric + standing classKey coverage rule.
   const coverageRows = [...classKeySightings.entries()].map(([classKey, row]) => {

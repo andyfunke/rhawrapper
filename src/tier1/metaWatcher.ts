@@ -35,6 +35,19 @@ export interface MetaDigest {
   temps: { temp: number; draws: number; meanScore: number }[];
   /** Classes with many draws and zero wins — the never-cracked set. */
   intractable: string[];
+  /**
+   * SET 77 — the SHAPES themselves. A cache that reports "3 draws, never won"
+   * tells the next draw nothing it can act on; the dead bodies do. Verbatim
+   * excerpts, labeled with why they died.
+   */
+  deadShapes: { classKey: string; why: string; body: string }[];
+  /** Shapes that actually won, for the same reason in reverse. */
+  winningShapes: { classKey: string; body: string }[];
+  /**
+   * SET 77 — exhibit clustering: N failed draws that all saw the SAME
+   * defective node. High counts mean the node is the problem, not the draws.
+   */
+  stuckNodes: { exhibitHash: string; failedDraws: number; classKey: string }[];
 }
 
 /** Digest the cross-run candidate memory. Pure; 0 tokens. */
@@ -70,10 +83,47 @@ export function buildMetaDigest(records: readonly MetaCandidateRecord[]): MetaDi
     .sort((a, b) => b.draws - a.draws || a.classKey.localeCompare(b.classKey))
     .slice(0, 12);
 
+  // SET 77 — carry the bodies out, deduped by shape, most recent first.
+  const deadShapes: MetaDigest['deadShapes'] = [];
+  const winningShapes: MetaDigest['winningShapes'] = [];
+  const seenDead = new Set<string>();
+  const seenWon = new Set<string>();
+  for (const r of [...records].reverse()) {
+    if (!r.body || !r.body.trim()) continue;
+    const won = r.findings === 0 && r.score > 0;
+    if (won && winningShapes.length < 3 && !seenWon.has(r.hash)) {
+      seenWon.add(r.hash);
+      winningShapes.push({ classKey: r.classKey, body: r.body.slice(0, 240) });
+    } else if (!won && deadShapes.length < 4 && !seenDead.has(r.hash)) {
+      seenDead.add(r.hash);
+      const why = r.parseStatus !== 'parsed'
+        ? `did not ${r.parseStatus === 'crashed' ? 'run' : 'parse'}`
+        : `left ${r.findings} finding${r.findings === 1 ? '' : 's'} unfixed`;
+      deadShapes.push({ classKey: r.classKey, why, body: r.body.slice(0, 240) });
+    }
+  }
+  // Exhibit clustering: same defective node, many dead draws.
+  const byExhibit = new Map<string, { failed: number; classKey: string }>();
+  for (const r of records) {
+    if (!r.exhibitHash) continue;
+    if (r.findings === 0 && r.score > 0) continue;
+    const e = byExhibit.get(r.exhibitHash) ?? { failed: 0, classKey: r.classKey };
+    e.failed++;
+    byExhibit.set(r.exhibitHash, e);
+  }
+  const stuckNodes = [...byExhibit.entries()]
+    .filter(([, v]) => v.failed >= 3)
+    .map(([exhibitHash, v]) => ({ exhibitHash, failedDraws: v.failed, classKey: v.classKey }))
+    .sort((a, b) => b.failedDraws - a.failedDraws)
+    .slice(0, 4);
+
   return {
     records: records.length,
     corpses: hashes.size,
     classes,
+    deadShapes,
+    winningShapes,
+    stuckNodes,
     layers: [...byLayer.entries()]
       .map(([layer, v]) => ({ layer, draws: v.draws, parsed: v.parsed }))
       .sort((a, b) => a.layer.localeCompare(b.layer)),
@@ -85,22 +135,39 @@ export function buildMetaDigest(records: readonly MetaCandidateRecord[]): MetaDi
 }
 
 export function formatMetaDigest(d: MetaDigest): string {
+  // SET 77 — every number states its denominator and what it MEANS. A bare
+  // `meanScore 0.67` or `trope: 50` is unreadable and therefore unusable.
   const lines = [
-    `Metasupercache — ${d.records} recorded draws across runs, ${d.corpses} distinct shapes.`,
+    `Metasupercache — ${d.records} draws recorded across runs; ${d.corpses} were distinct shapes`
+    + (d.records > d.corpses ? ` (${d.records - d.corpses} were exact repeats already rejected without execution).` : '.'),
   ];
-  if (d.layers.length) {
-    lines.push('By layer: ' + d.layers.map(l => `${l.layer} ${l.draws} draws (${l.parsed} parsed)`).join(', '));
+  for (const l of d.layers) {
+    const failed = l.draws - l.parsed;
+    lines.push(`Layer ${l.layer}: ${l.draws} draw${l.draws === 1 ? '' : 's'}, `
+      + `${l.parsed} produced runnable code`
+      + (failed > 0 ? ` and ${failed} did not parse or crashed.` : '.'));
   }
-  if (d.temps.length) {
-    lines.push('By temperature: ' + d.temps.map(t => `t=${t.temp} ${t.draws} draws, mean score ${t.meanScore}`).join('; '));
+  for (const t of d.temps) {
+    lines.push(`At temperature ${t.temp}: ${t.draws} draw${t.draws === 1 ? '' : 's'}, `
+      + `averaging ${t.meanScore} passing assertion${t.meanScore === 1 ? '' : 's'} per draw`
+      + (t.meanScore === 0 ? ' — this temperature has never produced a passing draw.' : '.'));
   }
-  if (d.classes.length) {
-    lines.push('By class: ' + d.classes
-      .map(c => `${c.classKey} ${c.draws} draws${c.everWon ? `, best ${c.bestScore}@t=${c.bestTemp}` : ', NEVER won'}`)
-      .join('; '));
+  for (const c of d.classes.slice(0, 6)) {
+    lines.push(c.everWon
+      ? `Class ${c.classKey}: solved — best result ${c.bestScore} passing at temperature ${c.bestTemp}, after ${c.draws} draw${c.draws === 1 ? '' : 's'}.`
+      : `Class ${c.classKey}: NEVER solved in ${c.draws} draw${c.draws === 1 ? '' : 's'} across all runs.`);
   }
-  if (d.intractable.length) {
-    lines.push(`Never cracked in ≥3 attempts: ${d.intractable.join(', ')}`);
+  for (const n of d.stuckNodes) {
+    lines.push(`${n.failedDraws} different draws against the SAME defective node all failed (${n.classKey})`
+      + ' — the node itself is the obstacle, not the draws.');
+  }
+  if (d.winningShapes.length) {
+    lines.push('Shapes that WORKED:');
+    for (const w of d.winningShapes) lines.push(`  [${w.classKey}] ${w.body.replace(/\s+/g, ' ')}`);
+  }
+  if (d.deadShapes.length) {
+    lines.push('Shapes already tried and DEAD (do not reproduce these):');
+    for (const x of d.deadShapes) lines.push(`  [${x.classKey}, ${x.why}] ${x.body.replace(/\s+/g, ' ')}`);
   }
   return lines.join('\n');
 }
@@ -151,7 +218,7 @@ export function formatMetaPage(d: MetaDigest, r: MetaReport | null): string {
     for (const e of r.exhausted) body.push(`Exhausted: ${e}`);
     for (const p of r.productive) body.push(`Productive: ${p}`);
   }
-  return `${head}\n${body.join('\n')}`.slice(0, 1200);
+  return `${head}\n${body.join('\n')}`.slice(0, 1800);
 }
 
 export function formatMetaWatchEvent(d: MetaDigest, r: MetaReport | null, read: boolean): string {

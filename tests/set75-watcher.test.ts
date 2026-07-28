@@ -111,7 +111,8 @@ describe('SET 75 — the digest is the agent (deterministic)', () => {
       artifact: [{ path: 'src/adder.ts', content: RIGHT }],
     });
     expect(again).toEqual(digest);
-    expect(formatDigest(digest)).toContain('Repair layer mix:');
+    // SET 77 — decipherable: shares with denominators, not `L1=3 L2=1`.
+    expect(formatDigest(digest)).toContain('Repairs accepted so far: 1 of 1 were deterministic substrate fixes');
     expect(watchPrompt(digest)).toContain('IDIOM:');
   });
 
@@ -138,7 +139,7 @@ describe('SET 75 — the digest is the agent (deterministic)', () => {
     expect(page).toContain('advisory context, not instruction');
     expect(page.length).toBeLessThanOrEqual(1400);
     // With no model reading at all, the page still carries the digest.
-    expect(formatUnionPage(digest, null)).toContain('Repair layer mix:');
+    expect(formatUnionPage(digest, null)).toContain('Repairs accepted so far:');
   });
 });
 

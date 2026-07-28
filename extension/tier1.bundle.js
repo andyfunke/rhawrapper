@@ -18789,7 +18789,17 @@ function Wf(e) {
 }
 function Gf(e) {
 	let t = [`Supergit state at "${e.epoch}"${e.featureId ? ` for ${e.featureId}` : ""} — ${e.nodes} ledger nodes.`];
-	return e.nodeTrail.length && t.push("This node's trail (newest first):", ...e.nodeTrail.map((e) => `  ${e}`)), t.push(`Repair layer mix: L1(mechanical)=${e.layerMix.L1} L2(schema-guided)=${e.layerMix.L2} L3(free-permutation)=${e.layerMix.L3} L4(entropy-reset)=${e.layerMix.L4}`), e.recurringClasses.length && t.push("Recurring failure classes: " + e.recurringClasses.map((e) => `${e.classKey}×${e.count}`).join(", ")), e.oscillating.length && t.push("Oscillating (healed then returned): " + e.oscillating.map((e) => `${e.classKey} (${e.heals} heals / ${e.recurrences} sightings)`).join(", ")), e.hotDependencies.length && t.push("Widest blast radius: " + e.hotDependencies.map((e) => `${e.featureId}→${e.downstream}`).join(", ")), e.unhealed.length && t.push("Still open: " + e.unhealed.map((e) => `${e.featureId}/${e.classKey}`).join(", ")), e.artifact.length && t.push("Artifact: " + e.artifact.map((e) => `${e.path}(${e.bytes}b: ${e.exports.join(",") || "no exports"})`).join("; ")), t.join("\n");
+	e.nodeTrail.length && t.push("This node's trail (newest first):", ...e.nodeTrail.map((e) => `  ${e}`));
+	{
+		let n = e.layerMix, r = n.L1 + n.L2 + n.L3 + n.L4;
+		if (r === 0) t.push("No repairs have been accepted yet.");
+		else {
+			let e = (e) => `${e} of ${r}`;
+			t.push(`Repairs accepted so far: ${e(n.L1)} were deterministic substrate fixes costing no tokens, ${e(n.L2)} came from schema-guided draws, ${e(n.L3)} from free permutation batches, and ${e(n.L4)} required discarding the implementation entirely (entropy reset).` + (n.L4 > n.L1 ? " Whole-file rewrites outnumber mechanical fixes — the substrate is not catching this run." : ""));
+		}
+	}
+	if (e.recurringClasses.length && t.push("Failure classes seen, by number of separate sightings: " + e.recurringClasses.map((e) => `${e.classKey} (${e.count})`).join(", ") + "."), e.oscillating.length) for (let n of e.oscillating) t.push(`${n.classKey} was repaired ${n.heals} time${n.heals === 1 ? "" : "s"} but has been seen ${n.recurrences} times — the fix is not holding.`);
+	return e.hotDependencies.length && t.push("Blast radius: " + e.hotDependencies.map((e) => `changing ${e.featureId} affects ${e.downstream} dependent node${e.downstream === 1 ? "" : "s"}`).join("; ") + "."), e.unhealed.length && t.push("Still failing with no repair recorded: " + e.unhealed.map((e) => `${e.featureId} (${e.classKey})`).join(", ") + "."), e.artifact.length && t.push("Artifact as it stands: " + e.artifact.map((e) => `${e.path} is ${e.bytes} bytes and exports ${e.exports.length ? e.exports.join(", ") : "NOTHING"}`).join("; ") + "."), t.join("\n");
 }
 function Kf(e) {
 	let t = /* @__PURE__ */ new Set(), n = 0;
@@ -18874,11 +18884,45 @@ function $f(e) {
 		bestScore: t.best,
 		everWon: t.won,
 		bestTemp: t.bestTemp
-	})).sort((e, t) => t.draws - e.draws || e.classKey.localeCompare(t.classKey)).slice(0, 12);
+	})).sort((e, t) => t.draws - e.draws || e.classKey.localeCompare(t.classKey)).slice(0, 12), o = [], s = [], c = /* @__PURE__ */ new Set(), l = /* @__PURE__ */ new Set();
+	for (let t of [...e].reverse()) {
+		if (!t.body || !t.body.trim()) continue;
+		let e = t.findings === 0 && t.score > 0;
+		if (e && s.length < 3 && !l.has(t.hash)) l.add(t.hash), s.push({
+			classKey: t.classKey,
+			body: t.body.slice(0, 240)
+		});
+		else if (!e && o.length < 4 && !c.has(t.hash)) {
+			c.add(t.hash);
+			let e = t.parseStatus === "parsed" ? `left ${t.findings} finding${t.findings === 1 ? "" : "s"} unfixed` : `did not ${t.parseStatus === "crashed" ? "run" : "parse"}`;
+			o.push({
+				classKey: t.classKey,
+				why: e,
+				body: t.body.slice(0, 240)
+			});
+		}
+	}
+	let u = /* @__PURE__ */ new Map();
+	for (let t of e) {
+		if (!t.exhibitHash || t.findings === 0 && t.score > 0) continue;
+		let e = u.get(t.exhibitHash) ?? {
+			failed: 0,
+			classKey: t.classKey
+		};
+		e.failed++, u.set(t.exhibitHash, e);
+	}
+	let d = [...u.entries()].filter(([, e]) => e.failed >= 3).map(([e, t]) => ({
+		exhibitHash: e,
+		failedDraws: t.failed,
+		classKey: t.classKey
+	})).sort((e, t) => t.failedDraws - e.failedDraws).slice(0, 4);
 	return {
 		records: e.length,
 		corpses: i.size,
 		classes: a,
+		deadShapes: o,
+		winningShapes: s,
+		stuckNodes: d,
 		layers: [...n.entries()].map(([e, t]) => ({
 			layer: e,
 			draws: t.draws,
@@ -18893,8 +18937,23 @@ function $f(e) {
 	};
 }
 function ep(e) {
-	let t = [`Metasupercache — ${e.records} recorded draws across runs, ${e.corpses} distinct shapes.`];
-	return e.layers.length && t.push("By layer: " + e.layers.map((e) => `${e.layer} ${e.draws} draws (${e.parsed} parsed)`).join(", ")), e.temps.length && t.push("By temperature: " + e.temps.map((e) => `t=${e.temp} ${e.draws} draws, mean score ${e.meanScore}`).join("; ")), e.classes.length && t.push("By class: " + e.classes.map((e) => `${e.classKey} ${e.draws} draws${e.everWon ? `, best ${e.bestScore}@t=${e.bestTemp}` : ", NEVER won"}`).join("; ")), e.intractable.length && t.push(`Never cracked in ≥3 attempts: ${e.intractable.join(", ")}`), t.join("\n");
+	let t = [`Metasupercache — ${e.records} draws recorded across runs; ${e.corpses} were distinct shapes` + (e.records > e.corpses ? ` (${e.records - e.corpses} were exact repeats already rejected without execution).` : ".")];
+	for (let n of e.layers) {
+		let e = n.draws - n.parsed;
+		t.push(`Layer ${n.layer}: ${n.draws} draw${n.draws === 1 ? "" : "s"}, ${n.parsed} produced runnable code` + (e > 0 ? ` and ${e} did not parse or crashed.` : "."));
+	}
+	for (let n of e.temps) t.push(`At temperature ${n.temp}: ${n.draws} draw${n.draws === 1 ? "" : "s"}, averaging ${n.meanScore} passing assertion${n.meanScore === 1 ? "" : "s"} per draw` + (n.meanScore === 0 ? " — this temperature has never produced a passing draw." : "."));
+	for (let n of e.classes.slice(0, 6)) t.push(n.everWon ? `Class ${n.classKey}: solved — best result ${n.bestScore} passing at temperature ${n.bestTemp}, after ${n.draws} draw${n.draws === 1 ? "" : "s"}.` : `Class ${n.classKey}: NEVER solved in ${n.draws} draw${n.draws === 1 ? "" : "s"} across all runs.`);
+	for (let n of e.stuckNodes) t.push(`${n.failedDraws} different draws against the SAME defective node all failed (${n.classKey}) — the node itself is the obstacle, not the draws.`);
+	if (e.winningShapes.length) {
+		t.push("Shapes that WORKED:");
+		for (let n of e.winningShapes) t.push(`  [${n.classKey}] ${n.body.replace(/\s+/g, " ")}`);
+	}
+	if (e.deadShapes.length) {
+		t.push("Shapes already tried and DEAD (do not reproduce these):");
+		for (let n of e.deadShapes) t.push(`  [${n.classKey}, ${n.why}] ${n.body.replace(/\s+/g, " ")}`);
+	}
+	return t.join("\n");
 }
 var tp = [
 	"You are summarizing a cache of past code-generation attempts across runs.",
@@ -18927,7 +18986,7 @@ function ip(e, t) {
 		for (let e of t.exhausted) n.push(`Exhausted: ${e}`);
 		for (let e of t.productive) n.push(`Productive: ${e}`);
 	}
-	return `Page meta — cross-run search space already covered (OBSERVATION ONLY; do not repeat exhausted shapes):\n${n.join("\n")}`.slice(0, 1200);
+	return `Page meta — cross-run search space already covered (OBSERVATION ONLY; do not repeat exhausted shapes):\n${n.join("\n")}`.slice(0, 1800);
 }
 function ap(e, t, n) {
 	return n && t ? `meta-watcher: fresh reading — ${t.exhausted.length} exhausted, ${t.productive.length} productive over ${e.records} cross-run draws (advisory)` : `meta-watcher: deterministic digest over ${e.records} cross-run draws, ${e.corpses} distinct shapes${t ? " (reading reused)" : ""}`;
@@ -23721,7 +23780,7 @@ async function qg(e) {
 								findings: m,
 								parseStatus: p > 0 ? "parsed" : "unparseable",
 								hash: t,
-								diffVsIncumbent: e.slice(0, 512)
+								body: e.slice(0, 400)
 							});
 						}
 						if (p === o.length) {
@@ -25276,7 +25335,8 @@ async function qg(e) {
 								findings: f.crashed ? 1 : f.failures.length,
 								parseStatus: f.crashed ? "crashed" : "parsed",
 								hash: s,
-								exhibitHash: we?.hash
+								exhibitHash: we?.hash,
+								body: t.filter((e) => r.files.includes(e.path)).map((e) => e.content).join("\n").slice(0, 400)
 							}), h || Dg(g, o)) {
 								d(), await U(t, {
 									vet: !0,
@@ -25494,7 +25554,8 @@ async function qg(e) {
 								findings: d,
 								parseStatus: u.crashed ? /transpile |Invalid or unexpected token|Unexpected token/i.test(u.crashed) ? "unparseable" : "crashed" : "parsed",
 								hash: c,
-								exhibitHash: we?.hash
+								exhibitHash: we?.hash,
+								body: s.filter((e) => r.files.includes(e.path)).map((e) => e.content).join("\n").slice(0, 400)
 							});
 						}
 						if (Pe && je.length > 0 && Me.length === je.length && Me.every((e) => e === Pe)) {
@@ -25594,7 +25655,8 @@ async function qg(e) {
 								score: 0,
 								findings: t.length,
 								parseStatus: "parsed",
-								hash: u
+								hash: u,
+								body: l.filter((e) => r.files.includes(e.path)).map((e) => e.content).join("\n").slice(0, 400)
 							});
 							let f = l.filter((e) => r.files.includes(e.path)), { rejected: p, gateUnavailable: h } = await dd(f, Le().filter((e) => !f.some((t) => t.path === e.path)));
 							if (h && W("rha", r.id), p.length) {
@@ -25826,7 +25888,15 @@ async function qg(e) {
 	i.elapsedMs = Date.now() - n, i.fixesL1 = i.substrateFixes, i.bugsObserved = P.size, i.bugsRemaining = F.size, i.bugsPatched = Math.max(0, i.bugsObserved - i.bugsRemaining), i.artifactFaults = I.size, i.artifactFaultsRemaining = ce.size, i.artifactFaultsAffectedFeatures = [...I.values()].reduce((e, t) => e + t.size, 0);
 	let Be = [...ce].reduce((e, t) => e + (I.get(t)?.size ?? 0), 0), Ve = i.artifactFaultsRemaining > 0 ? `, ${i.artifactFaultsRemaining} artifact fault${i.artifactFaultsRemaining === 1 ? "" : "s"} affecting ${Be} feature${Be === 1 ? "" : "s"}` : "", He = Pe.length > 0 ? `, ${_g(Pe.length)}` : "";
 	ie.cases + j.cases > 0 && ve("done", null, [Bu(ie, j)]), oe.withPage.cases + oe.withoutPage.cases > 0 && ve("done", null, [rm(oe.withPage, oe.withoutPage)]), i.deferredPermanent = p.length + Pe.length, L("done", null, `${Y.size} files built, ${Se.length} suites frozen, ${K.length} problems — ${i.passesTotal} cycles, ${i.bugsPatched}/${i.bugsObserved} bugs patched${Ve}${He}, ${Math.round(i.elapsedMs / 1e3)}s`);
-	for (let e of $p(y)) L("done", null, `handler-candidate: ${e.classKey} support=${e.support} shape="${e.editShape}"`);
+	for (let e of $p(y)) {
+		L("done", null, `handler-candidate: ${e.classKey} support=${e.support} shape="${e.editShape}"`);
+		let t = e.fixtures[0];
+		t && ve("done", null, [
+			`handler-candidate fixture [${e.classKey}] — this transform, seen ${e.support}×:`,
+			`  before: ${t.before.replace(/\s+/g, " ").slice(0, 160)}`,
+			`  after:  ${t.after.replace(/\s+/g, " ").slice(0, 160)}`
+		]);
+	}
 	let Ue = [...w.entries()].map(([e, t]) => {
 		let n = "uncovered";
 		return t.fixed ? n = "mechanical" : t.mechanicalCandidate && (n = "mechanical-candidate"), {
