@@ -39,6 +39,8 @@ export type SuperbufferPageName =
   | 'finding-evidence'
   | 'exhibit'
   | 'trace'
+  | 'ledger'
+  | 'union'
   | 'lessons';
 
 export type SuperbufferStage = 'fill' | 'build' | 'repair';
@@ -51,10 +53,12 @@ export interface SuperbufferPage {
 
 /** Exposure policy per stage (order = pack priority). Substrate early on fill/repair. */
 export const STAGE_PAGE_POLICY: Record<SuperbufferStage, SuperbufferPageName[]> = {
-  fill: ['substrate', 'spec', 'contract', 'corpus', 'siblings'],
-  build: ['spec', 'contract', 'constants', 'frozen', 'concept', 'corpus'],
+  // SET 75 — the union page (watcher observation) rides every stage; the
+  // ledger page (this node's causal trail) is repair-stage evidence.
+  fill: ['substrate', 'union', 'spec', 'contract', 'corpus', 'siblings'],
+  build: ['spec', 'contract', 'constants', 'frozen', 'union', 'concept', 'corpus'],
   // SET 64c/64d — exhibit + trace pack early: small, position-bearing evidence.
-  repair: ['substrate', 'finding-evidence', 'exhibit', 'trace', 'constants', 'contract', 'frozen', 'lessons', 'concept'],
+  repair: ['substrate', 'finding-evidence', 'exhibit', 'trace', 'ledger', 'union', 'constants', 'contract', 'frozen', 'lessons', 'concept'],
 };
 
 /** Re-export handoff types for Integration / tests. */
@@ -140,6 +144,11 @@ export interface SuperbufferContext {
   exhibitText?: string | null;
   /** SET 64d — runtime trace page text (already headed); repair stage only. */
   traceText?: string | null;
+  /** SET 75 — supergit lineage for THIS node (already headed): the causal
+   * trail that produced the finding, read back out of the ledger. */
+  ledgerText?: string | null;
+  /** SET 75 — watcher state-of-the-union page (already headed), advisory. */
+  unionText?: string | null;
 }
 
 export interface SuperbufferAssembly {
@@ -503,6 +512,8 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
     'finding-evidence': findingText,
     exhibit: (ctx.exhibitText ?? '').trim(),
     trace: (ctx.traceText ?? '').trim(),
+    ledger: (ctx.ledgerText ?? '').trim(),
+    union: (ctx.unionText ?? '').trim(),
     lessons: lessonsOnlyText,
   };
 

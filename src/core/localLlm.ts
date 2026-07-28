@@ -46,6 +46,7 @@ import {
   stubFixUser,
 } from './prompts';
 import { CONCEPT_DRAW_TEMP, sanitizeConceptPage } from '../tier1/superbuffer';
+import { WATCH_SYSTEM } from '../tier1/watcher';
 import { STUB_WIRE_SCHEMA, assembleSpecStubs } from './stubScaffold';
 import type { WireFeature } from './stubScaffold';
 import { assembleTestFile } from './irScaffold';
@@ -731,6 +732,28 @@ export class LocalLlmClient implements LlmClient {
   }
 
   /**
+   * SET 75 — watcher engine: ONE observation per epoch. Static observer —
+   * it names patterns, it never instructs. t=0.2 for stable naming.
+   */
+  async watchEpoch(digestPrompt: string, opts?: DrawOpts): Promise<string> {
+    const out = await this.call<{ idioms?: string[]; tropes?: string[]; schemes?: string[]; union?: string }>(
+      'watch',
+      null,
+      WATCH_SYSTEM,
+      digestPrompt,
+      WATCH_SCHEMA,
+      'state of the union',
+      { ...opts, temperature: opts?.temperature ?? 0.2 },
+    );
+    return [
+      ...(out.idioms ?? []).map(x => `IDIOM: ${x}`),
+      ...(out.tropes ?? []).map(x => `TROPE: ${x}`),
+      ...(out.schemes ?? []).map(x => `SCHEME: ${x}`),
+      out.union ? `UNION: ${out.union}` : '',
+    ].filter(Boolean).join('\n');
+  }
+
+  /**
    * SET 13 — single raw draw: implementation + the model's own tests.
    * No harness contract is appended by the caller; op is bucketed as `vanilla`.
    */
@@ -899,6 +922,19 @@ const CONCEPT_SCHEMA = {
   required: ['concept'],
   properties: {
     concept: { type: 'string' },
+  },
+};
+
+/** SET 75 — watcher reading: named patterns with digest-grounded evidence. */
+const WATCH_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['union'],
+  properties: {
+    idioms: { type: 'array', items: { type: 'string' } },
+    tropes: { type: 'array', items: { type: 'string' } },
+    schemes: { type: 'array', items: { type: 'string' } },
+    union: { type: 'string' },
   },
 };
 

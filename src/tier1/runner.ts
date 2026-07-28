@@ -66,6 +66,14 @@ import {
   lockDrawToFrame,
 } from './shellLock';
 import { Tier1Supergit, formatSupergitSummary } from './supergit';
+import {
+  buildEpochDigest,
+  formatUnionPage,
+  formatWatchEvent,
+  parseWatchReport,
+  watchPrompt,
+} from './watcher';
+import type { WatchEpoch } from './watcher';
 import type { LedgerRow } from '../core/types';
 import {
   formatJudgmentEvent,
@@ -332,6 +340,9 @@ export interface Tier1Metrics {
   /** SET 65 — shell-locked build re-emissions (flagged). */
   shellLockApplied: number;
   shellLockFallbacks: number;
+  /** SET 75 — watcher epochs run, and observations it named. */
+  watcherEpochs: number;
+  watcherObservations: number;
   /** SET 68 — judgment gates: total fired, rulings by source, drops. */
   judgmentGates: number;
   judgmentOperator: number;
@@ -526,6 +537,7 @@ export async function runTier1Job(opts: {
     grammarConformant: 0, grammarFallbacks: 0,
     shellLockApplied: 0, shellLockFallbacks: 0,
     judgmentGates: 0, judgmentOperator: 0, judgmentLlm: 0, judgmentDropped: 0,
+    watcherEpochs: 0, watcherObservations: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
@@ -713,6 +725,41 @@ export async function runTier1Job(opts: {
   const specNodeByFeature = new Map<string, string>();
   /** latest error-node id per feature — the cause of the repair that follows. */
   const errorNodeByFeature = new Map<string, string>();
+
+  // SET 75 — THE WATCHER. A dumb agent in the agentic sense: deterministic
+  // trigger (epoch boundary), deterministic evidence (the supergit ledger +
+  // the whole artifact), deterministic digest, fixed output shape, and a
+  // fixed disposition (advisory page — never a validator, never a rule).
+  // The LLM merely powers ONE interpretation per epoch. No model → the
+  // deterministic digest still stands on its own.
+  /** Latest union page (advisory context for subsequent draws). */
+  let unionPage: string | null = null;
+  const runWatcher = async (epoch: WatchEpoch, artifact: GeneratedFile[]): Promise<void> => {
+    const digest = buildEpochDigest({ epoch, rows: supergit.allRows(), artifact });
+    metrics.watcherEpochs++;
+    let report = null as ReturnType<typeof parseWatchReport>;
+    const judge = (opts.llm as { watchEpoch?: (p: string) => Promise<string> }).watchEpoch;
+    if (typeof judge === 'function') {
+      try {
+        report = parseWatchReport(await judge(watchPrompt(digest)));
+      } catch {
+        report = null; // fail-safe: digest-only, run unaffected
+      }
+    }
+    if (report) {
+      metrics.watcherObservations += report.idioms.length + report.tropes.length + report.schemes.length;
+    }
+    unionPage = formatUnionPage(digest, report);
+    emit(epoch, null, formatWatchEvent(digest, report));
+    // The observation is itself a ledger node — advisory, never a license.
+    supergit.recordNode({
+      type: 'lesson',
+      status: 'info',
+      summary: report
+        ? `watcher @ ${epoch} (advisory): ${report.union || `${report.idioms.length} idioms, ${report.tropes.length} tropes`}`
+        : `watcher @ ${epoch}: deterministic digest (${digest.nodes} nodes, ${digest.recurringClasses.length} recurring classes)`,
+    });
+  };
   // SET 64 — corpse detection state (per-run + cross-run caches) and the
   // metasupercache candidate sink (host persists under metaSb:<runId>).
   const runDrawHashes = new Set<string>();
@@ -1058,6 +1105,7 @@ export async function runTier1Job(opts: {
             siblingParts: irPartsByFeature,
             target: freeHole.name,
             stage: 'fill',
+            unionText: unionPage,
             conceptText: conceptByFeature.get(feature.id) ?? null,
             substrateHandoff: substrateHandoffFor(feature.id),
             signature: freeHole.signature
@@ -1293,6 +1341,7 @@ export async function runTier1Job(opts: {
         siblingParts: irPartsByFeature,
         target: missing.map(p => p.name).join(' | ') || feature.id,
         stage: 'fill',
+        unionText: unionPage,
         conceptText: conceptByFeature.get(feature.id) ?? null,
         substrateHandoff: substrateHandoffFor(feature.id),
         signature: feature.exports[0]
@@ -2075,6 +2124,9 @@ export async function runTier1Job(opts: {
 
   // SET 59b — IR-contract gate: every suite that will ever freeze has frozen;
   // the host may pause here for approval before a single line of impl exists.
+  // SET 75 — epoch boundary: the IR contract is closed. The watcher's first
+  // reading conditions every build draw that follows.
+  await runWatcher('ir', stubArtifact(spec));
   await opts.onPhaseGate?.('ir-contract');
   bail();
 
@@ -2118,6 +2170,7 @@ export async function runTier1Job(opts: {
       siblingImpls,
       target: `build|${feature.id}`,
       stage: 'build',
+      unionText: unionPage,
       conceptText: conceptByFeature.get(feature.id) ?? null,
       signature: feature.exports[0]
         ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
@@ -2243,6 +2296,11 @@ export async function runTier1Job(opts: {
     }
     emit('build', feature.id, `built ${feature.files.filter(p => built.has(p)).length}/${feature.files.length} owned files`);
   }
+
+  // SET 75 — epoch boundary: the build phase closed. The watcher reads the
+  // ledger + whole artifact and produces the state of the union that
+  // conditions the repair draws to come.
+  await runWatcher('build', [...built.values()]);
 
   // SET 40f — RHA requires a built artifact. Features with 0/N owned builds
   // enter state build-failed (ladder skipped). If every frozen feature failed
@@ -3454,6 +3512,23 @@ export async function runTier1Job(opts: {
               ].filter(Boolean).join('\n'),
               exhibitText: exhibit?.text ?? null,
               traceText,
+              // SET 75 — supergit READ-BACK: the causal trail that produced
+              // this finding, straight out of the ledger (0 tok). The run's
+              // own history finally conditions its repairs.
+              ledgerText: (() => {
+                const anchorNode = errorNodeByFeature.get(feature.id)
+                  ?? supergit.lastNodeFor(feature.id);
+                if (!anchorNode) return null;
+                const chain = supergit.lineage(anchorNode, 6);
+                if (!chain.length) return null;
+                const blast = supergit.downstream(specNodeByFeature.get(feature.id) ?? '');
+                return [
+                  'Page ledger — supergit causal trail for this node (append-only decision history):',
+                  ...chain,
+                  blast.length ? `blast radius: ${blast.length} downstream node(s)` : '',
+                ].filter(Boolean).join('\n');
+              })(),
+              unionText: unionPage,
               signature: feature.exports[0]
                 ? {
                   name: feature.exports[0].symbol,
@@ -4364,7 +4439,9 @@ export async function runTier1Job(opts: {
   // else: SET 40f — RHA skipped because build phase failed (already emitted).
 
   const files = artifactFiles();
-  metrics.elapsedMs = Date.now() - startedAt;
+  // SET 75 — final epoch: the state of the union over the completed run.
+  if (opts.runSuite) await runWatcher('rha', files);
+    metrics.elapsedMs = Date.now() - startedAt;
   metrics.fixesL1 = metrics.substrateFixes;
   // SET 6b / 31c — observed = distinct ever-failing (crashes deduped by
   // signature); remaining = distinct final; patched = obs − rem. Artifact

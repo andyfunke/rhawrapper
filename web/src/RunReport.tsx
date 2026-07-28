@@ -46,6 +46,8 @@ export interface RunReportMetrics {
   judgmentOperator?: number;
   judgmentLlm?: number;
   judgmentDropped?: number;
+  watcherEpochs?: number;
+  watcherObservations?: number;
   errorsTotal?: number;
   errorsParse?: number;
   errorsConformance?: number;
@@ -241,6 +243,10 @@ export function RunReport({ metrics, costUsd }: {
               // 95% categorization floor (binding doctrine).
               return r == null ? 'dim' : r >= 0.95 ? 'ok' : 'bad';
             })()}
+          />
+          <Row
+            label="watcher (epochs / observations)"
+            value={`${fmt(m.watcherEpochs)} / ${fmt(m.watcherObservations)}`}
           />
           <Row
             label="judgment gates (operator/llm/dropped)"

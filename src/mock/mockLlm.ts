@@ -479,6 +479,7 @@ const MOCK_TOKENS: Record<LlmCallRecord['op'], [number, number]> = {
   vanilla: [4000, 2000],
   referee: [1500, 800],
   judge: [900, 60],
+  watch: [1200, 220],
   concept: [900, 600],
 };
 

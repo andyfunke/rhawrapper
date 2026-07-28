@@ -249,7 +249,7 @@ export interface JobReport {
 /** Token expenditure of a single LLM call. */
 export interface LlmCallRecord {
   ts: string;
-  op: 'encode' | 'ir' | 'build' | 'repair' | 'fixStub' | 'vanilla' | 'referee' | 'concept' | 'judge';
+  op: 'encode' | 'ir' | 'build' | 'repair' | 'fixStub' | 'vanilla' | 'referee' | 'concept' | 'judge' | 'watch';
   featureId: string | null;
   model: string;
   ms: number;
@@ -536,6 +536,13 @@ export interface LlmClient {
    * clients and supervised-only hosts need not implement it.
    */
   judgeRuling?(evidencePrompt: string, opts?: DrawOpts): Promise<string>;
+  /**
+   * SET 75 — the watcher's engine: ONE reading per epoch over a digest the
+   * agent assembled deterministically. Returns the canonical IDIOM/TROPE/
+   * SCHEME/UNION lines; the caller parses deterministically and falls back
+   * to the digest alone on anything unparseable. Optional.
+   */
+  watchEpoch?(digestPrompt: string, opts?: DrawOpts): Promise<string>;
 }
 
 export interface RepairInput {

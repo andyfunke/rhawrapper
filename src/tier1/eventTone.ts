@@ -293,6 +293,9 @@ export function classifyEventKind(input: {
   if (/^case-relay: case ".*" final drop/.test(m)) return 'case-final-drop';
   if (/^case-relay: /.test(m)) return 'case-relay-op';
   if (/^born-red: \d+ throw-expecting case\(s\) retained/.test(m)) return 'templated';
+  // SET 74/75 — ledger + watcher: bookkeeping, never a claim about health.
+  if (/^supergit: \d+ ledger nodes/.test(m)) return 'evidence';
+  if (/^watcher @ /.test(m)) return 'evidence';
   // SET 68 — judgment gates: the gate is friction, the ruling is operational.
   if (/^judgment gate: /.test(m)) return 'incumbent-kept';
   if (/^judgment: case ".*" dropped/.test(m)) return 'test-rha-drop';

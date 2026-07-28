@@ -103,6 +103,13 @@ Runner: capture before/after diffs of every IR-case surgery win and entropy-rese
 
 ### SET 64 — SHIPPED in 1.7.47 · SET 65 + 69 — SHIPPED in 1.7.48 · SET 68 — SHIPPED in 1.7.49
 
+### SET 75 — SHIPPED in 1.7.53 — THE WATCHER + supergit read-back (Andy: "a dumb agent in the agentic sense and an LLM just powers it every applicable epoch-cycle")
+**Gap it closes:** supergit was WRITE-ONLY — the run recorded its causal history and no draw could see it. The supercache (superbuffer/metasupercache) interpolated; the ledger did not.
+**a. Supergit read-back:** repair assemblies now carry a `ledger` page — this node's causal trail out of the ledger (`repair → error → result → code → test → spec`) plus its blast-radius count. 0 tok.
+**b. The watcher — a DUMB agent:** everything about it is deterministic — trigger (epoch boundaries: ir / build / rha), evidence (ledger + whole artifact), digest (recurring classes, oscillation = healed-then-returned, layer mix L1–L4, widest blast radius, still-open findings, artifact shape), output shape (IDIOM/TROPE/SCHEME/UNION), and disposition (advisory `union` page on every stage + an `info` lesson node in the ledger). The LLM supplies ONE reading per epoch over a digest it did not choose (`watchEpoch`, t=0.2, structured, deterministically parsed).
+**c. Containment:** no engine → digest-only; unparseable reading → digest-only; throwing engine → caught, digest-only. The watcher is never a validator — nothing is rejected because of it — and its page is framed `OBSERVATION ONLY … not instruction` so it cannot become an LLM judge by the back door.
+**Report:** `watcher (epochs / observations)` row; both counters in the grid + SW mirror. Tones: ledger/watcher lines are dim evidence, never health claims.
+
 ### SET 74 — SHIPPED in 1.7.52 — SUPERGIT IN TIER 1 (Andy: "that was literally the OG spec")
 **The gap:** L3 of the README's own architecture has run in Tier 2 ONLY since Tier 1 was born at cb3af33 — zero commits ever touched supergit/LedgerRow under src/tier1/. `src/core/substrate.ts` is fs+git bound (fs.writeFileSync, execFileSync git, commit trailers), so the browser port dropped the layer and nobody flagged it. Tier 1 ran with an event log and provenance prose instead of a queryable ledger.
 **The fix — `src/tier1/supergit.ts`:** browser-native `Tier1Supergit`, byte-identical ledger schema (same `LEDGER_HEADER`, `N####` ids, monotone steps, tree parents, backward `causeId`, forward `edge` rows, CSV escaping). Append-only in memory; never mutates a written row.

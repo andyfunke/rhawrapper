@@ -95,6 +95,7 @@ export const REPORT_COUNTER_KEYS = [
   'corpseRejections', 'classifyAttempts', 'classifyCataloged',
   'grammarConformant', 'grammarFallbacks', 'shellLockApplied', 'shellLockFallbacks',
   'judgmentGates', 'judgmentOperator', 'judgmentLlm', 'judgmentDropped',
+  'watcherEpochs', 'watcherObservations',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
@@ -936,6 +937,8 @@ const GRID_SPEC: {
       { key: 'judgmentOperator', label: 'Judgment · operator rulings', format: 'int', tone: 'ok' },
       { key: 'judgmentLlm', label: 'Judgment · LLM rulings (provisional)', format: 'int', tone: 'warn' },
       { key: 'judgmentDropped', label: 'Judgment · dropped', format: 'int' },
+      { key: 'watcherEpochs', label: 'Watcher epochs', format: 'int' },
+      { key: 'watcherObservations', label: 'Watcher observations (advisory)', format: 'int' },
     ],
   },
   {

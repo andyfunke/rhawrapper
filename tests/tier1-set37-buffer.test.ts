@@ -85,15 +85,17 @@ describe('SET 37e superbuffer pages', () => {
 
   it('exposes stage policy pages: fill / build / repair', () => {
     // SET 45b — substrate page high-priority on fill/repair (omitted when empty).
+    // SET 75 — the watcher's union page rides every stage (advisory).
     expect(STAGE_PAGE_POLICY.fill).toEqual([
-      'substrate', 'spec', 'contract', 'corpus', 'siblings',
+      'substrate', 'union', 'spec', 'contract', 'corpus', 'siblings',
     ]);
     expect(STAGE_PAGE_POLICY.build).toEqual([
-      'spec', 'contract', 'constants', 'frozen', 'concept', 'corpus',
+      'spec', 'contract', 'constants', 'frozen', 'union', 'concept', 'corpus',
     ]);
     // SET 64c/64d — exhibit + trace pack early on repair (small, position-bearing).
+    // SET 75 — `ledger` (this node's causal trail) is repair-stage evidence.
     expect(STAGE_PAGE_POLICY.repair).toEqual([
-      'substrate', 'finding-evidence', 'exhibit', 'trace', 'constants', 'contract', 'frozen', 'lessons', 'concept',
+      'substrate', 'finding-evidence', 'exhibit', 'trace', 'ledger', 'union', 'constants', 'contract', 'frozen', 'lessons', 'concept',
     ]);
 
     const f = feature({ id: 'F2' });
