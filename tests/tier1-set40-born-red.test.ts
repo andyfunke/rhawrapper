@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { FeatureSpec, GeneratedFile, LlmClient } from '../src/core/types';
 import {
   formatBornRedEvent,
+  hasRedCase,
   scoreBornRed,
   stubArtifact,
   VACUOUS_CASE_FINDING,
@@ -79,16 +80,32 @@ function llmFor(spec: FeatureSpec, hooks: {
   };
 }
 
-describe('SET 40d born-red helpers', () => {
-  it('scoreBornRed: failures → red; all-pass → vacuous', () => {
+describe('SET 40d / SET 89 born-red SUMMARY (no longer an acceptance oracle)', () => {
+  it('scoreBornRed: failures → red count; all-pass → vacuous count', () => {
+    // SET 89 §3.1: scoreBornRed is a SUMMARY formatter. The freeze
+    // acceptance decision is made per-case by certifyCaseAgainstStubs.
+    // aggregateRedGate names the DELETED `red >= 1 ⇒ freeze` acceptance
+    // rule and is ALWAYS false, so downstream callers cannot accidentally
+    // certify a partially-vacuous suite via this field.
     expect(scoreBornRed({ total: 3, failures: [{ name: 'a', message: 'x' }] })).toMatchObject({
-      red: 1, vacuous: 2, isRed: true,
+      red: 1, vacuous: 2, aggregateRedGate: false, crashed: false,
     });
     expect(scoreBornRed({ total: 2, failures: [] })).toMatchObject({
-      red: 0, vacuous: 2, isRed: false,
+      red: 0, vacuous: 2, aggregateRedGate: false, crashed: false,
     });
-    expect(scoreBornRed({ total: 0, failures: [], crashed: 'boom' }).isRed).toBe(true);
-    expect(formatBornRedEvent({ total: 4, red: 3, vacuous: 1, isRed: true }))
+    // SET 89 §1.2: a crash proves the oracle did not complete; it is
+    // NEVER born-red evidence. This is a hard boundary that used to say
+    // isRed: true — the old rule is DELETED.
+    const crashed = scoreBornRed({ total: 0, failures: [], crashed: 'boom' });
+    expect(crashed.aggregateRedGate).toBe(false);
+    expect(crashed.crashed).toBe(true);
+    expect(crashed.red).toBe(0);
+    // SET 89 v2 — `isRed` is HARD-FALSE in the summary type. Passing any
+    // other value would be a type error, which is the point: the field
+    // cannot be revived as an acceptance oracle.
+    expect(formatBornRedEvent({
+      total: 4, red: 3, vacuous: 1, isRed: false, aggregateRedGate: false, crashed: false,
+    }))
       .toBe('born-red check: 3/4 cases red (1 vacuous → surgery)');
   });
 
@@ -111,7 +128,11 @@ describe('SET 40d born-red helpers', () => {
       ].join('\n'),
     };
     const r = await makeEvalSuiteRunner()(stubArtifact(spec), test);
-    expect(scoreBornRed(r).isRed).toBe(true);
+    // SET 89 v2 — `scoreBornRed(...).isRed` is HARD-FALSE (never an
+    // oracle). The honest "at least one case failed vs stubs" predicate
+    // is `hasRedCase(run)`.
+    expect(scoreBornRed(r).isRed).toBe(false);
+    expect(hasRedCase(r)).toBe(true);
   });
 
   it('all-vacuous suite freezes ONLY the deterministic anchor (SET 71c) — never a vacuous contract', async () => {

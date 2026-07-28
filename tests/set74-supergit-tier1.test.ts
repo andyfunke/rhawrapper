@@ -128,13 +128,23 @@ describe('SET 74 — ledger from a real run', () => {
     }
     // Per repair executed: F1 was born wrong, so a repair node exists and it
     // is CAUSED by an error node carrying the bug class.
+    //
+    // SET 89 §10.4 — repair rows carry `status: 'info'` (attempt applied),
+    // never `'healed'`. A confirming measurement emits a SEPARATE
+    // `type: 'resolution'` node via `defectRegistry.reconcileMeasurementScope`
+    // — that is the ONLY row type that certifies healing.
     const repairs = typed('repair');
     expect(repairs.length).toBeGreaterThanOrEqual(1);
     const r0 = repairs[0]!;
-    expect(r0.status).toBe('healed');
+    expect(r0.status).toBe('info');
     const cause = rows.find(r => r.id === r0.causeId);
     expect(cause?.type).toBe('error');
     expect(cause?.bugClass).toBeTruthy();
+    // The healing itself is a resolution row (§10.4). One or more must
+    // exist because the run reached a certified state.
+    const resolutions = typed('resolution');
+    expect(resolutions.length).toBeGreaterThanOrEqual(1);
+    expect(resolutions[0]!.status).toBe('pass');
     // Measurements are result nodes with honest pass/fail.
     expect(typed('result').some(r => r.status === 'fail')).toBe(true);
     expect(typed('result').some(r => r.status === 'pass')).toBe(true);

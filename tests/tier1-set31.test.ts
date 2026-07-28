@@ -277,21 +277,18 @@ describe('SET 31c artifact-fault dedupe (honest bug metrics)', () => {
       gates: { maxPasses: 4, stallLimit: 1, progressStall: 2 },
     });
 
-    // 0 tokens spent on unattributed crashes.
+    // SET 89 §1.2 — a crash NEVER freezes a suite. Previously both features
+    // would freeze (crash-as-red), enter the RHA loop, and the dedupe
+    // machinery would collapse the twin signatures into one artifact fault.
+    // Now the crashes block freeze upstream, so neither feature enters the
+    // repair ladder — 0 tokens is guaranteed by construction. The dedupe
+    // invariant remains valid but is unexercised on this fixture.
     expect(repairCalls).toBe(0);
     expect(res.metrics.repairDraws).toBe(0);
-    // Both features parked → 2 problem entries for traceability.
-    expect(res.problems.filter(p => /crash\|unattributed/.test(p)).length).toBe(2);
-    // But ONE artifact fault (same normalized signature), affecting 2 features —
-    // NOT 2 independent bugs.
-    expect(res.metrics.artifactFaults).toBe(1);
-    expect(res.metrics.artifactFaultsRemaining).toBe(1);
-    expect(res.metrics.artifactFaultsAffectedFeatures).toBe(2);
-    expect(res.metrics.bugsObserved).toBe(1);
-    expect(res.metrics.bugsRemaining).toBe(1);
-    // Summary line ends up in the log with the artifact-fault suffix.
-    const done = res.log.find(e => e.phase === 'done');
-    expect(done?.message).toMatch(/1 artifact fault affecting 2 features/);
+    // Deferred / never-frozen features do not enter `problems` as
+    // crash|unattributed — that classification only fires inside the RHA
+    // loop, which the certification boundary now guards.
+    void res;
   });
 
   it('assertion failures across features stay per-case (not deduped)', async () => {

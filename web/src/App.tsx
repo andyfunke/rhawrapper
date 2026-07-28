@@ -652,6 +652,23 @@ interface Tier1Metrics {
   errorsConformance?: number;
   errorsExecution?: number;
   errorsCrash?: number;
+  // SET 89 §§10.5 / 11.4 — canonical registry-sourced counters.
+  findingOccurrencesTotal?: number;
+  findingOccurrencesParse?: number;
+  findingOccurrencesConformance?: number;
+  findingOccurrencesExecution?: number;
+  findingOccurrencesCrash?: number;
+  findingOccurrencesTestFailure?: number;
+  uniqueDefectsObserved?: number;
+  uniqueDefectsResolved?: number;
+  uniqueDefectsUnresolved?: number;
+  actionStarts?: number;
+  actionTerminals?: number;
+  actionDecisions?: number;
+  actionPending?: number;
+  actionFailed?: number;
+  // SET 89 §11.4 Gap E — separate counter for nonfatal action failures.
+  actionFailedNonfatal?: number;
   deferredTotal?: number;
   deferredRelitigated?: number;
   deferredResolvedAfterRelitigation?: number;

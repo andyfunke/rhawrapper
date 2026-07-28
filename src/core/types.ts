@@ -91,7 +91,8 @@ export type LedgerNodeType =
   | 'code'     // implementation artifact
   | 'result'   // verification result (test run / detector sweep)
   | 'error'    // localized error node
-  | 'repair'   // bounded repair applied
+  | 'repair'   // bounded repair applied (attempt — NOT a resolution)
+  | 'resolution' // confirmed defect resolution after a clean measurement
   | 'lesson'   // documented resolution idiom (substrate + data/lessons.jsonl)
   | 'edge';    // forward dependency pointer (from -> to), append-only
 

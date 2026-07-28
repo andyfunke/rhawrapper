@@ -113,11 +113,32 @@ export function buildEpochDigest(opts: {
     .sort((a, b) => b.downstream - a.downstream || a.featureId.localeCompare(b.featureId))
     .slice(0, 6);
 
-  // Open findings = error nodes with no later repair for the same feature+class.
+  // SET 89 §10.4 — open findings are inferred from RESOLUTION nodes, not
+  // repair applications. A repair being applied is not evidence the defect
+  // is resolved; a later authoritative measurement in the same scope
+  // (feature) that no longer contains the defect identity is.
+  //
+  // Fallback: when the ledger predates SET 89 (no `resolution` rows exist
+  // in this run), the older heuristic (later repair on same feature+class)
+  // remains — historical runs must still render as best-effort.
+  const resolutions = rows.filter(r => r.type === 'resolution');
+  const hasResolutionRows = resolutions.length > 0;
   const unhealed: EpochDigest['unhealed'] = [];
   for (const e of errors) {
-    const healed = repairs.some(r =>
-      r.featureId === e.featureId && r.bugClass === e.bugClass && r.step > e.step);
+    let healed = false;
+    if (hasResolutionRows) {
+      // A resolution row's causeId links to the CAUSE error node — the one
+      // that identifies the resolved defect. A resolution whose causeId
+      // equals this error's id, or one that is later in the same feature +
+      // bugClass scope, counts as healing.
+      healed = resolutions.some(res =>
+        (res.causeId && res.causeId === e.id)
+        || (res.featureId === e.featureId && res.step > e.step),
+      );
+    } else {
+      healed = repairs.some(r =>
+        r.featureId === e.featureId && r.bugClass === e.bugClass && r.step > e.step);
+    }
     if (!healed && e.featureId) {
       unhealed.push({ featureId: e.featureId, classKey: e.bugClass ?? 'unclassified', summary: e.summary });
     }

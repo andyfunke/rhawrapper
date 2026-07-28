@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "RHA Provider Vault",
-  "version": "1.7.65",
+  "version": "1.7.70",
   "description": "Encrypted local key vault and provider switcher for RHA Wrapper. Your API keys never leave your machine.",
   "permissions": [
     "storage",

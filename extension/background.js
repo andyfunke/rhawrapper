@@ -639,6 +639,16 @@ const REPORT_COUNTER_KEYS = [
   'nodeRepairDraws', 'nodeRepairWins',
   'observationPolls', 'observationsNew', 'observationsCorroborated',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
+  // SET 89 §§10.5 / 11.4 — canonical registry / ledger counters. UI reads
+  // these preferentially; `errors*` above are legacy aliases retained for
+  // one release.
+  'findingOccurrencesTotal', 'findingOccurrencesParse',
+  'findingOccurrencesConformance', 'findingOccurrencesExecution',
+  'findingOccurrencesCrash', 'findingOccurrencesTestFailure',
+  'uniqueDefectsObserved', 'uniqueDefectsResolved', 'uniqueDefectsUnresolved',
+  'actionStarts', 'actionTerminals', 'actionDecisions', 'actionPending', 'actionFailed',
+  // SET 89 §11.4 Gap E — separate counter for nonfatal action failures.
+  'actionFailedNonfatal',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
 ];

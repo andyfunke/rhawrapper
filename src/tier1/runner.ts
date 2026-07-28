@@ -115,6 +115,7 @@ import type { JudgmentDecision, JudgmentEvidence } from './judgment';
 import {
   formatBornRedEvent,
   formatThrowCamouflage,
+  hasRedCase,
   isThrowCamouflaged,
   scoreBornRed,
   stubArtifact,
@@ -122,6 +123,25 @@ import {
 } from './bornRed';
 import { conformExportsToStubs } from './exportConformance';
 import { wireSuiteScaffoldImports } from './suiteScaffoldWire';
+import {
+  commitFrozenSuite,
+  certifyArtifact,
+} from './frozenSuiteGateway';
+import type {
+  CommitFrozenSuiteResult,
+  FrozenState,
+  FrozenSuiteReport,
+} from './frozenSuiteGateway';
+import {
+  DefectRegistry,
+  classifyFindingCategory,
+  buildCanonicalKey,
+  SUITE_SENTINEL,
+} from './defectRegistry';
+import type { DefectRegistrySnapshot } from './defectRegistry';
+import { ActionLedger } from './actionLedger';
+import type { ActionLedgerSnapshot } from './actionLedger';
+import { ArtifactState } from './artifactState';
 import {
   promoteLessonsToHandlerCandidates,
   distillEditShape,
@@ -230,7 +250,6 @@ import {
   defaultBatchParams,
   escalateBatchParams,
   escalateEntropyEvent,
-  freshRelayBatchParams,
   incumbentKeptEvent,
   isStrictImprovement,
   permutationEvent,
@@ -285,11 +304,37 @@ export interface Tier1Metrics {
   irGenAttempts: number;
   /** Failures resolved by the substrate with ZERO tokens. */
   mechanicalFixes: number;
-  /** SET 16a — substrate attempt accounting (fixed|refused|no-handler). */
+  /**
+   * SET 16a / SET 89 §9.1 — substrate attempt partition. Every call to
+   * `attemptMechanicalFix` creates exactly ONE attempt record and exactly
+   * ONE terminal status. Conservation:
+   *   `substrateAttempts = substrateFixes + substrateRefusals + substrateNoHandler`.
+   * `substrateFixes` is the fixed-attempt count (aka
+   * `substrateFixedAttempts` in the SET 89 §9.1 vocabulary). It is NOT the
+   * "edits applied" count — that lives in `substrateEditsApplied` +
+   * `deterministicEditsOutsideSubstrate` and may exceed fixed attempts
+   * when one proven attempt edits multiple files. Scaffold-wire and
+   * shell-lock edits are deterministic edits OUTSIDE this partition and
+   * do NOT increment `substrateFixes` (they would inflate hit-rate).
+   */
   substrateAttempts: number;
   substrateFixes: number;
   substrateRefusals: number;
   substrateNoHandler: number;
+  /**
+   * SET 89 §9.1 — total edits applied by FIXED substrate attempts. One
+   * fixed attempt with two edits contributes `substrateFixes: 1` and
+   * `substrateEditsApplied: 2`. Not a rate numerator; do not use as
+   * `substrateFixes` synonym.
+   */
+  substrateEditsApplied: number;
+  /**
+   * SET 89 §9.1 — deterministic edits outside `attemptMechanicalFix`
+   * (scaffold-wire injection, shell-lock frame drops, template fills,
+   * etc). These are honest bytes-of-fix; they must NOT inflate
+   * `substrateFixes` (which would falsify actionable hit-rate).
+   */
+  deterministicEditsOutsideSubstrate: number;
   /** SET 2 — cases filled from the verified template bank (0 tokens). */
   templatedCases: number;
   /** SET 3a — permutation draws / wins (legacy; prefer perm*). */
@@ -329,14 +374,23 @@ export interface Tier1Metrics {
   featuresTotal: number;
   featuresFrozenWithoutRedraw: number;
   irRedraws: number;
-  nodesTotal: number;
   /**
-   * SET 79 — BUILD is "did the build stage produce accepted, vetted files for
-   * this node", NOT "did the artifact pass its tests immediately". The old
-   * score used `nodesBuiltCleanFirstPass`, which is structurally ~0: the IR
-   * contract is BORN RED on purpose, so a first-measure-green node is the
-   * rare exception, not the definition of a successful build.
+   * SET 89 §12.1 — feature-scoped repair metrics. The "nodes" prefix is
+   * historical; the bounded repair ladder schedules per FEATURE, not
+   * per declaration or AST node. Truthful alias names are documented
+   * here so downstream consumers do not imply declaration-level repair:
+   *   - `nodesTotal`                → `featuresMeasuredForRepair`
+   *   - `nodesBuildable`            → `featuresBuildableAtRepair`
+   *   - `nodesBuilt`                → `featuresBuilt`
+   *   - `nodesBuiltCleanFirstPass`  → `featuresGreenFirstPass`
+   *   - `boundedLoopNodes`          → `featuresEnteredBoundedRepair`
+   *   - `boundedLoopIterations`     → `featureRepairIterations`
+   *   - `nodesHealed`               → `featuresHealed`
+   * Declaration-level metrics require a real AST identity system
+   * (§12.3) that this codebase does not yet own — until then, do NOT
+   * label any of these fields as declaration- or node-level in the UI.
    */
+  nodesTotal: number;
   nodesBuildable: number;
   nodesBuilt: number;
   nodesBuiltCleanFirstPass: number;
@@ -347,6 +401,15 @@ export interface Tier1Metrics {
   /** SET 63 — candidatesDrawn split by layer (fill = IR, repair = bounded loop). */
   fillCandidatesDrawn: number;
   repairCandidatesDrawn: number;
+  /**
+   * SET 89 §8.4 — per-layer accepted counters. `fillCandidatesAccepted`
+   * counts every candidate at the fill layer (initial IR fill, case-relay
+   * recovery) whose disposition is `adopted`; `repairCandidatesAccepted`
+   * counts the same at the bounded-repair layer. Sum across layers equals
+   * `candidatesAccepted` (subset of `candidatesDrawn`).
+   */
+  fillCandidatesAccepted: number;
+  repairCandidatesAccepted: number;
   /** SET 60 — losing candidates' validated cases composed into the suite. */
   salvagedCases: number;
   /** SET 66 — test-RHA at freeze: red-for-the-wrong-reason cases and their
@@ -408,6 +471,44 @@ export interface Tier1Metrics {
   judgmentOperator: number;
   judgmentLlm: number;
   judgmentDropped: number;
+  /**
+   * SET 89 §10.5 — canonical finding-occurrence and unique-defect counters.
+   * Sourced from the DefectRegistry at `syncMetricsFromLedgers()`; never
+   * incremented independently. `errors*` are legacy aliases carried for one
+   * release of UI/host compatibility — same values, new names authoritative.
+   */
+  findingOccurrencesTotal: number;
+  findingOccurrencesParse: number;
+  findingOccurrencesConformance: number;
+  findingOccurrencesExecution: number;
+  findingOccurrencesCrash: number;
+  findingOccurrencesTestFailure: number;
+  uniqueDefectsObserved: number;
+  uniqueDefectsResolved: number;
+  uniqueDefectsUnresolved: number;
+  /**
+   * SET 89 §11.4 — action ledger counters. Sourced from the ActionLedger
+   * at `syncMetricsFromLedgers()`.
+   */
+  actionStarts: number;
+  actionTerminals: number;
+  actionDecisions: number;
+  actionPending: number;
+  actionFailed: number;
+  /**
+   * SET 89 §11.4 Gap E — nonfatal action failures (host-callback throws,
+   * concept-draw provider errors, judgment-resolver throws, etc.). These
+   * do not fail the run but MUST be visible in the UI; the aggregated
+   * `actionFailed` counter above sums fatal + nonfatal, so a UI that
+   * only shows `actionFailed` cannot distinguish "the run crashed
+   * substantively" from "one host callback threw once".
+   */
+  actionFailedNonfatal: number;
+  /**
+   * Legacy aliases (kept for one release). Derived from
+   * `findingOccurrences*` in `syncMetricsFromLedgers()`. Never incremented
+   * independently.
+   */
   errorsTotal: number;
   errorsParse: number;
   errorsConformance: number;
@@ -466,6 +567,26 @@ export interface Tier1Result {
     csv: string;
     graph: { nodes: unknown[]; edges: { from: string | null; to: string | null }[] };
   };
+  /**
+   * SET 89D — whole-artifact certification. `artifactCertified: true` means
+   * every frozen suite is currently certified against the FINAL artifact.
+   * Set to `false` when any suite is provisional, gate infrastructure was
+   * unavailable, or one or more re-certifications rejected. Absent when the
+   * host provided no `runSuite` (no certification predicate can run).
+   */
+  artifactCertification?: {
+    artifactCertified: boolean;
+    unresolved: string[];
+    gateInfrastructureUnavailable: boolean;
+  };
+  /**
+   * SET 89 §§10 / 11 — the canonical append-only records for this run.
+   * `defectRegistry` carries occurrences + resolutions + identity states;
+   * `actionLedger` carries every start + terminal + decision. Exported into
+   * `.supergit/defects.jsonl` and `.supergit/actions.jsonl` by exportRepo.
+   */
+  defectRegistry?: DefectRegistrySnapshot;
+  actionLedger?: ActionLedgerSnapshot;
 }
 
 export interface Tier1Gates {
@@ -582,6 +703,7 @@ export async function runTier1Job(opts: {
     repairDraws: 0, freshDraws: 0, irSurgeries: 0, irGenAttempts: 0,
     mechanicalFixes: 0,
     substrateAttempts: 0, substrateFixes: 0, substrateRefusals: 0, substrateNoHandler: 0,
+    substrateEditsApplied: 0, deterministicEditsOutsideSubstrate: 0,
     templatedCases: 0, permutationDraws: 0, permutationWins: 0,
     permBatches: 0, permCandidates: 0, permImproved: 0,
     superbufferDraws: 0, superbufferWins: 0,
@@ -592,7 +714,9 @@ export async function runTier1Job(opts: {
     nodesTotal: 0, nodesBuildable: 0, nodesBuilt: 0, nodesBuiltCleanFirstPass: 0,
     boundedLoopNodes: 0, boundedLoopIterations: 0,
     candidatesDrawn: 0, candidatesAccepted: 0,
-    fillCandidatesDrawn: 0, repairCandidatesDrawn: 0, salvagedCases: 0,
+    fillCandidatesDrawn: 0, repairCandidatesDrawn: 0,
+    fillCandidatesAccepted: 0, repairCandidatesAccepted: 0,
+    salvagedCases: 0,
     sickRedCases: 0, testRhaSubstrateFixes: 0, testRhaDraws: 0, irSurgeriesInRha: 0,
     reEnqueuedCases: 0, recoveredCases: 0,
     l2Draws: 0, l2Wins: 0, l2Bullseyes: 0,
@@ -607,17 +731,69 @@ export async function runTier1Job(opts: {
     nodeRepairDraws: 0, nodeRepairWins: 0,
     observationPolls: 0, observationsNew: 0, observationsCorroborated: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
+    findingOccurrencesTotal: 0, findingOccurrencesParse: 0, findingOccurrencesConformance: 0,
+    findingOccurrencesExecution: 0, findingOccurrencesCrash: 0, findingOccurrencesTestFailure: 0,
+    uniqueDefectsObserved: 0, uniqueDefectsResolved: 0, uniqueDefectsUnresolved: 0,
+    actionStarts: 0, actionTerminals: 0, actionDecisions: 0, actionPending: 0, actionFailed: 0,
+    actionFailedNonfatal: 0,
     deferredTotal: 0, deferredRelitigated: 0, deferredResolvedAfterRelitigation: 0,
     deferredPermanent: 0,
     nodesHealed: 0, fixesUnsuccessful: 0, fixesUnparseable: 0,
   };
-  // SET 57a — run-report error accounting + per-feature trackers.
-  const noteRunError = (cls: 'parse' | 'conformance' | 'execution' | 'crash'): void => {
-    metrics.errorsTotal++;
-    if (cls === 'parse') metrics.errorsParse++;
-    else if (cls === 'conformance') metrics.errorsConformance++;
-    else if (cls === 'execution') metrics.errorsExecution++;
-    else metrics.errorsCrash++;
+  // SET 89 §§10.5 / 11.4 — the canonical append-only registries. All
+  // authoritative findings and every meaningful mutation / host callback
+  // go through these; metrics are DERIVED from them at end-of-run and
+  // event-flush time (see `syncMetricsFromLedgers`).
+  const actionLedger = new ActionLedger(() => new Date().toISOString(), { strict: true });
+  const defectRegistry = new DefectRegistry(() => new Date().toISOString());
+  /**
+   * SET 89 §§10.5 / 11.4 — derive canonical `findingOccurrences*` /
+   * `uniqueDefects*` / `action*` fields from the registries. Legacy
+   * `errors*` fields are aliases: same values, retained for a single
+   * release of downstream compatibility.
+   */
+  const syncMetricsFromLedgers = (): void => {
+    const d = defectRegistry.metrics();
+    const a = actionLedger.metrics();
+    metrics.findingOccurrencesTotal = d.findingOccurrencesTotal;
+    metrics.findingOccurrencesParse = d.findingOccurrencesParse;
+    metrics.findingOccurrencesConformance = d.findingOccurrencesConformance;
+    metrics.findingOccurrencesExecution = d.findingOccurrencesExecution;
+    metrics.findingOccurrencesCrash = d.findingOccurrencesCrash;
+    metrics.findingOccurrencesTestFailure = d.findingOccurrencesTestFailure;
+    metrics.uniqueDefectsObserved = d.uniqueDefectsObserved;
+    metrics.uniqueDefectsResolved = d.uniqueDefectsResolved;
+    metrics.uniqueDefectsUnresolved = d.uniqueDefectsUnresolved;
+    // Legacy aliases — never incremented independently.
+    metrics.errorsTotal = d.findingOccurrencesTotal;
+    metrics.errorsParse = d.findingOccurrencesParse;
+    metrics.errorsConformance = d.findingOccurrencesConformance;
+    // Test-failure occurrences fold into the legacy `execution` alias for
+    // one release; new canonical field is `findingOccurrencesTestFailure`.
+    metrics.errorsExecution = d.findingOccurrencesExecution + d.findingOccurrencesTestFailure;
+    metrics.errorsCrash = d.findingOccurrencesCrash;
+    // Bug counts derive from unique defects (crash sig collapse handled by
+    // canonical key inside the registry).
+    metrics.bugsObserved = d.uniqueDefectsObserved;
+    metrics.bugsPatched = d.uniqueDefectsResolved;
+    metrics.bugsRemaining = d.uniqueDefectsUnresolved;
+    metrics.actionStarts = a.actionStarts;
+    metrics.actionTerminals = a.actionTerminals;
+    metrics.actionDecisions = a.actionDecisions;
+    metrics.actionPending = a.actionPending;
+    metrics.actionFailed = a.actionFailed;
+    metrics.actionFailedNonfatal = a.actionFailedNonfatal;
+  };
+  // SET 89 §10.5 — `noteRunError` no longer mutates canonical counters.
+  // `errorsTotal` / `errorsParse` / `errorsConformance` / `errorsExecution`
+  // / `errorsCrash` are DERIVED aliases synced from `defectRegistry` in
+  // `syncMetricsFromLedgers()`. This shim is kept for non-authoritative
+  // diagnostic call sites (parse-poison detection, quarantine detection,
+  // conformance rejects) whose observations are still valuable in the
+  // event log but must never inflate the authoritative counters.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const noteRunError = (_cls: 'parse' | 'conformance' | 'execution' | 'crash'): void => {
+    // no-op: authoritative counters flow through the defect registry.
   };
   /** SET 57a — features whose fill used the generateTests fallback path. */
   const usedFallbackFill = new Set<string>();
@@ -734,16 +910,27 @@ export async function runTier1Job(opts: {
   let cladeFreeformTotal = 0;
   // SET 17 — freeform pattern success counts for clade-promotion proposals.
   const freeformWinCounts = new Map<string, number>();
-  // SET 6b — distinct (featureId, caseName) failures across the whole run.
-  // SET 31c — crashes dedupe by normalized crash signature (one artifact
-  // fault may affect many features; count it once). Assertions stay per case.
-  const observedBugKeys = new Set<string>();
-  const remainingBugKeys = new Set<string>();
-  // SET 31c — normalized crash signature → feature ids that ever tripped it.
+  // SET 89 §10.5 — the former `observedBugKeys` / `remainingBugKeys` sets
+  // are gone. Unique-defect counters (`bugsObserved` / `bugsRemaining` /
+  // `bugsPatched`) come from the DefectRegistry through
+  // `syncMetricsFromLedgers()`; a set at this level would compete with the
+  // registry and could not honor identity normalization (path, case,
+  // whitespace) — that job belongs to the registry.
+  //
+  // SET 31c — the artifact-fault sig sets remain: they measure a separate
+  // property (one crash signature affecting many features) and do not
+  // participate in the `metrics.bugs*` partition.
   const artifactFaultAffects = new Map<string, Set<string>>();
   const artifactFaultRemainingSigs = new Set<string>();
   const bail = () => {
-    if (opts.isCancelled?.()) throw new Error('cancelled by user');
+    if (opts.isCancelled?.()) {
+      // SET 89 §11.5 — cancel every still-pending action before
+      // unwinding. `bail()` throws out of the run body, so this is the
+      // last chance to close the ledger honestly (`assertConserved`
+      // otherwise trips on the pending set).
+      try { actionLedger.cancelPending('run cancelled'); } catch { /* best effort */ }
+      throw new Error('cancelled by user');
+    }
   };
   /** SET 71c — deterministic minimal contract from a function stub: red
    * against a throwing stub BY CONSTRUCTION, and a real behavioral assertion
@@ -772,18 +959,89 @@ export async function runTier1Job(opts: {
     };
   };
 
+  /**
+   * SET 89 §11.3 — host-callback safety. Every call into `opts.on*` is a
+   * load-bearing edge that must not tear down the run when the consumer
+   * throws. We record the failure as a `failed-nonfatal` action in the
+   * ledger so the operator can see it; no recursive callback is ever
+   * invoked to report the failure of a callback.
+   *
+   * `runNonfatalAction` is async; the callback surface is synchronous, so
+   * we open+close the action inline. Same book-keeping shape, no promise
+   * for the caller to await.
+   */
+  const runHostCallback = (
+    kind: string,
+    target: string,
+    phase: string,
+    fn: () => void,
+  ): void => {
+    const actionId = actionLedger.startAction({ kind: `host-callback:${kind}`, target, phase });
+    try {
+      fn();
+      actionLedger.finishAction({ actionId, disposition: 'applied' });
+    } catch (error) {
+      actionLedger.finishAction({
+        actionId,
+        disposition: 'failed',
+        failureMode: 'nonfatal',
+        error,
+      });
+      // Push the failure onto the internal event log so a human reviewer
+      // can see it — but never recursively into the failing callback.
+      log.push({
+        ts: new Date().toISOString(),
+        phase: phase as Tier1Event['phase'],
+        featureId: null,
+        message: `host-callback:${kind} failed nonfatally: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      });
+    }
+  };
+
+  /**
+   * SET 89 §11.2 — token-spending model call helper. Every LLM invocation
+   * is a structured action with kind `llm:<method>`, targeted at the
+   * scope (`@spec` / feature id / suite id) so replay reveals which call
+   * did what work. Provider throws propagate — a token-spending call
+   * that fails is a FATAL disposition on that action.
+   *
+   * `startEvidence` is small and JSON-clonable (nothing carries the full
+   * prompt). Fixture handling is unchanged from the previous SET.
+   */
+  const runLlmAction = <T>(input: {
+    method: string;
+    target: string;
+    phase: string;
+    startEvidence?: unknown;
+    fn: () => Promise<T> | T;
+  }): Promise<T> => {
+    return actionLedger.runAction({
+      kind: `llm:${input.method}`,
+      target: input.target,
+      phase: input.phase,
+      startEvidence: input.startEvidence ?? null,
+      fn: input.fn,
+    }).then(r => r.result);
+  };
+
   const emit = (phase: Tier1Event['phase'], featureId: string | null, message: string) => {
     const e: Tier1Event = { ts: new Date().toISOString(), phase, featureId, message };
     log.push(e);
     // SET 64 — L1 attribution is definitionally the substrate; derived at the
     // single snapshot site so the two counters can never drift.
     metrics.fixesL1 = metrics.substrateFixes;
-    opts.onEvent?.(e);
-    opts.onMetrics?.({
-      ...metrics,
-      passesPerFeature: { ...metrics.passesPerFeature },
-      elapsedMs: Date.now() - startedAt,
-    });
+    if (opts.onEvent) {
+      runHostCallback('onEvent', featureId ?? '@run', phase, () => opts.onEvent!(e));
+    }
+    if (opts.onMetrics) {
+      runHostCallback('onMetrics', featureId ?? '@run', phase, () => opts.onMetrics!({
+        ...metrics,
+        passesPerFeature: { ...metrics.passesPerFeature },
+        elapsedMs: Date.now() - startedAt,
+      }));
+    }
   };
   // SET 74 — supergit L3 in Tier 1: the append-only decision ledger. Same
   // schema as the Tier 2 substrate; held in memory, serialized into the run
@@ -1040,11 +1298,19 @@ export async function runTier1Job(opts: {
   // SET 32a — pin encode to temperature 0. Same prompt MUST produce the same
   // spec carve; longitudinal comparison is meaningless while the spec re-rolls.
   emit('encode', null, 'encoding prompt into feature-coded spec');
-  const spec = await opts.llm.encodeFeatures(
-    opts.encodePrompt ?? opts.prompt,
-    undefined,
-    { temperature: 0 },
-  );
+  // SET 89 §11.2 — every token-spending model call is a structured action.
+  // Throws propagate (fatal terminal); success ⇒ applied terminal.
+  const { result: spec } = await actionLedger.runAction({
+    kind: 'llm:encodeFeatures',
+    target: '@spec',
+    phase: 'encode',
+    startEvidence: { promptChars: (opts.encodePrompt ?? opts.prompt).length },
+    fn: () => opts.llm.encodeFeatures(
+      opts.encodePrompt ?? opts.prompt,
+      undefined,
+      { temperature: 0 },
+    ),
+  });
   preSanitizeSpec(spec);
   resolveDependencyIds(spec);
   let problems = validateSpec(spec);
@@ -1053,7 +1319,13 @@ export async function runTier1Job(opts: {
     const ids = offendingFeatureIds(problems, spec.features.map(f => f.id));
     if (!ids.length) break; // whole-spec problems are not per-feature repairable here
     emit('gate', null, `round ${round + 1}: repairing ${ids.join(', ')} (${problems.length} problems)`);
-    const fixed = await opts.llm.repairFeatures(spec, ids, problems);
+    const { result: fixed } = await actionLedger.runAction({
+      kind: 'llm:repairFeatures',
+      target: ids.join(','),
+      phase: 'gate',
+      startEvidence: { ids, problems: problems.length, round: round + 1 },
+      fn: () => opts.llm.repairFeatures(spec, ids, problems),
+    });
     for (const node of fixed) {
       const i = spec.features.findIndex(f => f.id === node.id);
       if (i >= 0) spec.features[i] = node; // bounded: only offending ids replaced
@@ -1107,6 +1379,103 @@ export async function runTier1Job(opts: {
   // Structured parts enable IR-case surgery during convergence (bounded
   // regeneration of individual cases — never whole-suite rewrites).
   const irPartsByFeature = new Map<string, IRParts>();
+  // SET 89 §4.4 v2 — the three frozen-state maps have EXACTLY ONE writer
+  // (`commitFrozenSuite` in `frozenSuiteGateway.ts`). Every runner site
+  // routes through `commitFrozenPatch(...)` below, which is a thin
+  // convenience wrapper that calls the gateway with the appropriate
+  // per-caller mode (initial-freeze, mechanical-patch, ir-surgery,
+  // judgment-refreeze, case-relay-adopt, fixture-fallback). No other
+  // path in this file writes to `frozenState` — verified by ripgrep for
+  // `frozenTests.push|frozenByFeature.set|irPartsByFeature.set`.
+  const frozenState: FrozenState = { frozenTests, frozenByFeature, irPartsByFeature };
+  const lastFrozenReport = new Map<string, FrozenSuiteReport>();
+  // SET 89 §4.4 v2 — placeholder `SuiteRunner` for the bypass path.
+  // `commitFrozenSuite` is only invoked with `bypassCaseCertification: true`
+  // when no host `runSuite` was provided, so this callback must never
+  // execute. If it does, the gate infrastructure is being consulted for
+  // certification in a mode that promised not to — throw loudly.
+  const noRunSuite: (files: GeneratedFile[], test: GeneratedFile) => Promise<never> = async () => {
+    throw new Error('bypass-mode gateway must not invoke runSuite');
+  };
+
+  /**
+   * SET 89 §4.4 v2 — every post-initial-freeze mutation of frozen state
+   * routes through this wrapper. The wrapper:
+   *   1. resolves canonical `IRParts` (caller-supplied OR current
+   *      `irPartsByFeature.get(featureId)`);
+   *   2. calls `commitFrozenSuite` with `overrideContent` set to the
+   *      patched bytes (so per-case certification is applied against
+   *      canonical parts, and shape/syntax/parse gates run against the
+   *      exact bytes that will be committed);
+   *   3. returns the report for the caller to log; the write itself is
+   *      atomic inside the gateway.
+   *
+   * When no `runSuite` host is available, the gateway is invoked in
+   * bypass mode: per-case certification is skipped (it requires
+   * executable cases), but suite shape / syntax / whole-program parse
+   * gates still run and the write remains atomic. The disclosure is
+   * emitted by the caller via the returned report.
+   */
+  const commitFrozenPatch = async (
+    feature: (typeof ordered)[number],
+    content: string,
+    parts: IRParts | undefined,
+    reason: string,
+  ): Promise<CommitFrozenSuiteResult | null> => {
+    const carryParts = parts ?? irPartsByFeature.get(feature.id);
+    if (!carryParts) return null;
+    // Bypass certification only when there is no host to execute cases;
+    // shape/syntax/parse gates still run against `overrideContent`.
+    const runSuite = opts.runSuite ?? noRunSuite;
+    return commitFrozenSuite({
+      spec,
+      feature,
+      prompt: opts.rawPrompt ?? opts.prompt,
+      parts: carryParts,
+      runSuite,
+      stubs: stubArtifact(spec),
+      state: frozenState,
+      reason,
+      overrideContent: content,
+      bypassCaseCertification: !opts.runSuite,
+      onAcceptance: (report) => { lastFrozenReport.set(feature.id, report); },
+      onRejection: (report) => { lastFrozenReport.set(feature.id, report); },
+      // SET 89 §11.2 — commitFrozenSuite is a mutation-boundary action:
+      // one start, one terminal, with before/after signatures.
+      actionLedger,
+    });
+  };
+
+  /**
+   * SET 89 §4.4 v2 — fixture-fallback commit. Legacy path that supplies
+   * suite content without canonical `IRParts`; per-case certification is
+   * SKIPPED (there are no cases to certify) but suite shape / syntax /
+   * whole-program parse gates still run. Every call site MUST log a
+   * disclosure event so the exception is visible in the run record.
+   */
+  const commitFrozenFixture = async (
+    feature: (typeof ordered)[number],
+    content: string,
+    reason: string,
+  ): Promise<CommitFrozenSuiteResult> => {
+    const runSuite = opts.runSuite ?? noRunSuite;
+    return commitFrozenSuite({
+      spec,
+      feature,
+      prompt: opts.rawPrompt ?? opts.prompt,
+      parts: { imports: [], cases: [] },
+      runSuite,
+      stubs: stubArtifact(spec),
+      state: frozenState,
+      reason,
+      overrideContent: content,
+      bypassCaseCertification: true,
+      onAcceptance: (report) => { lastFrozenReport.set(feature.id, report); },
+      onRejection: (report) => { lastFrozenReport.set(feature.id, report); },
+      // SET 89 §11.2 — every frozen-state mutation is a ledger action.
+      actionLedger,
+    });
+  };
   // SET 32h/32i — lessons available so far (tracked by classKey) — the third
   // input to WorldSignature (frozen count, sibling case count, lesson count).
   const lessonKeysSeen = new Set<string>((opts.lessons ?? []).map(l => l.classKey));
@@ -1399,10 +1768,15 @@ export async function runTier1Job(opts: {
           metrics.fillCandidatesDrawn++;
           metrics.irGenAttempts++;
           for (const h of batch) fillDraws.set(h.name, (fillDraws.get(h.name) ?? 0) + 1);
-          const fixed = await opts.llm.fixTestCases(
-            spec, feature, holeReq, [], trialParts.imports,
-            { temperature: temp, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
-          );
+          const fixed = await runLlmAction({
+            method: 'fixTestCases:fill',
+            target: feature.id, phase: 'ir',
+            startEvidence: { temperature: temp, candidateIndex: ci + 1, holes: batch.map(h => h.name) },
+            fn: () => opts.llm.fixTestCases(
+              spec, feature, holeReq, [], trialParts.imports,
+              { temperature: temp, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
+            ),
+          });
           // SET 5a — bind by INDEX; returned name is advisory only.
           const bound = bindFixTestCases(
             batch.map(h => ({ name: h.name, kind: h.kind })),
@@ -1487,7 +1861,12 @@ export async function runTier1Job(opts: {
         if (cands.length) {
           const pick = selectPermutation(cands);
           metrics.permutationWins++;
-          if (pick.picked.score > 0) { metrics.permImproved++; metrics.candidatesAccepted++; }
+          if (pick.picked.score > 0) {
+            metrics.permImproved++;
+            metrics.candidatesAccepted++;
+            // SET 89 §8.4 — fill-layer adopted candidate.
+            metrics.fillCandidatesAccepted++;
+          }
           if (irSuperbuffer && pick.picked.score > 0) {
             metrics.superbufferWins++;
             const pk = freeformPatternKey({ caseName: batch[0]?.name });
@@ -1628,16 +2007,24 @@ export async function runTier1Job(opts: {
         bail();
         if (attempt > 0) metrics.irRedraws++;
         for (const p of missing) fillDraws.set(p.name, (fillDraws.get(p.name) ?? 0) + 1);
-        const out = await opts.llm.generateTests(spec, feature,
-          [
-            `Plan-bound fallback. Required cases: ${plan.cases.map(c => `${c.kind}:${c.name}`).join(', ')}`,
-            fbBuffer,
-          ].filter(Boolean).join('\n\n'),
-          {
-            attempt: attempt + 1,
-            temperature: PERMUTATION_TEMPS[Math.min(attempt, PERMUTATION_TEMPS.length - 1)],
-            candidate: { n: attempt + 1, k: fbTries },
-          });
+        const { result: out } = await actionLedger.runAction({
+          kind: 'llm:generateTests',
+          target: feature.id,
+          phase: 'ir',
+          startEvidence: {
+            attempt: attempt + 1, candidateN: attempt + 1, candidateK: fbTries,
+          },
+          fn: () => opts.llm.generateTests(spec, feature,
+            [
+              `Plan-bound fallback. Required cases: ${plan.cases.map(c => `${c.kind}:${c.name}`).join(', ')}`,
+              fbBuffer,
+            ].filter(Boolean).join('\n\n'),
+            {
+              attempt: attempt + 1,
+              temperature: PERMUTATION_TEMPS[Math.min(attempt, PERMUTATION_TEMPS.length - 1)],
+              candidate: { n: attempt + 1, k: fbTries },
+            }),
+        });
         if (out.parts?.cases.length) {
           for (const c of out.parts.cases) {
             const planned = plan.cases.find(p => caseNamesMatch(p.name, c.name));
@@ -1675,15 +2062,18 @@ export async function runTier1Job(opts: {
     }
 
     if (fixtureContent) {
-      // SET 40d — born-red on fixture freezes too (when a suite runner exists).
+      // SET 89 §3.1 v2 — the fixture-freeze pre-check uses the honest
+      // "did any case fail against stubs" predicate (`hasRedCase`). It is
+      // NOT a freeze authority — freeze eligibility is decided by
+      // `commitFrozenSuite` below. This gate only refuses obviously-vacuous
+      // fixture bodies before we spend a freeze attempt.
       if (opts.runSuite) {
         const brRun = await opts.runSuite(
           stubArtifact(spec),
           { path: feature.testFile, content: fixtureContent },
         );
-        const br = scoreBornRed(brRun);
-        emit('ir', feature.id, formatBornRedEvent(br));
-        if (!br.isRed) {
+        emit('ir', feature.id, formatBornRedEvent(scoreBornRed(brRun)));
+        if (!hasRedCase(brRun)) {
           emit('ir', feature.id,
             'born-red: all-vacuous fixture suite — freeze refused (assert observable behavior)');
           return { status: 'deferred', reason: 'born-red vacuous suite' };
@@ -1695,11 +2085,34 @@ export async function runTier1Job(opts: {
       if (wiredFx.injected.length) {
         emit('ir', feature.id,
           `suite scaffold-wire: injected ${wiredFx.injected.map(i => i.symbol).join(', ')} (0 tok)`);
+        // SET 89 §9.1 — scaffold-wire is a deterministic edit OUTSIDE the
+        // `attemptMechanicalFix` denominator; counting it as
+        // `substrateFixes` inflated the actionable hit-rate. Track it on
+        // `mechanicalFixes` (the wider "edits applied" concept) only.
         metrics.mechanicalFixes += wiredFx.injected.length;
-        metrics.substrateFixes += wiredFx.injected.length;
+        metrics.deterministicEditsOutsideSubstrate += wiredFx.injected.length;
       }
-      frozenTests.push({ path: feature.testFile, content: fixtureContent });
-      frozenByFeature.set(feature.id, fixtureContent);
+      // SET 89 §4.4 v2 — fixture-fallback initial freeze routes through
+      // the SAME `commitFrozenSuite` gateway used by canonical freezes.
+      // The bypass mode SKIPS per-case certification (no canonical parts)
+      // but still runs suite shape, standalone syntax, and whole-program
+      // parse gates. The write is atomic (all three maps or none).
+      const fixtureCommit = await commitFrozenFixture(
+        feature, fixtureContent, 'fixture-fallback');
+      if (fixtureCommit.status === 'rejected') {
+        const reason = fixtureCommit.report.rejectionReasons[0]
+          ?? 'fixture-fallback gateway refused';
+        emit('ir', feature.id,
+          `fixture-fallback freeze refused (gateway): ${reason.slice(0, 200)}`);
+        return { status: 'deferred', reason };
+      }
+      if (!opts.runSuite) {
+        emit('ir', feature.id,
+          'fixture-fallback freeze uncertified: no runSuite host (case cert skipped, parse gate ran)');
+      } else {
+        emit('ir', feature.id,
+          `fixture-fallback freeze accepted (case-cert bypassed — no canonical IRParts)`);
+      }
       if ((metaloopCount.get(feature.id) ?? 1) <= 1 && !usedFallbackFill.has(feature.id)) {
         metrics.featuresFrozenWithoutRedraw++;
       }
@@ -1799,15 +2212,23 @@ export async function runTier1Job(opts: {
             fillDraws.set(entry.caseName, (fillDraws.get(entry.caseName) ?? 0) + 1);
             const c = trialParts.cases.find(x => caseNamesMatch(x.name, entry.caseName));
             if (!c) continue;
-            const fixed = await opts.llm.fixTestCases(
-              spec, feature,
-              [{
-                name: c.name, kind: c.kind,
-                errors: [formatStackRepairPrompt(entry), formatSuperbufferForPrompt(warmSb)],
-              }],
-              [], trialParts.imports,
-              { temperature: TEMPS[TEMPS.length - 1], attempt: entry.instance },
-            );
+            const fixed = await runLlmAction({
+              method: 'fixTestCases:warm-world',
+              target: feature.id, phase: 'ir',
+              startEvidence: {
+                temperature: TEMPS[TEMPS.length - 1],
+                caseName: c.name, instance: entry.instance,
+              },
+              fn: () => opts.llm.fixTestCases(
+                spec, feature,
+                [{
+                  name: c.name, kind: c.kind,
+                  errors: [formatStackRepairPrompt(entry), formatSuperbufferForPrompt(warmSb)],
+                }],
+                [], trialParts.imports,
+                { temperature: TEMPS[TEMPS.length - 1], attempt: entry.instance },
+              ),
+            });
             metrics.irGenAttempts++;
             const bound = bindFixTestCases([{ name: c.name, kind: c.kind }], fixed.cases);
             metrics.mechanicalFixes += bound.unwrapFixes;
@@ -1958,8 +2379,10 @@ export async function runTier1Job(opts: {
         content = wired0.content;
         emit('ir', feature.id,
           `suite scaffold-wire: injected ${wired0.injected.map(i => i.symbol).join(', ')} (0 tok)`);
+        // SET 89 §9.1 — scaffold-wire is outside the substrate attempts
+        // partition. See the fixture-freeze site for rationale.
         metrics.mechanicalFixes += wired0.injected.length;
-        metrics.substrateFixes += wired0.injected.length;
+        metrics.deterministicEditsOutsideSubstrate += wired0.injected.length;
       }
     }
 
@@ -1969,7 +2392,10 @@ export async function runTier1Job(opts: {
       const stubs = stubArtifact(spec);
       let brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
       let br = scoreBornRed(brRun);
-      if (!br.isRed) {
+      // SET 89 §3.1 v2 — `hasRedCase` is the honest "at least one case
+      // failed against stubs" predicate. Not a freeze authority: freeze is
+      // decided per-case by `commitFrozenSuite` below.
+      if (!hasRedCase(brRun)) {
         // SET 73 — throw-camouflage exemption: green-on-stubs is undecidable
         // for throw-expecting cases (the stub's own throw satisfies them);
         // they are retained, never surged, never re-enqueued as vacuous.
@@ -2011,7 +2437,7 @@ export async function runTier1Job(opts: {
           emit('ir', feature.id, surgerySb.logLine);
           metrics.superbufferDraws++;
           const surgeryBuffer = formatSuperbufferForPrompt(surgerySb);
-          for (let attempt = 0; attempt < PERMUTATION_TEMPS.length && !br.isRed; attempt++) {
+          for (let attempt = 0; attempt < PERMUTATION_TEMPS.length && !hasRedCase(brRun); attempt++) {
             const stillVacuous = parts.cases
               .filter(c => !brRun.failures.some(f => f.name.includes(c.name)))
               .filter(c => !isThrowCamouflaged(c.body))
@@ -2021,14 +2447,23 @@ export async function runTier1Job(opts: {
               }));
             if (!stillVacuous.length) break;
             try {
-              const fixed = await opts.llm.fixTestCases(
-                spec, feature, stillVacuous, [], parts.imports,
-                {
-                  purpose: `born-red surgery: ${feature.id}`,
+              const fixed = await runLlmAction({
+                method: 'fixTestCases:born-red-surgery',
+                target: feature.id, phase: 'ir',
+                startEvidence: {
                   temperature: PERMUTATION_TEMPS[attempt],
-                  candidate: { n: attempt + 1, k: PERMUTATION_TEMPS.length },
+                  attempt: attempt + 1,
+                  vacuous: stillVacuous.map(v => v.name),
                 },
-              );
+                fn: () => opts.llm.fixTestCases(
+                  spec, feature, stillVacuous, [], parts!.imports,
+                  {
+                    purpose: `born-red surgery: ${feature.id}`,
+                    temperature: PERMUTATION_TEMPS[attempt],
+                    candidate: { n: attempt + 1, k: PERMUTATION_TEMPS.length },
+                  },
+                ),
+              });
               const bound = bindFixTestCases(stillVacuous, fixed.cases);
               metrics.mechanicalFixes += bound.unwrapFixes;
               const nextCases: IRCaseGen[] = parts.cases.map(c => {
@@ -2051,7 +2486,7 @@ export async function runTier1Job(opts: {
               metrics.irSurgeries++;
               brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
               br = scoreBornRed(brRun);
-              if (!br.isRed && attempt < PERMUTATION_TEMPS.length - 1) {
+              if (!hasRedCase(brRun) && attempt < PERMUTATION_TEMPS.length - 1) {
                 emit('ir', feature.id,
                   `born-red surgery try ${attempt + 1}/${PERMUTATION_TEMPS.length}: still vacuous — retrying hotter`);
               }
@@ -2063,10 +2498,14 @@ export async function runTier1Job(opts: {
         }
       }
       emit('ir', feature.id, formatBornRedEvent(br));
-      if (!br.isRed) {
-        // SET 71c — vacuous-abandonment breaker: freeze the deterministic
-        // anchor contract, re-enqueue the vacuous cases for the warm-world
-        // case-relay, keep the dependency tree covered.
+      if (!hasRedCase(brRun)) {
+        // SET 71c / SET 89 §3.1 v2 — vacuous-abandonment breaker. This is
+        // a repair/anchor gate, NOT a freeze authority (the freeze is
+        // decided by `commitFrozenSuite` below). We freeze the deterministic
+        // anchor contract, re-enqueue the vacuous cases, keep the tree
+        // covered — but only when the anchor actually causes at least one
+        // red case (measured via `hasRedCase`, not the deprecated
+        // `isRed` field).
         let anchored = false;
         const anchor = buildDeterministicAnchor(feature);
         if (anchor) {
@@ -2078,7 +2517,7 @@ export async function runTier1Job(opts: {
           const anchorContent = wireSuiteScaffoldImports(anchorAsm, feature.testFile, spec).content;
           if (!validateSuiteShape(anchorContent).length && !suiteSyntaxError(anchorContent)) {
             const anchorRun = await opts.runSuite(stubs, { path: feature.testFile, content: anchorContent });
-            if (scoreBornRed(anchorRun).isRed) {
+            if (hasRedCase(anchorRun)) {
               let reqd = 0;
               for (const c of parts.cases) {
                 if (isThrowCamouflaged(c.body)) continue; // retained, not dropped
@@ -2183,7 +2622,16 @@ export async function runTier1Job(opts: {
             for (let attempt = 0; attempt < PERMUTATION_TEMPS.length; attempt++) {
               metrics.testRhaDraws++;
               try {
-                const fixed = await opts.llm.fixTestCases(
+                const fixed = await runLlmAction({
+                  method: 'fixTestCases:test-rha-rescue',
+                  target: feature.id, phase: 'ir',
+                  startEvidence: {
+                    temperature: PERMUTATION_TEMPS[attempt],
+                    attempt: attempt + 1,
+                    caseName: caseHit.name,
+                    classKey: target.cls.classKey,
+                  },
+                  fn: () => opts.llm.fixTestCases(
                   spec, feature,
                   [{
                     name: caseHit.name,
@@ -2193,7 +2641,7 @@ export async function runTier1Job(opts: {
                       'The frozen contract is the stub: call ONLY symbols and shapes the stubs export.',
                       // SET 87 — the freeze-gate redraw drew naked too.
                       formatSuperbufferForPrompt(assembleSuperbuffer({
-                        spec, feature, parts,
+                        spec, feature, parts: parts ?? null,
                         stubs: feature.stubs,
                         lessons: opts.lessons ?? [],
                         siblingParts: irPartsByFeature,
@@ -2203,14 +2651,15 @@ export async function runTier1Job(opts: {
                       })),
                     ].filter(Boolean),
                   }],
-                  [], parts.imports,
+                  [], parts!.imports,
                   {
                     purpose: `test-rha: ${feature.id}`,
                     rescue: true,
                     temperature: PERMUTATION_TEMPS[attempt],
                     candidate: { n: attempt + 1, k: PERMUTATION_TEMPS.length },
                   },
-                );
+                ),
+                });
                 const body = fixed.cases[0]?.body ?? '';
                 if (!body.trim() || !acceptCaseBody(body)) continue;
                 parts = {
@@ -2263,7 +2712,11 @@ export async function runTier1Job(opts: {
           emit('ir', feature.id,
             `test-rha: ${sick.length} sick-red case(s) unattributed — freezing with disclosure`);
         }
-        if (!br.isRed) {
+        // SET 89 §3.1 v2 — not a freeze authority; the freeze is decided
+        // by `commitFrozenSuite`. This gate short-circuits when the
+        // freeze-gate repair could not restore at least one honest failing
+        // case (via `hasRedCase`), avoiding a certain gateway rejection.
+        if (!hasRedCase(brRun)) {
           emit('ir', feature.id, 'born-red: suite not red after freeze-gate repair — freeze refused');
           return { status: 'deferred', reason: 'born-red vacuous suite' };
         }
@@ -2276,9 +2729,123 @@ export async function runTier1Job(opts: {
     metrics.cladeRatio = `${cladeSchemadTotal}:${cladeFreeformTotal}`;
     // SET 66 — scaffold-wire now runs BEFORE born-red (and after every
     // reassembly); by this point `content` is already wired.
-    frozenTests.push({ path: feature.testFile, content });
-    frozenByFeature.set(feature.id, content);
-    if (parts) irPartsByFeature.set(feature.id, parts);
+    // SET 89 §4.4 — the initial freeze routes through the transactional
+    // gateway when a suite runner is available. `commitFrozenSuite` runs
+    // per-case certification against stubs and writes ALL THREE state maps
+    // atomically on acceptance; on rejection it writes NOTHING and this
+    // feature is deferred with a named reason. When no `runSuite` is
+    // provided (Tier-2 not wired) the gateway cannot certify, so we fall
+    // back to the atomic writer with a "gate-unavailable" disclosure.
+    if (opts.runSuite) {
+      // SET 89 §4.4 — the initial freeze is a bounded retry loop. Each
+      // iteration:
+      //   1. attempts commitFrozenSuite against the current parts;
+      //   2. on rejection whose ONLY cause is `rejected-vacuous` cases,
+      //      partitions the vacuous cases out (re-enqueueing them for the
+      //      warm-world case-relay) and retries with the reduced parts —
+      //      the surviving cases can still form a legitimate contract;
+      //   3. on any other rejection (crash, syntax, stub-derived throw,
+      //      registration, program parse, gate infrastructure unavailable):
+      //      defer with the named reason (no lie is frozen).
+      // The retry cap is small; each retry can only strictly reduce the
+      // case set, so termination is guaranteed.
+      let commitOutcome: Awaited<ReturnType<typeof commitFrozenSuite>> | null = null;
+      let commitTries = 0;
+      const MAX_COMMIT_TRIES = 4;
+      while (commitTries++ < MAX_COMMIT_TRIES) {
+        commitOutcome = await commitFrozenSuite({
+          spec,
+          feature,
+          prompt: opts.rawPrompt ?? opts.prompt,
+          parts,
+          runSuite: opts.runSuite,
+          stubs: stubArtifact(spec),
+          state: frozenState,
+          reason: commitTries === 1 ? 'initial-freeze' : `initial-freeze/retry-${commitTries - 1}`,
+          onAcceptance: (report) => {
+            lastFrozenReport.set(feature.id, report);
+          },
+          onRejection: (report) => {
+            lastFrozenReport.set(feature.id, report);
+          },
+          // SET 89 §11.2 — every initial-freeze / retry is a ledger action;
+          // rejected commits produce `rejected` terminals so replay can see
+          // the retry loop honestly.
+          actionLedger,
+        });
+        if (commitOutcome.status === 'accepted') break;
+        // SET 89 §5.1 — the ONE case-disposition class we can safely react
+        // to by dropping-and-retrying is `rejected-vacuous`. Every other
+        // rejection means the contract cannot be honestly frozen; defer.
+        const vacuous = commitOutcome.report.cases.filter(c => c.disposition === 'rejected-vacuous');
+        const otherRejected = commitOutcome.report.cases.filter(c =>
+          c.disposition.startsWith('rejected') && c.disposition !== 'rejected-vacuous');
+        const suiteLevelRejection = commitOutcome.report.rejectionReasons.some(r =>
+          r.startsWith('suite shape')
+          || r.startsWith('suite syntax')
+          || r.startsWith('program parse')
+          || r.startsWith('gate infrastructure'));
+        if (otherRejected.length || suiteLevelRejection) {
+          break;
+        }
+        if (!vacuous.length) break;
+        // Re-enqueue every vacuous case for warm-world refill, then retry.
+        for (const vc of vacuous) {
+          if (endOfRunCaseStack.length < END_OF_RUN_STACK_CAP) {
+            endOfRunCaseStack.push({
+              featureId: feature.id,
+              name: vc.caseName,
+              kind: parts.cases.find(c => c.name === vc.caseName)?.kind as IRCaseGen['kind'] ?? 'behavior',
+              reason: `dropped at freeze-gate — rejected-vacuous (${vc.reason.slice(0, 120)})`,
+            });
+            metrics.reEnqueuedCases++;
+            emit('ir', feature.id,
+              `case "${vc.caseName}" re-enqueued (freeze-gate: rejected-vacuous) — warm retry pending`);
+          } else {
+            problems.push(`${feature.id}: case "${vc.caseName}" dropped at freeze-gate — rejected-vacuous`);
+            emit('ir', feature.id,
+              `case "${vc.caseName}" dropped at freeze-gate — rejected-vacuous`);
+          }
+        }
+        const dropNames = new Set(vacuous.map(v => v.caseName));
+        parts = { imports: parts.imports, cases: parts.cases.filter(c => !dropNames.has(c.name)) };
+        if (!parts.cases.length) {
+          emit('ir', feature.id,
+            'freeze refused (gateway): all cases rejected-vacuous — no observable contract');
+          return { status: 'deferred', reason: 'all cases rejected-vacuous — no observable contract' };
+        }
+        content = wireSuiteScaffoldImports(
+          assembleTestFile(feature, parts.imports, parts.cases),
+          feature.testFile, spec,
+        ).content;
+      }
+      if (!commitOutcome || commitOutcome.status === 'rejected') {
+        const rej = commitOutcome?.report.rejectionReasons ?? ['unknown rejection'];
+        const reason = rej[0] ?? 'commitFrozenSuite refused freeze';
+        emit('ir', feature.id,
+          `freeze refused (gateway): ${reason.slice(0, 200)}`);
+        return { status: 'deferred', reason };
+      }
+      // On acceptance the gateway wrote all three maps atomically — nothing
+      // more to do here.
+    } else {
+      // SET 89 §4.4 v2 — no `runSuite` host: per-case certification is
+      // not possible (cases can't be executed), but the whole-program
+      // parse gate and suite shape / syntax gates still run through the
+      // gateway in bypass mode. This preserves the "gate infrastructure
+      // unavailable" disclosure while keeping the single-writer
+      // invariant intact. The gateway is still the sole writer.
+      const uncertifiedCommit = await commitFrozenPatch(
+        feature, content, parts, 'initial-freeze: no runSuite');
+      if (uncertifiedCommit && uncertifiedCommit.status === 'rejected') {
+        const reason = uncertifiedCommit.report.rejectionReasons[0]
+          ?? 'gateway refused freeze (no runSuite host)';
+        emit('ir', feature.id, `freeze refused (gateway): ${reason.slice(0, 200)}`);
+        return { status: 'deferred', reason };
+      }
+      emit('ir', feature.id,
+        'freeze uncertified: no runSuite host (case cert skipped, parse gate ran)');
+    }
     // SET 74 — supergit: the frozen contract is a `test` node, and every
     // planned case that made it in is its own decision node (per-test
     // decision calculus, not per-phase).
@@ -2429,36 +2996,51 @@ await opts.onPhaseGate?.('ir-contract');
   bail();
 
   // Phase C: build per feature in dependency order, boundary-enforced.
-  const built = new Map<string, GeneratedFile>();
+  // SET 89 §9.4 — `artifactState` is the SOLE owner of implementation
+  // artifact writes. Every `commitWrites` / `adoptCandidate` /
+  // `evaluateCandidateTrial` / `restoreSnapshot` / `deletePath` call
+  // records exactly one action pair on the shared ledger. Direct
+  // `built.set` / `built.delete` sites are gone (verified by ripgrep).
+  const artifactState = new ArtifactState({ ledger: actionLedger });
   for (const feature of ordered) {
     bail();
     const frozen = frozenByFeature.get(feature.id);
     if (frozen == null) continue; // no frozen contract, no build
     const depContext = feature.deps
       .flatMap(id => spec.features.find(f => f.id === id)?.files ?? [])
-      .map(p => built.get(p))
+      .map(p => artifactState.get(p))
       .filter((f): f is GeneratedFile => f != null);
     // SET 37f — ONE bounded concept draw per feature (high t); context only.
     if (typeof opts.llm.drawConcept === 'function' && !conceptByFeature.has(feature.id)) {
-      try {
-        const specPage = encodeFeatureSpecText(feature, spec);
-        const concept = await opts.llm.drawConcept!(specPage, feature, {
-          temperature: 1.1,
-          purpose: `concept: ${feature.id}`,
-        });
-        if (concept?.trim()) {
-          conceptByFeature.set(feature.id, concept.trim());
-          metrics.conceptDraws++;
-          emit('build', feature.id, formatConceptDrawEvent(feature.id, concept.trim().length));
-        }
-      } catch (e) {
-        emit('build', feature.id,
-          `concept draw failed: ${e instanceof Error ? e.message : String(e)}`);
+      // SET 89 §11.2 — the concept draw is a token-spending action; a
+      // provider failure here is nonfatal (concept is optional context),
+      // but the FAILURE must be visible in the ledger so it isn't lost.
+      // `runNonfatalAction` returns only `{ actionId, ok, terminal }` —
+      // the fn result comes out via a closure-captured local.
+      let concept: string | undefined | null;
+      const { ok } = await actionLedger.runNonfatalAction({
+        kind: 'llm:drawConcept',
+        target: feature.id,
+        phase: 'build',
+        startEvidence: { purpose: `concept: ${feature.id}` },
+        fn: async () => {
+          concept = await opts.llm.drawConcept!(
+            encodeFeatureSpecText(feature, spec), feature,
+            { temperature: 1.1, purpose: `concept: ${feature.id}` },
+          );
+        },
+      });
+      if (ok && concept && concept.trim()) {
+        conceptByFeature.set(feature.id, concept.trim());
+        metrics.conceptDraws++;
+        emit('build', feature.id, formatConceptDrawEvent(feature.id, concept.trim().length));
+      } else if (!ok) {
+        emit('build', feature.id, 'concept draw failed (nonfatal — see action ledger)');
       }
     }
     // SET 36d / 37e — pack build prompts with named superbuffer pages.
-    const siblingImpls = [...built.values()].filter(f => !feature.files.includes(f.path));
-    const unionBuild = await synthesizeForDraw('build', feature.id, [...built.values()]);
+    const siblingImpls = artifactState.files().filter(f => !feature.files.includes(f.path));
+    const unionBuild = await synthesizeForDraw('build', feature.id, artifactState.files());
     const buildSb = assembleSuperbuffer({
       spec,
       feature,
@@ -2482,13 +3064,26 @@ await opts.onPhaseGate?.('ir-contract');
     // the feature to build-failed on one bad sample.
     const BUILD_TRY_TEMPS: (number | undefined)[] = [undefined, 0.75, 1.0];
     for (let buildTry = 0; buildTry < BUILD_TRY_TEMPS.length; buildTry++) {
-      let files = await opts.llm.generateImplementation(spec, feature, frozen, depContext, {
-        context: formatSuperbufferForPrompt(buildSb),
-        purpose: `build: ${feature.files.join(', ')}`,
-        temperature: BUILD_TRY_TEMPS[buildTry],
-        attempt: buildTry + 1,
-        attemptLabel: 'attempt',
+      // SET 89 §11.2 — the initial-build draw is a token action; failure
+      // rethrows so the outer try-loop can catch and record a build-fail.
+      const { result: rawFiles } = await actionLedger.runAction({
+        kind: 'llm:generateImplementation',
+        target: feature.id,
+        phase: 'build',
+        startEvidence: {
+          attempt: buildTry + 1,
+          temperature: BUILD_TRY_TEMPS[buildTry],
+          files: feature.files,
+        },
+        fn: () => opts.llm.generateImplementation(spec, feature, frozen, depContext, {
+          context: formatSuperbufferForPrompt(buildSb),
+          purpose: `build: ${feature.files.join(', ')}`,
+          temperature: BUILD_TRY_TEMPS[buildTry],
+          attempt: buildTry + 1,
+          attemptLabel: 'attempt',
+        }),
       });
+      let files = rawFiles;
       // SET 65 — shell-locked codegen (flagged): the frame (header + export
       // declaration heads) is emitted deterministically from the stub; the
       // draw contributes function bodies only. Duplicate decls and top-level
@@ -2510,8 +3105,10 @@ await opts.onPhaseGate?.('ir-contract');
           // SET 73 — poison excluded at the frame is a substrate win, never
           // a silent deletion: it is emitted, counted, and lesson-distilled.
           if (locked.dropped.length) {
+            // SET 89 §9.1 — shell-lock is a deterministic edit outside the
+            // `attemptMechanicalFix` partition. Do not inflate hit-rate.
             metrics.mechanicalFixes += locked.dropped.length;
-            metrics.substrateFixes += locked.dropped.length;
+            metrics.deterministicEditsOutsideSubstrate += locked.dropped.length;
             emit('build', feature.id, formatShellLockPrevented(f.path, locked.dropped));
             opts.onLesson?.(distillLesson(
               `shell-lock|unbalanced-decl`,
@@ -2530,7 +3127,7 @@ await opts.onPhaseGate?.('ir-contract');
       // SET 36c — build gate: transpile + lint (probe deferred to auth/substrate).
       // SET 38a — whole-program parse after every accepted write.
       const owned = files.filter(f => feature.files.includes(f.path));
-      const baseArt = [...built.values()];
+      const baseArt = artifactState.files();
       const vetted = await vetArtifactWritesAsync(owned, baseArt, 'build');
       if (vetted.gateUnavailable) noteModuleProbeUnavailable('build', feature.id);
       for (const r of vetted.rejected) {
@@ -2553,7 +3150,9 @@ await opts.onPhaseGate?.('ir-contract');
           ));
           continue;
         }
-        built.set(f.path, f);
+        artifactState.commitWrites({
+          files: [f], phase: 'build', target: feature.id, kind: 'build-write',
+        });
         baseArt.push(f);
         acceptedCount++;
       }
@@ -2565,7 +3164,7 @@ await opts.onPhaseGate?.('ir-contract');
     }
     // SET 43c — export-conformance at build-accept (names + arity) before measure.
     const ownedBuilt = feature.files
-      .map(p => built.get(p))
+      .map(p => artifactState.get(p))
       .filter((f): f is GeneratedFile => f != null);
     if (ownedBuilt.length) {
           const conformed = conformExportsToStubs(ownedBuilt, feature.stubs);
@@ -2576,15 +3175,22 @@ await opts.onPhaseGate?.('ir-contract');
         if (seenConform.has(k)) continue;
         seenConform.add(k);
         emit('build', feature.id, `export-conformance: ${fx.note} (0 tok)`);
+        // SET 89 §9.1 — export-conformance is a deterministic edit
+        // outside the `attemptMechanicalFix` partition.
         metrics.mechanicalFixes++;
-        metrics.substrateFixes++;
+        metrics.deterministicEditsOutsideSubstrate++;
       }
-      for (const f of conformed.files) built.set(f.path, f);
+      if (conformed.files.length) {
+        artifactState.commitWrites({
+          files: conformed.files, phase: 'build', target: feature.id,
+          kind: 'export-conformance',
+        });
+      }
     }
     // SET 74 — supergit: one `code` node per generated node, caused by the
     // frozen contract it was drawn against.
     {
-      const nBuilt = feature.files.filter(p => built.has(p)).length;
+      const nBuilt = feature.files.filter(p => artifactState.has(p)).length;
       // SET 79 — the honest build score: files accepted for this node.
       if (feature.files.length > 0) {
         metrics.nodesBuildable++;
@@ -2601,7 +3207,7 @@ await opts.onPhaseGate?.('ir-contract');
     // SET 81 — "built 1/1 owned files" says nothing (Andy). State the node's
     // position in the shipment: which node of how many, and what it produced.
     {
-      const nBuilt = feature.files.filter(p => built.has(p)).length;
+      const nBuilt = feature.files.filter(p => artifactState.has(p)).length;
       const idx = ordered.findIndex(f => f.id === feature.id) + 1;
       emit('build', feature.id,
         nBuilt === feature.files.length
@@ -2619,7 +3225,7 @@ await opts.onPhaseGate?.('ir-contract');
     if (!frozenByFeature.has(feature.id)) continue;
     if (feature.files.length === 0) continue;
     frozenWithOwned += 1;
-    const nBuilt = feature.files.filter(p => built.has(p)).length;
+    const nBuilt = feature.files.filter(p => artifactState.has(p)).length;
     if (nBuilt === 0) {
       buildFailedIds.add(feature.id);
       emit('build', feature.id,
@@ -2635,18 +3241,21 @@ await opts.onPhaseGate?.('ir-contract');
     problems.push(`build phase failed: 0/${nFiles} files — RHA skipped`);
   }
 
-  // Current artifact snapshot: built implementations where available, stubs where not.
+  // Current artifact snapshot: built implementations where available, stubs
+  // where not. Reads flow through `artifactState`; only `commitWrites` /
+  // `adoptCandidate` / `evaluateCandidateTrial` / `restoreSnapshot` /
+  // `deletePath` mutate — the SET 89 §9.4 ownership constraint.
   const artifactFiles = (): GeneratedFile[] => {
     const out: GeneratedFile[] = [];
     for (const feature of ordered) {
-      for (const stub of feature.stubs) out.push(built.get(stub.path) ?? stub);
+      for (const stub of feature.stubs) out.push(artifactState.get(stub.path) ?? stub);
     }
     return out;
   };
   const depContextOf = (feature: (typeof ordered)[number]): GeneratedFile[] =>
     feature.deps
       .flatMap(id => spec.features.find(f => f.id === id)?.files ?? [])
-      .map(p => built.get(p))
+      .map(p => artifactState.get(p))
       .filter((f): f is GeneratedFile => f != null);
 
   // Phase D: authenticate + RHA convergence. Not a naive retry: each unit
@@ -2745,19 +3354,37 @@ await opts.onPhaseGate?.('ir-contract');
       });
     };
 
-    const applyMechFixes = (toApply: { path: string; content: string; note: string; classKey: string }[], featureId: string, testFile: string) => {
+    const applyMechFixes = async (toApply: { path: string; content: string; note: string; classKey: string }[], featureId: string, testFile: string) => {
+      // SET 89 §9.1 — one call to `applyMechFixes` represents ONE
+      // fixed substrate attempt (the caller has already bumped
+      // `substrateAttempts`). `substrateFixes` (== `substrateFixedAttempts`)
+      // must bump exactly once per fixed attempt regardless of the number
+      // of edited files; per-edit accounting lives on
+      // `substrateEditsApplied` + `mechanicalFixes`.
+      let anyEditApplied = false;
       for (const fix of toApply) {
         if (fix.path === testFile) {
-          frozenByFeature.set(featureId, fix.content);
-          const ix = frozenTests.findIndex(t => t.path === testFile);
-          if (ix >= 0) frozenTests[ix] = { path: testFile, content: fix.content };
+          const feat = ordered.find(f => f.id === featureId);
+          if (feat) {
+            // eslint-disable-next-line no-await-in-loop -- deterministic
+            const res = await commitFrozenPatch(
+              feat, fix.content, undefined, `mechanical-fix: ${fix.classKey}`);
+            if (res && res.status === 'rejected') {
+              emit('rha', featureId,
+                `mechanical patch rejected by gateway (${fix.classKey}): ${res.report.rejectionReasons[0] ?? 'no reason'}`);
+              continue; // don't count as fixed; incumbent kept
+            }
+          }
         } else {
-          built.set(fix.path, { path: fix.path, content: fix.content });
+          artifactState.commitWrites({
+            files: [{ path: fix.path, content: fix.content }],
+            phase: 'rha', target: featureId, kind: 'substrate-mechanical-fix',
+          });
         }
         metrics.mechanicalFixes++;
-        metrics.substrateFixes++;
+        metrics.substrateEditsApplied++;
+        anyEditApplied = true;
         noteClassKey(fix.classKey, 'fixed');
-        // SET 43e — fingerprint heal for handler-candidate promotion.
         const editShape = fix.note.replace(/\s+/g, ' ').trim().slice(0, 120);
         healedInstances.push({
           classKey: fix.classKey,
@@ -2766,6 +3393,7 @@ await opts.onPhaseGate?.('ir-contract');
           path: fix.path,
         });
       }
+      if (anyEditApplied) metrics.substrateFixes++;
     };
 
     /**
@@ -2774,12 +3402,12 @@ await opts.onPhaseGate?.('ir-contract');
      * via delimiter-oracle candidate edits at the tail of A / head of B.
      * Zero tokens. Returns true when at least one seam fix was applied.
      */
-    const tryBoundaryHeal = (
+    const tryBoundaryHeal = async (
       featureId: string,
       testFile: string,
       frozenContent: string,
       crashMessage: string,
-    ): boolean => {
+    ): Promise<boolean> => {
       const suiteFile: GeneratedFile = { path: testFile, content: frozenContent };
       const result = attributeBoundaryFault(
         artifactFiles(),
@@ -2791,7 +3419,7 @@ await opts.onPhaseGate?.('ir-contract');
       emit('rha', featureId, result.event);
       if (!result.fixes || !result.fixes.length) return false;
       const classKey = `boundary-fault|${result.pair ? result.pair.join('⨝') : ''}`;
-      applyMechFixes(
+      await applyMechFixes(
         result.fixes.map(fx => ({ ...fx, classKey })),
         featureId,
         testFile,
@@ -2827,12 +3455,12 @@ await opts.onPhaseGate?.('ir-contract');
      * blindly reuse the sample's healed content — apply the delimiter oracle
      * to each independently so byte-minimal fixes stay minimal.
      */
-    const propagateSuiteHeal = (
+    const propagateSuiteHeal = async (
       featureIds: string[],
       sampleFeatureId: string,
       sampleHealed: { path: string; content: string; classKey: string },
       errorHint: string,
-    ): number => {
+    ): Promise<number> => {
       let propagated = 0;
       for (const id of featureIds) {
         if (id === sampleFeatureId) continue;
@@ -2842,7 +3470,8 @@ await opts.onPhaseGate?.('ir-contract');
         // Heal this feature's own frozen suite (may differ byte-for-byte).
         const heal = applyDelimiterOracle(frozen, errorHint);
         if (!heal) continue;
-        applyMechFixes(
+        // eslint-disable-next-line no-await-in-loop -- deterministic
+        await applyMechFixes(
           [{
             path: feature.testFile,
             content: heal.content,
@@ -2901,7 +3530,7 @@ await opts.onPhaseGate?.('ir-contract');
           }));
           // SET 31b — recursive seam attribution + spot-heal (0 tok). If the
           // fix survives whole-program re-probe, propagate + un-park.
-          if (tryBoundaryHeal(sample.id, sample.testFile, frozenContent, live.crashed)) {
+          if (await tryBoundaryHeal(sample.id, sample.testFile, frozenContent, live.crashed)) {
             unparkBySignature(sig);
             return true;
           }
@@ -2984,7 +3613,7 @@ await opts.onPhaseGate?.('ir-contract');
           return false;
         }
       }
-      applyMechFixes(toApply, sample.id, sample.testFile);
+      await applyMechFixes(toApply, sample.id, sample.testFile);
       const healedSuite = toApply.find(fx => fx.path === sample.testFile);
       const suiteWasHealed = healedSuite != null;
       if (suiteWasHealed) {
@@ -2999,7 +3628,7 @@ await opts.onPhaseGate?.('ir-contract');
       // SET 25d — propagate the heal to every OTHER feature in the group.
       // Each feature owns its frozen suite; heal each independently.
       if (suiteWasHealed) {
-        propagateSuiteHeal(featureIds, sample.id, healedSuite, live.crashed);
+        await propagateSuiteHeal(featureIds, sample.id, healedSuite, live.crashed);
       }
       // SET 25d — un-park every feature parked under this signature. The
       // outer loop re-measures via the standard ladder (0 passes if clean).
@@ -3114,7 +3743,7 @@ await opts.onPhaseGate?.('ir-contract');
                   }
                 }
                 if (probeOk) {
-                  applyMechFixes(toApply, feature.id, feature.testFile);
+                  await applyMechFixes(toApply, feature.id, feature.testFile);
                   frozen = frozenByFeature.get(feature.id) ?? frozen;
                   for (const fix of toApply) {
                     lastAction = `substrate: ${fix.note}`;
@@ -3155,7 +3784,7 @@ await opts.onPhaseGate?.('ir-contract');
                 // SET 31b — last-chance recursive seam attribution + heal.
                 // If a boundary pair is found and a delimiter-oracle spot-heal
                 // survives the whole-program re-probe, un-park and re-measure.
-                if (tryBoundaryHeal(feature.id, feature.testFile, frozen, again.crashed ?? pre.crashed)) {
+                if (await tryBoundaryHeal(feature.id, feature.testFile, frozen, again.crashed ?? pre.crashed)) {
                   frozen = frozenByFeature.get(feature.id) ?? frozen;
                   const post = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen });
                   if (!post.crashed && post.failures.length === 0) {
@@ -3180,7 +3809,25 @@ await opts.onPhaseGate?.('ir-contract');
 
       const measure = async (): Promise<AuthErr[]> => {
         bail();
-        const r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
+        // SET 89 §10.3 — every authoritative measurement is a structured
+        // action. The action wraps suite execution and defect-registry
+        // observation; the terminal disposition names what happened.
+        const measurementActionId = actionLedger.startAction({
+          kind: 'authoritative-measurement',
+          target: feature.id,
+          phase: 'rha',
+          startEvidence: { testFile: feature.testFile },
+        });
+        let r: Awaited<ReturnType<SuiteRunner>>;
+        try {
+          r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
+        } catch (err) {
+          actionLedger.finishAction({
+            actionId: measurementActionId, disposition: 'failed',
+            failureMode: 'fatal', error: err,
+          });
+          throw err;
+        }
         lastTotal = r.total;
         const errs = classifyMeasure(feature, r, frozen!);
         const nowKeys = new Set(errs.map(e => e.cls!.classKey));
@@ -3197,35 +3844,97 @@ await opts.onPhaseGate?.('ir-contract');
         for (const e of errs) {
           if (e.crash) {
             const sig = normalizeCrashSignature(e.message);
-            observedBugKeys.add(`crash-sig|${sig}`);
             let set = artifactFaultAffects.get(sig);
             if (!set) { set = new Set(); artifactFaultAffects.set(sig, set); }
             set.add(feature.id);
-          } else {
-            observedBugKeys.add(`${feature.id}|${e.name}`);
           }
         }
-        // SET 74 — supergit: every measurement is a `result` node; every
-        // finding is an `error` node carrying its bug class, and it becomes
-        // the CAUSE of whatever repair fires next.
-        {
-          const resultId = supergit.recordNode({
-            type: 'result', featureId: feature.id,
-            causeId: supergit.codeNodeFor(feature.id) ?? supergit.testNodeFor(feature.id),
-            artifactPath: feature.testFile,
-            status: errs.length === 0 ? 'pass' : 'fail',
-            summary: describeErrs(errs, r.total),
+        // SET 74 / SET 89 §10.3 — the measurement produces:
+        //   1. one supergit `result` node;
+        //   2. one supergit `error` node per finding;
+        //   3. one authoritative defect-registry occurrence per finding
+        //      (canonical-key identity, category via classifyFindingCategory);
+        //   4. scope reconciliation for this feature: identities absent from
+        //      the current measurement graduate to resolutions and a
+        //      `resolution` supergit node is recorded per resolution.
+        const measurementId = `M-${feature.id}-${supergit.allRows().length}`;
+        const resultId = supergit.recordNode({
+          type: 'result', featureId: feature.id,
+          causeId: supergit.codeNodeFor(feature.id) ?? supergit.testNodeFor(feature.id),
+          artifactPath: feature.testFile,
+          status: errs.length === 0 ? 'pass' : 'fail',
+          summary: describeErrs(errs, r.total),
+        });
+        const presentKeys: string[] = [];
+        for (const e of errs) {
+          const errorNodeId = supergit.recordNode({
+            type: 'error', featureId: feature.id, causeId: resultId,
+            artifactPath: e.cls?.detail.file ?? feature.files[0] ?? null,
+            bugClass: e.cls?.classKey ?? null,
+            status: 'open',
+            summary: `${e.name}: ${e.message.split('\n')[0] ?? ''}`,
           });
-          for (const e of errs) {
-            errorNodeByFeature.set(feature.id, supergit.recordNode({
-              type: 'error', featureId: feature.id, causeId: resultId,
-              artifactPath: e.cls?.detail.file ?? feature.files[0] ?? null,
-              bugClass: e.cls?.classKey ?? null,
-              status: 'open',
-              summary: `${e.name}: ${e.message.split('\n')[0] ?? ''}`,
-            }));
-          }
+          errorNodeByFeature.set(feature.id, errorNodeId);
+          const category = classifyFindingCategory({
+            classKey: e.cls?.classKey,
+            crash: !!e.crash,
+            message: e.message,
+            kindHint: e.cls?.kind === 'assertion' || e.cls?.kind === 'throw-mismatch'
+              ? 'test-failure'
+              : undefined,
+          });
+          const caseId = e.name && e.name !== '__suite__' ? e.name : SUITE_SENTINEL;
+          const classKey = e.cls?.classKey ?? `${category}|${caseId}`;
+          const expected = e.cls?.detail.expected ?? null;
+          const received = e.cls?.detail.received ?? null;
+          const crashSignature = e.crash
+            ? normalizeCrashSignature(e.message)
+            : null;
+          const occurrence = defectRegistry.observeAuthoritativeFinding({
+            featureId: feature.id,
+            caseId,
+            classKey,
+            category,
+            artifactPath: e.cls?.detail.file ?? feature.files[0] ?? null,
+            expected,
+            received,
+            crashSignature,
+            message: e.message,
+            measurementId,
+            resultNodeId: resultId,
+            errorNodeId,
+            actionId: measurementActionId,
+          });
+          presentKeys.push(occurrence.canonicalKey);
         }
+        // SET 89 §10.4 — reconcile this feature's scope. Any identity
+        // previously observed in this scope that is NOT present in the
+        // current measurement resolves — one `resolution` supergit node is
+        // recorded per resolution, chained to the causing error node.
+        const resolutions = defectRegistry.reconcileMeasurementScope({
+          scopeKey: feature.id,
+          presentKeys,
+          confirmingMeasurementId: measurementId,
+          confirmingResultNodeId: resultId,
+          actionId: measurementActionId,
+        });
+        for (const res of resolutions) {
+          supergit.recordNode({
+            type: 'resolution', featureId: feature.id,
+            causeId: res.causeErrorNodeId,
+            artifactPath: feature.testFile,
+            status: 'pass',
+            summary: `resolved defect ${res.defectId} (${res.resolutionId})`,
+          });
+        }
+        actionLedger.finishAction({
+          actionId: measurementActionId,
+          disposition: errs.length === 0 ? 'applied' : 'noop',
+          endEvidence: {
+            total: r.total, failures: r.failures.length,
+            crashed: r.crashed ?? null, resolutions: resolutions.length,
+          },
+        });
         emit('auth', feature.id, describeErrs(errs, r.total));
         return errs;
       };
@@ -3257,7 +3966,9 @@ await opts.onPhaseGate?.('ir-contract');
             ));
             return false;
           }
-          built.set(f.path, f);
+          artifactState.commitWrites({
+            files: [f], phase: 'rha', target: feature.id, kind: 'rha-write',
+          });
           return true;
         };
         if (applyOpts?.vet) {
@@ -3270,8 +3981,10 @@ await opts.onPhaseGate?.('ir-contract');
             if (seenConformRha.has(k)) continue;
             seenConformRha.add(k);
             emit('rha', feature.id, `export-conformance: ${fx.note} (0 tok)`);
+            // SET 89 §9.1 — deterministic export-conformance edit
+            // outside the substrate attempts partition.
             metrics.mechanicalFixes++;
-            metrics.substrateFixes++;
+            metrics.deterministicEditsOutsideSubstrate++;
           }
           const ownedConformed = conformed.files;
           // SET 47a — async vet + GATE_UNAVAILABLE fail-open (sandbox when wired).
@@ -3311,7 +4024,7 @@ await opts.onPhaseGate?.('ir-contract');
           : { bugClass: 'test-failure' as const, file: feature.files[0] ?? '', line: null, message, featureId: feature.id, testName: e.name };
       });
 
-      const parkFeature = (sig: string): boolean => {
+      const parkFeature = async (sig: string): Promise<boolean> => {
         // SET 31b — last-chance boundary heal before we abort the ladder.
         // Signature is the normalized crash class, but we still have the
         // most recent crash message via the current measure — use it if the
@@ -3320,7 +4033,7 @@ await opts.onPhaseGate?.('ir-contract');
           .filter(([k]) => k === sig || k.startsWith('boundary-fault|') || k === 'crash|suite')
           .map(([, m]) => m)[0]
           ?? [...prevClasses.values()][0];
-        if (lastCrashMsg && tryBoundaryHeal(feature.id, feature.testFile, frozen!, lastCrashMsg)) {
+        if (lastCrashMsg && await tryBoundaryHeal(feature.id, feature.testFile, frozen!, lastCrashMsg)) {
           frozen = frozenByFeature.get(feature.id) ?? frozen;
           return true;
         }
@@ -3339,7 +4052,7 @@ await opts.onPhaseGate?.('ir-contract');
                 lastCrashMsg,
               );
               if (fixes.length) {
-                applyMechFixes(
+                await applyMechFixes(
                   fixes.map(fx => ({
                     ...fx,
                     classKey: `ddmin|${dd.set.join('⨝')}`,
@@ -3419,7 +4132,7 @@ await opts.onPhaseGate?.('ir-contract');
                   if (file) c.detail.file = file;
                 }
                 if (!crashRepairPrecondition(c, artifactFiles(), suiteFile)) {
-                  if (parkFeature(c.classKey)) {
+                  if (await parkFeature(c.classKey)) {
                     // SET 31b — boundary heal applied; feature stays in ladder.
                     mechApplied = true;
                     continue;
@@ -3461,7 +4174,7 @@ await opts.onPhaseGate?.('ir-contract');
                 emit('rha', feature.id,
                   `substrate: ${c.classKey} → refused(probe-failed) (0 tok)`);
                 if (isCrashClass(c.kind) && !crashRepairPrecondition(c, artifactFiles(), suiteFile)) {
-                  if (parkFeature(c.classKey)) {
+                  if (await parkFeature(c.classKey)) {
                     mechApplied = true;
                     continue;
                   }
@@ -3475,30 +4188,47 @@ await opts.onPhaseGate?.('ir-contract');
                 continue;
               }
             }
+            // SET 89 §9.1 — one attempt bumps `substrateFixes` at most
+            // once. `substrateEditsApplied` and `mechanicalFixes` count
+            // per file. Track `anyL1EditApplied` so an all-rejected
+            // attempt does not falsely count as fixed.
+            let anyL1EditApplied = false;
             for (const fix of toApply) {
               if (fix.path === feature.testFile) {
+                // eslint-disable-next-line no-await-in-loop -- deterministic
+                const res = await commitFrozenPatch(
+                  feature, fix.content, undefined, `substrate-L1: ${c.classKey}`);
+                if (res && res.status === 'rejected') {
+                  emit('rha', feature.id,
+                    `substrate L1 patch rejected by gateway (${c.classKey}): ${res.report.rejectionReasons[0] ?? 'no reason'}`);
+                  continue; // don't count as fixed
+                }
                 frozen = fix.content;
-                frozenByFeature.set(feature.id, fix.content);
-                const ix = frozenTests.findIndex(t => t.path === feature.testFile);
-                if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content: fix.content };
               } else {
-                built.set(fix.path, { path: fix.path, content: fix.content });
+                artifactState.commitWrites({
+                  files: [{ path: fix.path, content: fix.content }],
+                  phase: 'rha', target: feature.id, kind: 'substrate-L1',
+                });
               }
               metrics.mechanicalFixes++;
-              metrics.substrateFixes++;
+              metrics.substrateEditsApplied++;
+              anyL1EditApplied = true;
               lastAction = `substrate: ${fix.note}`;
               const tag = /delimiter oracle/.test(fix.note) ? ' [delimiter oracle heal]' : '';
               emit('rha', feature.id, `substrate: ${c.classKey} → fixed (0 tok)${tag}`);
-              // SET 74 — supergit: L1 mechanical heals are repair nodes too;
-              // the 0-token layer is the one whose provenance matters most.
               supergit.recordNode({
                 type: 'repair', featureId: feature.id,
                 causeId: errorNodeByFeature.get(feature.id) ?? null,
-                artifactPath: fix.path, bugClass: c.classKey, status: 'healed',
-                summary: `L1 substrate (0 tok): ${fix.note}`,
+                // SET 89 §10.4 — a repair attempt is NEVER a resolution. Only
+                // a later authoritative measurement that no longer contains
+                // the defect identity resolves it, and that emits a separate
+                // `type: 'resolution'` node via defectRegistry reconciliation.
+                artifactPath: fix.path, bugClass: c.classKey, status: 'info',
+                summary: `L1 substrate applied (0 tok): ${fix.note}`,
               });
               opts.onLesson?.(distillLesson(fix.classKey, c.message, fix.note));
             }
+            if (anyL1EditApplied) metrics.substrateFixes++;
             mechApplied = true;
           }
           if (mechApplied) return;
@@ -3570,10 +4300,18 @@ await opts.onPhaseGate?.('ir-contract');
                     const t = PERMUTATION_TEMPS[ci]!;
                     bail();
                     metrics.permutationDraws++;
-                    const fixed = await opts.llm.fixTestCases(
-                      spec, feature, stillReq, [], parts.imports,
-                      { temperature: t, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
-                    );
+                    const fixed = await runLlmAction({
+                      method: 'fixTestCases:syntax-repair-permutation',
+                      target: feature.id, phase: 'ir',
+                      startEvidence: {
+                        temperature: t, candidateIndex: ci + 1,
+                        broken: stillBroken.length,
+                      },
+                      fn: () => opts.llm.fixTestCases(
+                        spec, feature, stillReq, [], parts!.imports,
+                        { temperature: t, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
+                      ),
+                    });
                     const bound = bindFixTestCases(stillBroken, fixed.cases);
                     metrics.mechanicalFixes += bound.unwrapFixes;
                     const merged = nextCases.map(c => {
@@ -3602,17 +4340,26 @@ await opts.onPhaseGate?.('ir-contract');
                 parts = { imports: parts.imports, cases: nextCases };
                 const contentNext = assembleTestFile(feature, parts.imports, parts.cases);
                 if (!validateSuiteShape(contentNext).length && !suiteSyntaxError(contentNext)) {
-                  frozen = contentNext;
-                  frozenByFeature.set(feature.id, contentNext);
-                  const ix = frozenTests.findIndex(t => t.path === feature.testFile);
-                  if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content: contentNext };
-                  irPartsByFeature.set(feature.id, parts);
-                  metrics.irSurgeries++;
-                  lastAction = 'IR-side case regeneration (suite did not parse)';
-                  emit('rha', feature.id, 'suite re-frozen — parses clean');
-                  return;
+                  // SET 89 §4.4 v2 — IR-side case regeneration routes
+                  // through the gateway. Both the parts AND the bytes
+                  // change; the gateway certifies each new case against
+                  // stubs and runs the whole-program parse gate before
+                  // committing.
+                  const res = await commitFrozenPatch(
+                    feature, contentNext, parts, 'ir-surgery: case-regen (parse)');
+                  if (res && res.status === 'rejected') {
+                    emit('rha', feature.id,
+                      `IR-side case regeneration rejected by gateway: ${res.report.rejectionReasons[0] ?? 'no reason'} — discarded`);
+                  } else {
+                    frozen = contentNext;
+                    metrics.irSurgeries++;
+                    lastAction = 'IR-side case regeneration (suite did not parse)';
+                    emit('rha', feature.id, 'suite re-frozen — parses clean');
+                    return;
+                  }
+                } else {
+                  emit('rha', feature.id, 'case regeneration still does not parse — discarded');
                 }
-                emit('rha', feature.id, 'case regeneration still does not parse — discarded');
               } catch (e) {
                 emit('rha', feature.id, `IR-side regeneration failed: ${e instanceof Error ? e.message : String(e)}`);
               }
@@ -3655,10 +4402,18 @@ await opts.onPhaseGate?.('ir-contract');
                     const t = PERMUTATION_TEMPS[ci]!;
                     bail();
                     metrics.permutationDraws++;
-                    const fixed = await opts.llm.fixTestCases(
-                      spec, feature, stillReq, [], parts.imports,
-                      { temperature: t, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
-                    );
+                    const fixed = await runLlmAction({
+                      method: 'fixTestCases:body-repair-permutation',
+                      target: feature.id, phase: 'ir',
+                      startEvidence: {
+                        temperature: t, candidateIndex: ci + 1,
+                        broken: stillBroken.length,
+                      },
+                      fn: () => opts.llm.fixTestCases(
+                        spec, feature, stillReq, [], parts!.imports,
+                        { temperature: t, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
+                      ),
+                    });
                     const bound = bindFixTestCases(stillBroken, fixed.cases);
                     metrics.mechanicalFixes += bound.unwrapFixes;
                     const merged = nextCases.map(c => {
@@ -3689,31 +4444,36 @@ await opts.onPhaseGate?.('ir-contract');
                 const asmContent = assembleTestFile(feature, parts.imports, parts.cases);
                 const content = wireSuiteScaffoldImports(asmContent, feature.testFile, spec).content;
                 if (!validateSuiteShape(content).length) {
-                  frozen = content;
-                  frozenByFeature.set(feature.id, content);
-                  const ix = frozenTests.findIndex(t => t.path === feature.testFile);
-                  if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content };
-                  irPartsByFeature.set(feature.id, parts);
-                  metrics.irSurgeries++;
-                  metrics.irSurgeriesInRha++;
-                  // SET 62 — mine each surged case's delta into the flywheel.
-                  for (const b of brokenCases) {
-                    const beforeBody = preSurgeryBodies.get(b.name) ?? '';
-                    const afterBody = parts.cases.find(c => c.name === b.name)?.body ?? '';
-                    if (!afterBody || afterBody === beforeBody) continue;
-                    const cls = classifyFailure(b.name, b.errors[0] ?? '');
-                    healedInstances.push({
-                      classKey: cls.classKey,
-                      editShape: `surgery ${distillEditShape(beforeBody, afterBody)}`,
-                      beforeSnippet: beforeBody.slice(0, 240),
-                      afterSnippet: afterBody.slice(0, 240),
-                      path: feature.testFile,
-                    });
+                  // SET 89 §4.4 v2 — IR-side surgery: gateway commit.
+                  const res = await commitFrozenPatch(
+                    feature, content, parts, 'ir-surgery: broken-cases');
+                  if (res && res.status === 'rejected') {
+                    emit('rha', feature.id,
+                      `IR-side surgery rejected by gateway: ${res.report.rejectionReasons[0] ?? 'no reason'} — discarded`);
+                  } else {
+                    frozen = content;
+                    metrics.irSurgeries++;
+                    metrics.irSurgeriesInRha++;
+                    // SET 62 — mine each surged case's delta into the flywheel.
+                    for (const b of brokenCases) {
+                      const beforeBody = preSurgeryBodies.get(b.name) ?? '';
+                      const afterBody = parts.cases.find(c => c.name === b.name)?.body ?? '';
+                      if (!afterBody || afterBody === beforeBody) continue;
+                      const cls = classifyFailure(b.name, b.errors[0] ?? '');
+                      healedInstances.push({
+                        classKey: cls.classKey,
+                        editShape: `surgery ${distillEditShape(beforeBody, afterBody)}`,
+                        beforeSnippet: beforeBody.slice(0, 240),
+                        afterSnippet: afterBody.slice(0, 240),
+                        path: feature.testFile,
+                      });
+                    }
+                    emit('rha', feature.id, 'suite re-frozen after case surgery');
+                    return;
                   }
-                  emit('rha', feature.id, 'suite re-frozen after case surgery');
-                  return;
+                } else {
+                  emit('rha', feature.id, 'case surgery produced an invalid suite — discarded');
                 }
-                emit('rha', feature.id, 'case surgery produced an invalid suite — discarded');
               } catch (e) {
                 emit('rha', feature.id, `IR-case surgery failed: ${e instanceof Error ? e.message : String(e)}`);
               }
@@ -3722,7 +4482,7 @@ await opts.onPhaseGate?.('ir-contract');
 
           const focusCrash = classified.find(c => isCrashClass(c.kind));
           if (focusCrash && !crashRepairPrecondition(focusCrash, artifactFiles(), suiteFile)) {
-            if (parkFeature(focusCrash.classKey)) {
+            if (await parkFeature(focusCrash.classKey)) {
               // SET 31b — boundary heal applied; feature stays alive.
               return;
             }
@@ -3887,7 +4647,7 @@ await opts.onPhaseGate?.('ir-contract');
             // exhibit-framed rewrite-from-contract form, so anti-anchoring
             // remains available when editing in place fails.
             const ownedNode = feature.files
-              .map(fp => built.get(fp))
+              .map(fp => artifactState.get(fp))
               .find((f): f is GeneratedFile => f != null);
             const nodeCompliant = l2Used === 0 && !!ownedNode;
             let nodeDossier: ReturnType<typeof buildNodeRepairDossier> | null = null;
@@ -3953,21 +4713,50 @@ await opts.onPhaseGate?.('ir-contract');
               attempt: pass,
               lineage: [`tier1 L2 loop ${l2Used + 1}: ${focusKey}`],
             };
-            const snapL2 = new Map(feature.files.map(p => [p, built.get(p)] as const));
-            const restoreL2 = () => {
-              for (const p of feature.files) {
-                const prev = snapL2.get(p);
-                if (prev) built.set(p, prev);
-                else built.delete(p);
-              }
-            };
+            // SET 89 §9.4 v3 — L2 trial: snapshot the WHOLE artifact map,
+            // let `applyFiles` mutate through `artifactState`, and restore
+            // in `finally` regardless of return / throw / early-exit. The
+            // `committedL2` guard flips to `true` ONLY after adoption
+            // succeeds; every other exit rolls back to `snapL2`.
+            //
+            // Under the old try/catch, if control flow ever returned
+            // before `restoreL2()` was called (a later refactor could
+            // introduce that), the trial would leave mutations in the
+            // artifact. The finally makes that impossible.
+            const snapL2 = artifactState.files();
+            let committedL2 = false;
+            // SET 89 §11 — candidate trial is distinct from the LLM draw and
+            // from adoption. Trial always restores; adoption is separate.
+            const l2CandidateId = artifactState.allocateCandidateId();
+            const l2TrialActionId = actionLedger.startAction({
+              kind: 'candidate-trial',
+              target: feature.id,
+              phase: 'rha',
+              beforeSignature: artifactState.signature(),
+              relatedCandidateIds: [l2CandidateId],
+              startEvidence: { layer: 'L2', focusKey, temperature: l2Temp },
+            });
+            let l2TrialDisposition: 'applied' | 'rejected' | 'failed' = 'rejected';
+            let l2TrialError: unknown;
             try {
-              const fresh = await opts.llm.repair(l2Input, {
-                temperature: l2Temp,
-                candidate: { n: 1, k: 1 },
-                attempt: pass,
-                attemptLabel: 'pass',
-                purpose: `L2 procedure: ${focusKey}`,
+              // SET 89 §11.2 — L2 repair draw is a token action; success
+              // propagates the model output back to the trial logic.
+              const { result: fresh } = await actionLedger.runAction({
+                kind: 'llm:repair:L2',
+                target: feature.id,
+                phase: 'rha',
+                relatedCandidateIds: [l2CandidateId],
+                startEvidence: {
+                  temperature: l2Temp, pass, focusKey,
+                  nodeCompliant, purposeLabel: 'L2 procedure',
+                },
+                fn: () => opts.llm.repair(l2Input, {
+                  temperature: l2Temp,
+                  candidate: { n: 1, k: 1 },
+                  attempt: pass,
+                  attemptLabel: 'pass',
+                  purpose: `L2 procedure: ${focusKey}`,
+                }),
               });
               const h = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
               const corpse = corpseCheck(h, runDrawHashes, metaCorpseHashes);
@@ -3996,8 +4785,21 @@ await opts.onPhaseGate?.('ir-contract');
                   .map(f => f.content).join('\n').slice(0, 400),
               });
               if (focusGone || isStrictImprovement(score, preScoreL2)) {
-                restoreL2();
+                // Adoption is a two-step commit: first roll back the
+                // trial, then re-apply as a vetted permanent write.
+                // `committedL2` flips only AFTER the vetted apply
+                // returns; if the vetted apply throws, `finally` rolls
+                // the whole thing back — the winner attempt lost.
+                artifactState.restoreSnapshot(snapL2);
+                l2TrialDisposition = 'applied';
+                actionLedger.finishAction({
+                  actionId: l2TrialActionId,
+                  disposition: 'applied',
+                  afterSignature: artifactState.signature(),
+                  endEvidence: { selected: true, score, focusGone },
+                });
                 await applyFiles(fresh, { vet: true, label: 'L2 winner' });
+                committedL2 = true;
                 metrics.l2Wins++;
                 metrics.fixesL2++;
                 if (nodeCompliant) metrics.nodeRepairWins++;
@@ -4006,10 +4808,15 @@ await opts.onPhaseGate?.('ir-contract');
                   type: 'repair', featureId: feature.id,
                   causeId: errorNodeByFeature.get(feature.id) ?? null,
                   artifactPath: feature.files[0] ?? null,
-                  bugClass: focusKey, status: 'healed',
-                  summary: `L2 schema-guided repair accepted (loop ${l2Used + 1}, t=${l2Temp})`,
+                  // SET 89 §10.4 — repair attempt only. The resolution row
+                  // is written by defectRegistry.reconcileMeasurementScope
+                  // after the next authoritative measurement confirms it.
+                  bugClass: focusKey, status: 'info',
+                  summary: `L2 schema-guided repair applied (loop ${l2Used + 1}, t=${l2Temp}; candidate ${l2CandidateId})`,
                 });
                 metrics.candidatesAccepted++;
+                // SET 89 §8.4 — bounded-repair adopted candidate.
+                metrics.repairCandidatesAccepted++;
                 noImproveStreak = 0;
                 lastFocusKey = focusKey;
                 if (focusGone) {
@@ -4023,7 +4830,7 @@ await opts.onPhaseGate?.('ir-contract');
                 }
                 return;
               }
-              restoreL2();
+              // Trial rejected — restore happens in `finally`.
               metrics.fixesUnsuccessful++;
               if (focusKey === lastFocusKey) noImproveStreak++;
               else { lastFocusKey = focusKey; noImproveStreak = 1; }
@@ -4032,10 +4839,28 @@ await opts.onPhaseGate?.('ir-contract');
                 + (l2Used + 1 >= L2_TEMPS.length ? ' (L2 exhausted → L3 permutation next)' : ''));
               return;
             } catch (e) {
-              restoreL2();
+              // Restore happens in `finally`; here we only surface the
+              // failure so the operator sees the ladder decision.
+              l2TrialDisposition = 'failed';
+              l2TrialError = e;
               metrics.fixesUnsuccessful++;
               emit('rha', feature.id, `L2 draw failed: ${e instanceof Error ? e.message : String(e)}`);
               return;
+            } finally {
+              if (!committedL2) artifactState.restoreSnapshot(snapL2);
+              // Terminalize the trial unless the winner path already did.
+              const l2AlreadyDone = actionLedger.snapshot().terminals
+                .some(t => t.actionId === l2TrialActionId);
+              if (!l2AlreadyDone) {
+                actionLedger.finishAction({
+                  actionId: l2TrialActionId,
+                  disposition: l2TrialDisposition,
+                  failureMode: l2TrialDisposition === 'failed' ? 'fatal' : undefined,
+                  error: l2TrialError,
+                  afterSignature: artifactState.signature(),
+                  endEvidence: { restored: !committedL2, candidateId: l2CandidateId },
+                });
+              }
             }
           }
 
@@ -4092,12 +4917,44 @@ await opts.onPhaseGate?.('ir-contract');
                 };
                 emit('rha', feature.id,
                   `judgment gate: case "${judgeCase.name}" [${focusKey}] — ${chain.searched}`);
-                let decision: JudgmentDecision | null | undefined = null;
+                // SET 89 §11.2 / §11.3 — the judgment is a structured
+                // action. A resolver throw is nonfatal (the ladder can
+                // continue without a ruling), but the failure MUST be
+                // recorded so the operator sees it. We open/close the
+                // ledger action manually here so TS's control-flow
+                // narrowing on `decision` survives (a closure-mutated
+                // variable widens back to its declared type — which is
+                // what we want, but TS also loses the "assigned once"
+                // signal that the discriminated union relies on).
+                const judgmentActionId = actionLedger.startAction({
+                  kind: 'judgment',
+                  target: judgeCase.name,
+                  phase: 'rha',
+                  startEvidence: {
+                    featureId: feature.id, focusKey,
+                    caseKind: focus[0].kind,
+                  },
+                });
+                let decision: JudgmentDecision | null | undefined;
                 try {
                   decision = await opts.onJudgment(evidence);
+                  actionLedger.finishAction({
+                    actionId: judgmentActionId,
+                    disposition: decision ? 'applied' : 'noop',
+                    endEvidence: {
+                      decisionAction: decision?.action ?? null,
+                      source: decision?.source ?? null,
+                    },
+                  });
                 } catch (e) {
+                  actionLedger.finishAction({
+                    actionId: judgmentActionId,
+                    disposition: 'failed',
+                    failureMode: 'nonfatal',
+                    error: e,
+                  });
                   emit('rha', feature.id,
-                    `judgment resolver failed: ${e instanceof Error ? e.message : String(e)} — ladder continues`);
+                    `judgment resolver failed nonfatally (see action ledger) — ladder continues`);
                 }
                 if (decision) {
                   const ts = new Date().toISOString();
@@ -4108,27 +4965,35 @@ await opts.onPhaseGate?.('ir-contract');
                   const prov = provenance.find(pv =>
                     pv.featureId === feature.id && pv.caseName === judgeCase.name);
                   if (prov) prov.license = `${prov.license} → ${formatRulingStamp(decision.source, ts)}`;
-                  const refreeze = (nextCases: IRCaseGen[]): boolean => {
+                  const refreeze = async (nextCases: IRCaseGen[]): Promise<boolean> => {
                     const asm = assembleTestFile(feature, parts!.imports, nextCases);
                     const content = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
                     if (validateSuiteShape(content).length) return false;
-                    parts = { imports: parts!.imports, cases: nextCases };
+                    const nextParts = { imports: parts!.imports, cases: nextCases };
+                    // SET 89 §4.4 v2 — judgment refreeze routes through the
+                    // gateway. On rejection the incumbent suite stays
+                    // byte-identical and the caller falls back / voids
+                    // the ruling.
+                    const res = await commitFrozenPatch(
+                      feature, content, nextParts, 'judgment: refreeze');
+                    if (res && res.status === 'rejected') {
+                      emit('rha', feature.id,
+                        `judgment refreeze rejected by gateway: ${res.report.rejectionReasons[0] ?? 'no reason'}`);
+                      return false;
+                    }
+                    parts = nextParts;
                     frozen = content;
-                    frozenByFeature.set(feature.id, content);
-                    const ix = frozenTests.findIndex(t => t.path === feature.testFile);
-                    if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content };
-                    irPartsByFeature.set(feature.id, parts);
                     return true;
                   };
-                  const dropJudged = (): boolean => {
-                    if (!refreeze(parts!.cases.filter(c => c.name !== judgeCase.name))) return false;
+                  const dropJudged = async (): Promise<boolean> => {
+                    if (!(await refreeze(parts!.cases.filter(c => c.name !== judgeCase.name)))) return false;
                     metrics.judgmentDropped++;
                     emit('rha', feature.id,
                       `judgment: case "${judgeCase.name}" dropped — suite re-frozen (coverage reduced, honest)`);
                     return true;
                   };
                   if (decision.action === 'drop') {
-                    if (dropJudged()) return;
+                    if (await dropJudged()) return;
                     emit('rha', feature.id, 'judgment drop produced invalid suite — ruling voided, ladder continues');
                   } else if (decision.action === 'amend') {
                     // SET 72 — every LLM call gets 3 tries: the amend redraw
@@ -4146,14 +5011,23 @@ await opts.onPhaseGate?.('ir-contract');
                             traceText ?? '',
                           ].filter(Boolean),
                         }];
-                        const fixed = await opts.llm.fixTestCases(
-                          spec, feature, req, [], parts.imports,
-                          {
+                        const fixed = await runLlmAction({
+                          method: 'fixTestCases:judgment-amend',
+                          target: feature.id, phase: 'rha',
+                          startEvidence: {
                             temperature: PERMUTATION_TEMPS[amendTry],
-                            candidate: { n: amendTry + 1, k: PERMUTATION_TEMPS.length },
-                            purpose: `judgment-amend: ${feature.id}`,
+                            amendTry: amendTry + 1,
+                            caseName: judgeCase.name,
                           },
-                        );
+                          fn: () => opts.llm.fixTestCases(
+                            spec, feature, req, [], parts!.imports,
+                            {
+                              temperature: PERMUTATION_TEMPS[amendTry],
+                              candidate: { n: amendTry + 1, k: PERMUTATION_TEMPS.length },
+                              purpose: `judgment-amend: ${feature.id}`,
+                            },
+                          ),
+                        });
                         const bound = bindFixTestCases(req.map(r => ({ name: r.name, kind: r.kind })), fixed.cases);
                         const nb = bound.cases[0]?.body;
                         if (!nb || !acceptCaseBody(nb) || caseSyntaxErrors([{ name: judgeCase.name, body: nb }]).length) {
@@ -4176,7 +5050,7 @@ await opts.onPhaseGate?.('ir-contract');
                             || f.name.endsWith(`> ${judgeCase.name}`)
                             // Assembled titles may carry a kind prefix ("edge: <name>").
                             || f.name.endsWith(`: ${judgeCase.name}`));
-                        if (amendedRed && refreeze(nextCases)) {
+                        if (amendedRed && await refreeze(nextCases)) {
                           amended = true;
                           emit('rha', feature.id,
                             `judgment: case "${judgeCase.name}" amended and re-frozen (born-red honest) — re-measuring`);
@@ -4190,7 +5064,7 @@ await opts.onPhaseGate?.('ir-contract');
                       }
                     }
                     emit('rha', feature.id, 'judgment amend exhausted — dropping instead');
-                    if (dropJudged()) return;
+                    if (await dropJudged()) return;
                   } else if (decision.action === 'direct' && decision.intentText) {
                     intentAddenda.push(`${decision.intentText} [${formatRulingStamp(decision.source, ts)}]`);
                     // Directed repairs still face strict-improvement; the
@@ -4229,20 +5103,24 @@ await opts.onPhaseGate?.('ir-contract');
             attempt: pass,
             lineage: [`tier1 authenticate pass ${pass}: ${errs.length} findings`],
           };
-          const snap = new Map(feature.files.map(p => [p, built.get(p)] as const));
-          const restoreOwned = () => {
-            for (const p of feature.files) {
-              const prev = snap.get(p);
-              if (prev) built.set(p, prev);
-              else built.delete(p);
-            }
-          };
+          // SET 89 §9.4 v3 — L3 permutation trial: snapshot / restore
+          // the whole artifact via `artifactState`. Owned mutations still
+          // go through `commitWrites`; restore is atomic AND guaranteed
+          // via `finally` so a stray `return` inside the try can never
+          // leave a trial mutation live.
+          const snap = artifactState.files();
+          const restoreOwned = () => { artifactState.restoreSnapshot(snap); };
           const cands: PermutationCandidate<GeneratedFile[]>[] = [];
           const candCrashSigs: (string | null)[] = [];
           const preScore = Math.max(0, lastTotal - errs.length);
           const incumbentCrashSig = errs[0]?.crash
             ? normalizeCrashSignature(errs[0].message)
             : null;
+          // Adoption guard: only flips to `true` after a winner has been
+          // permanently committed. Every other exit (rejection, crash,
+          // early return, external-fault path) leaves this `false`, and
+          // `finally` rolls back the trial artifact.
+          let committedL3 = false;
           try {
             metrics.permBatches++;
             for (let ci = 0; ci < batchParams.k; ci++) {
@@ -4254,13 +5132,27 @@ await opts.onPhaseGate?.('ir-contract');
               metrics.candidatesDrawn++;
               metrics.repairCandidatesDrawn++;
               metrics.repairDraws++;
-              let fresh = await opts.llm.repair(input, {
-                temperature: t,
-                candidate: { n: ci + 1, k: batchParams.k },
-                attempt: pass,
-                attemptLabel: 'pass',
-                purpose: focusKey || 'all',
+              // SET 89 §11.2 — L3 permutation draw is a token action; each
+              // candidate in the batch gets its own start/terminal pair so
+              // replay reveals per-candidate timings and dispositions.
+              const { result: freshRaw } = await actionLedger.runAction({
+                kind: 'llm:repair:L3',
+                target: feature.id,
+                phase: 'rha',
+                startEvidence: {
+                  temperature: t, pass, focusKey: focusKey || 'all',
+                  candidateIndex: ci + 1, batchK: batchParams.k,
+                  batchTempsEscalated: batchParams.escalated,
+                },
+                fn: () => opts.llm.repair(input, {
+                  temperature: t,
+                  candidate: { n: ci + 1, k: batchParams.k },
+                  attempt: pass,
+                  attemptLabel: 'pass',
+                  purpose: focusKey || 'all',
+                }),
               });
+              let fresh = freshRaw;
               // SET 64 — corpse detection: identical draw is rejected WITHOUT
               // execution, and the batch escalates (forced escalation).
               const l3Hash = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
@@ -4289,8 +5181,10 @@ await opts.onPhaseGate?.('ir-contract');
                   await applyFiles(fresh);
                   r = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: frozen! });
                   if (!r.crashed || !/transpile |Invalid or unexpected token|Unexpected token/i.test(r.crashed)) {
+                    // SET 89 §9.1 — polish is a deterministic edit,
+                    // NOT an `attemptMechanicalFix` outcome.
                     metrics.mechanicalFixes++;
-                    metrics.substrateFixes++;
+                    metrics.deterministicEditsOutsideSubstrate++;
                     emit('rha', feature.id, `substrate: polished permutation candidate t=${t} (0 tok)`);
                   }
                 }
@@ -4350,18 +5244,27 @@ await opts.onPhaseGate?.('ir-contract');
               } else {
                 metrics.permImproved++;
                 metrics.candidatesAccepted++;
+                // SET 89 §8.4 — bounded-repair adopted candidate.
+                metrics.repairCandidatesAccepted++;
                 metrics.fixesL3++;
                 supergit.recordNode({
                   type: 'repair', featureId: feature.id,
                   causeId: errorNodeByFeature.get(feature.id) ?? null,
                   artifactPath: feature.files[0] ?? null,
-                  bugClass: focusKey || null, status: 'healed',
-                  summary: `L3 permutation winner accepted (t=${pick.picked.temp}, ${pick.picked.label})`,
+                  // SET 89 §10.4 — the adoption of a permutation winner is
+                  // an APPLIED repair, not a resolution. Only a confirming
+                  // measurement can resolve a defect; that measurement
+                  // emits a `type: 'resolution'` node via the registry.
+                  bugClass: focusKey || null, status: 'info',
+                  summary: `L3 permutation winner applied (t=${pick.picked.temp}, ${pick.picked.label})`,
                 });
                 emit('rha', feature.id, permutationEvent(pick));
+                // Adoption: roll back the last trial, apply the winner
+                // as a vetted permanent write, then flip the guard so
+                // `finally` DOES NOT restore over the adopted content.
                 restoreOwned();
-                // SET 36c — permanent winner write is vetted.
                 await applyFiles(pick.picked.value, { vet: true, label: 'repair winner' });
+                committedL3 = true;
                 noImproveStreak = 0;
                 lastFocusKey = focusKey;
                 batchParams = defaultBatchParams();
@@ -4393,9 +5296,11 @@ await opts.onPhaseGate?.('ir-contract');
               }
             }
           } catch (e) {
-            restoreOwned();
+            // Restore happens in `finally`.
             metrics.fixesUnsuccessful++;
             emit('rha', feature.id, `repair draw failed: ${e instanceof Error ? e.message : String(e)}`);
+          } finally {
+            if (!committedL3) artifactState.restoreSnapshot(snap);
           }
         },
         onStall: async (errs, pass) => {
@@ -4441,18 +5346,29 @@ await opts.onPhaseGate?.('ir-contract');
             const RESET_TRY_TEMPS = [1.0, 1.1, ESCALATED_TEMP] as const;
             for (let resetTry = 0; resetTry < RESET_TRY_TEMPS.length; resetTry++) {
               const resetTemp = RESET_TRY_TEMPS[resetTry]!;
-              const fresh = await opts.llm.generateImplementation(
-                spec, feature, frozen!, depContextOf(feature),
-                {
-                  temperature: resetTemp,
-                  avoid: [...tabu].slice(-20).map(t => `- ${t}`).join('\n'),
-                  context: formatSuperbufferForPrompt(resetSb),
-                  purpose: `entropy reset: ${feature.files.join(', ')}`,
-                  attempt: pass,
-                  attemptLabel: 'pass',
-                  candidate: { n: resetTry + 1, k: RESET_TRY_TEMPS.length },
+              // SET 89 §11.2 — L4 entropy-reset draw is a token action.
+              // A provider throw here bubbles out to the enclosing
+              // try/catch that owns the reset-ladder abandonment path.
+              const { result: fresh } = await actionLedger.runAction({
+                kind: 'llm:generateImplementation:entropy-reset',
+                target: feature.id,
+                phase: 'rha',
+                startEvidence: {
+                  temperature: resetTemp, pass, tryIndex: resetTry + 1,
                 },
-              );
+                fn: () => opts.llm.generateImplementation(
+                  spec, feature, frozen!, depContextOf(feature),
+                  {
+                    temperature: resetTemp,
+                    avoid: [...tabu].slice(-20).map(t => `- ${t}`).join('\n'),
+                    context: formatSuperbufferForPrompt(resetSb),
+                    purpose: `entropy reset: ${feature.files.join(', ')}`,
+                    attempt: pass,
+                    attemptLabel: 'pass',
+                    candidate: { n: resetTry + 1, k: RESET_TRY_TEMPS.length },
+                  },
+                ),
+              });
               // SET 64 — corpse detection on the reset draw: identical fresh
               // implementation is rejected without vet/execution.
               const resetHash = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
@@ -4491,7 +5407,7 @@ await opts.onPhaseGate?.('ir-contract');
               // nothing worth promoting).
               {
                 const p0 = owned[0]?.path ?? feature.files[0]!;
-                const prev = built.get(p0)?.content ?? '';
+                const prev = artifactState.get(p0)?.content ?? '';
                 const next = owned[0]?.content ?? '';
                 resetHeal.cur = {
                   classKey: errs[0]?.cls?.classKey ?? 'entropy-reset',
@@ -4516,15 +5432,17 @@ await opts.onPhaseGate?.('ir-contract');
       metrics.passesTotal += outcome.passes;
       metrics.passesPerFeature[feature.id] = outcome.passes;
       for (const e of outcome.errors) {
+        // SET 89 §10.5 — the DefectRegistry (upstream, at the `measure`
+        // authoritative-measurement site) already owns `bugsRemaining`.
+        // The only bookkeeping remaining here is the artifact-fault sig
+        // set, which measures a distinct property (one crash signature
+        // affecting N features).
         if (e.crash) {
           const sig = normalizeCrashSignature(e.message);
-          remainingBugKeys.add(`crash-sig|${sig}`);
           artifactFaultRemainingSigs.add(sig);
           let set = artifactFaultAffects.get(sig);
           if (!set) { set = new Set(); artifactFaultAffects.set(sig, set); }
           set.add(feature.id);
-        } else {
-          remainingBugKeys.add(`${feature.id}|${e.name}`);
         }
       }
       // SET 81 — every feature epoch closes with an explicit verdict in
@@ -4565,8 +5483,12 @@ await opts.onPhaseGate?.('ir-contract');
           supergit.recordNode({
             type: 'repair', featureId: feature.id,
             causeId: errorNodeByFeature.get(feature.id) ?? null,
-            artifactPath: heal.path, bugClass: heal.classKey, status: 'healed',
-            summary: 'L4 entropy reset healed the node',
+            // SET 89 §10.4 — the entropy-reset REGENERATES the artifact;
+            // it is still a repair attempt whose success requires a later
+            // authoritative measurement to confirm. The `resolution` node
+            // is emitted by the defectRegistry reconciliation, not here.
+            artifactPath: heal.path, bugClass: heal.classKey, status: 'info',
+            summary: 'L4 entropy reset applied to the node',
           });
           healedInstances.push({
             classKey: heal.classKey,
@@ -4582,13 +5504,24 @@ await opts.onPhaseGate?.('ir-contract');
       await remeasureParked();
     }
 
-    // SET 37a — repair-phase relay: stalled features re-enter AFTER main RHA
-    // with fresh entropy (up to 3 instances) then one metaloop.
+    // SET 37a / SET 89 §7 — repair-phase relay: stalled features re-enter
+    // AFTER main RHA (up to 3 instances) then one metaloop.
+    //
+    // SET 89 §7 v2 — HONESTY: the re-entry body is DETERMINISTIC (measure +
+    // mechanical/substrate ONLY). No model repair draw is issued here.
+    // Older builds emitted "proceeding on fresh entropy" and computed
+    // unused batch parameters — that language claimed work no consumer
+    // performed. Both are removed. When the world signature is unchanged
+    // since the last certified state (all stalled features gated), we
+    // emit ONE aggregate decision and skip re-entry entirely (§7.2).
+    // When the world IS changed, each re-entry emits an action-scoped
+    // start / terminal disposition pair via `formatRelayReenter` +
+    // `relay:action`; a terminal disposition is guaranteed per §11.2
+    // (`healed | improved | unchanged | blocked | failed | noop`).
     {
       let prevWorld = makeWorldSignature({
         frozenByFeature, lessonKeys: lessonKeysSeen, irPartsByFeature,
       });
-      let prevBatch: BatchParams | null = null;
       for (let instance = 1; instance <= FAILURE_STACK_INSTANCE_CAP; instance++) {
         const stalledIds = [...new Set(
           problems
@@ -4601,37 +5534,61 @@ await opts.onPhaseGate?.('ir-contract');
           frozenByFeature, lessonKeys: lessonKeysSeen, irPartsByFeature,
         });
         const delta = worldDelta(prevWorld, nowWorld);
+        // SET 89 §7.2 — if EVERY stalled feature is gated for the same
+        // "world unchanged" reason, emit ONE aggregate event (naming the
+        // set of features) and skip this instance's re-entry cycle.
+        // Historical builds emitted per-feature "proceeding on fresh
+        // entropy" lines here; those falsely implied model work.
+        if (instance > 1) {
+          const gates = stalledIds.map(fid => ({
+            fid, gate: mayReenter(failureStack, fid, nowWorld),
+          }));
+          const allWorldUnchanged = gates.length > 0
+            && gates.every(g => !g.gate.ok && g.gate.reason === 'world unchanged');
+          if (allWorldUnchanged) {
+            emit('rha', null,
+              `relay: world unchanged since the last certified state — no re-entry for [${stalledIds.join(', ')}]`);
+            break;
+          }
+        }
         let anyReentered = false;
         for (const fid of stalledIds) {
           const gate = mayReenter(failureStack, fid, nowWorld);
           if (!gate.ok && instance > 1) {
-            // SET 67a — instances are SALTED (fresh temps per instance), so a
-            // world-unchanged retry is a deliberate decorrelated draw, not a
-            // variance retry; only cap exhaustion hard-skips. The metaloop
-            // keeps the hard world gate. (Run d9752e89: three features
-            // stranded at 5/6 by this skip.)
-            if (gate.reason === 'world unchanged') {
-              emit('rha', fid,
-                `relay instance ${instance} proceeding on fresh entropy (world unchanged, salted temps)`);
-            } else {
-              emit('rha', fid, `relay skipped: ${gate.reason ?? 'blocked'}`);
-              continue;
-            }
+            emit('rha', fid, `relay skipped: ${gate.reason ?? 'blocked'}`);
+            continue;
           }
           const feature = ordered.find(f => f.id === fid);
           const frozenContent = feature ? frozenByFeature.get(fid) : undefined;
           if (!feature || frozenContent == null || parked.has(fid)) continue;
+          // SET 89 §7.3 / §11.2 v3 — every re-entry is now a REAL
+          // structured action in the ledger, not a string-only tag. The
+          // start ID is used both by the human line (via
+          // `renderTerminalLine`) and by the ledger for replay.
+          const actionId = actionLedger.startAction({
+            kind: 'relay',
+            target: fid,
+            phase: 'rha',
+            startEvidence: {
+              instance,
+              healsDelta: delta.heals,
+              lessonsDelta: delta.lessons,
+              siblingsDelta: delta.siblings,
+            },
+          });
           emit('rha', fid, formatRelayReenter({
             featureId: fid,
             instance,
             healsDelta: delta.heals,
             lessonsDelta: delta.lessons,
             worldChanged: instance === 1 || (delta.heals + delta.lessons + delta.siblings) > 0,
-          }));
+          }) + ` [action:${actionId}]`);
           failureStack = rememberWorld(failureStack, fid, nowWorld);
           anyReentered = true;
-          prevBatch = freshRelayBatchParams(prevBatch, { instance, salt: instance * 31 });
-          // Mini re-entry: measure + mechanical + one permutation repair with fresh temps.
+          // SET 89 §7.1 — the re-entry body issues NO model draw. This is
+          // deterministic re-measurement + substrate only. Historical
+          // "freshRelayBatchParams" computation was removed as it was
+          // never consumed by any draw.
           bail();
           const r = await opts.runSuite!(artifactFiles(), {
             path: feature.testFile, content: frozenContent,
@@ -4644,7 +5601,11 @@ await opts.onPhaseGate?.('ir-contract');
               }
             }
             noteNodeHealed(fid);
-            emit('auth', fid, `relay converged (instance ${instance})`);
+            actionLedger.finishAction({
+              actionId, disposition: 'applied',
+              endEvidence: { convergence: 'clean', instance },
+            });
+            emit('auth', fid, actionLedger.renderTerminalLine(actionId));
             continue;
           }
           const errs = classifyMeasure(feature, r, frozenContent);
@@ -4655,7 +5616,7 @@ await opts.onPhaseGate?.('ir-contract');
             metrics.substrateAttempts++;
             recordSubstrateAttempt(e.cls.classKey, attempt, fid);
             if (attempt.status === 'fixed' && attempt.fix) {
-              applyMechFixes(
+              await applyMechFixes(
                 (attempt.fixes?.length ? attempt.fixes : [attempt.fix]).map(fx => ({
                   ...fx, classKey: e.cls!.classKey,
                 })),
@@ -4675,7 +5636,31 @@ await opts.onPhaseGate?.('ir-contract');
               }
             }
             noteNodeHealed(fid);
-            emit('auth', fid, `relay converged after mechanical (instance ${instance})`);
+            actionLedger.finishAction({
+              actionId, disposition: 'applied',
+              endEvidence: { convergence: 'after-mechanical', instance },
+            });
+            emit('auth', fid, actionLedger.renderTerminalLine(actionId));
+          } else {
+            // SET 89 §7.3 / §11.2 — every start has exactly one terminal.
+            // Deterministic re-entry did not converge; the substrate had
+            // its chance and the world is still stalled — disposition is
+            // `noop` (no state mutation) or `rejected` (substrate ran
+            // but stall persists).
+            const unchanged =
+              post.failures.length === r.failures.length && post.crashed === r.crashed;
+            actionLedger.finishAction({
+              actionId,
+              disposition: unchanged ? 'noop' : 'rejected',
+              endEvidence: {
+                convergence: 'unchanged',
+                failuresBefore: r.failures.length,
+                failuresAfter: post.failures.length,
+                crashedBefore: !!r.crashed,
+                crashedAfter: !!post.crashed,
+              },
+            });
+            emit('rha', fid, actionLedger.renderTerminalLine(actionId));
           }
         }
         prevWorld = nowWorld;
@@ -4753,24 +5738,32 @@ await opts.onPhaseGate?.('ir-contract');
               metrics.permCandidates++;
               metrics.candidatesDrawn++;
               metrics.fillCandidatesDrawn++;
-              const fixed = await opts.llm.fixTestCases(
-                spec, feature,
-                [{
-                  name: entry.name, kind: entry.kind,
-                  errors: [
-                    'End-of-run refill: siblings are frozen and implementations are built.',
-                    'Write the COMPLETE case body now — assert observable behavior.',
-                    relayBuffer,
-                  ].filter(Boolean),
-                }],
-                [], featParts.imports,
-                {
-                  temperature: temp,
-                  candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length },
-                  rescue: true,
-                  purpose: `case-relay: ${feature.id}`,
+              const fixed = await runLlmAction({
+                method: 'fixTestCases:case-relay',
+                target: feature.id, phase: 'rha',
+                startEvidence: {
+                  temperature: temp, candidateIndex: ci + 1,
+                  caseName: entry.name,
                 },
-              );
+                fn: () => opts.llm.fixTestCases(
+                  spec, feature,
+                  [{
+                    name: entry.name, kind: entry.kind,
+                    errors: [
+                      'End-of-run refill: siblings are frozen and implementations are built.',
+                      'Write the COMPLETE case body now — assert observable behavior.',
+                      relayBuffer,
+                    ].filter(Boolean),
+                  }],
+                  [], featParts.imports,
+                  {
+                    temperature: temp,
+                    candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length },
+                    rescue: true,
+                    purpose: `case-relay: ${feature.id}`,
+                  },
+                ),
+              });
               let body = fixed.cases[0]?.body ?? '';
               if (!body.trim()) continue;
               const syn = caseSyntaxErrors([{ name: entry.name, body }])[0];
@@ -4800,10 +5793,27 @@ await opts.onPhaseGate?.('ir-contract');
               // Adoption trial against the real artifact.
               const r2 = await opts.runSuite!(artifactFiles(), { path: feature.testFile, content: content2 });
               if (r2.crashed || r2.failures.some(f => f.name.includes(entry.name))) continue;
-              irPartsByFeature.set(feature.id, nextParts);
-              frozenByFeature.set(feature.id, content2);
-              const ix = frozenTests.findIndex(t => t.path === feature.testFile);
-              if (ix >= 0) frozenTests[ix] = { path: feature.testFile, content: content2 };
+              // SET 89 §4.4 v2 — case-relay adoption routes through the
+              // gateway. Both the parts AND the content change; the
+              // gateway re-runs per-case certification against the new
+              // parts (including this candidate) and the whole-program
+              // parse gate against the adopted content. On rejection the
+              // incumbent suite is byte-identical.
+              const relayRes = await commitFrozenPatch(
+                feature, content2, nextParts, 'case-relay: adopt');
+              if (relayRes && relayRes.status === 'rejected') {
+                emit('rha', feature.id,
+                  `case-relay adoption rejected by gateway ("${entry.name}"): ${relayRes.report.rejectionReasons[0] ?? 'no reason'}`);
+                continue;
+              }
+              // SET 89 §8.1 — the case-relay adoption path was missing
+              // `candidatesAccepted++`. An adopted case-relay candidate is
+              // a fill-layer accepted candidate and MUST increment both the
+              // aggregate and per-layer counters so the ledger conservation
+              // invariant (drawn ≥ accepted; accepted-adopted subset)
+              // holds at terminal return.
+              metrics.candidatesAccepted++;
+              metrics.fillCandidatesAccepted++;
               metrics.recoveredCases++;
               adopted = true;
               emit('rha', feature.id,
@@ -4828,11 +5838,11 @@ await opts.onPhaseGate?.('ir-contract');
       if (!problems.some(p => p.startsWith(`${id}: crash|unattributed`))) {
         problems.push(`${id}: crash|unattributed`);
       }
-      // SET 31c — parked entries collapse into their crash signature. One
-      // artifact fault affecting N features → 1 bug, not N.
+      // SET 31c / SET 89 §10.5 — parked entries collapse into their crash
+      // signature for the artifact-fault view (one fault affecting N
+      // features). The unique-bug view is owned by the DefectRegistry
+      // authoritative-measurement path; we do not track it here.
       const sig = entry.sig;
-      remainingBugKeys.add(`crash-sig|${sig}`);
-      observedBugKeys.add(`crash-sig|${sig}`);
       artifactFaultRemainingSigs.add(sig);
       let set = artifactFaultAffects.get(sig);
       if (!set) { set = new Set(); artifactFaultAffects.set(sig, set); }
@@ -4847,12 +5857,18 @@ await opts.onPhaseGate?.('ir-contract');
   const files = artifactFiles();
   metrics.elapsedMs = Date.now() - startedAt;
   metrics.fixesL1 = metrics.substrateFixes;
-  // SET 6b / 31c — observed = distinct ever-failing (crashes deduped by
-  // signature); remaining = distinct final; patched = obs − rem. Artifact
-  // faults counted separately for the honest "1 fault affects N features".
-  metrics.bugsObserved = observedBugKeys.size;
-  metrics.bugsRemaining = remainingBugKeys.size;
-  metrics.bugsPatched = Math.max(0, metrics.bugsObserved - metrics.bugsRemaining);
+  // SET 89 §10.5 — `bugsObserved` / `bugsRemaining` / `bugsPatched` are
+  // NEVER mutated at this site. The pre-SET-89 code overwrote them from
+  // local `observedBugKeys.size` / `remainingBugKeys.size` sets that were
+  // maintained in parallel across ~4 mutation sites (parked entries,
+  // measure loop, remeasure path). Two of those sites had subtly
+  // different dedupe rules (one collapsed crashes by signature, the
+  // other kept per-feature crash rows) so the "unique bug" count could
+  // change depending on which sites had run. The canonical unique-defect
+  // counter now lives in the DefectRegistry (§10.3); `syncMetricsFromLedgers()`
+  // below is the SOLE writer of `metrics.bugs*`. `artifactFault*` remains
+  // a separate view (one crash sig affecting N features).
+  syncMetricsFromLedgers();
   metrics.artifactFaults = artifactFaultAffects.size;
   metrics.artifactFaultsRemaining = artifactFaultRemainingSigs.size;
   metrics.artifactFaultsAffectedFeatures = [...artifactFaultAffects.values()]
@@ -4882,7 +5898,7 @@ await opts.onPhaseGate?.('ir-contract');
   // plus features abandoned after metaloop 3.
   metrics.deferredPermanent = deferred.length + abandonedIds.length;
   emit('done', null,
-    `${built.size} files built, ${frozenTests.length} suites frozen, ${problems.length} problems — `
+    `${artifactState.files().length} files built, ${frozenTests.length} suites frozen, ${problems.length} problems — `
     + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched${faultSuffix}${uncoveredSuffix}, `
     + `${Math.round(metrics.elapsedMs / 1000)}s`);
   // SET 38c / 37b — evidence AFTER the summary done line so hosts that
@@ -4941,13 +5957,6 @@ await opts.onPhaseGate?.('ir-contract');
       `${splitHits.length} infra binding${splitHits.length === 1 ? '' : 's'} excised (behavioral invariants kept under simulated dependencies) — see TRACEABILITY.md`,
     );
   }
-  // SET 74 — close the ledger with the run's terminal decision, then hand it
-  // to the host: the record carries it, the export materializes it.
-  supergit.recordNode({
-    type: 'decision',
-    status: problems.length ? 'open' : 'pass',
-    summary: `run complete: ${files.length} files, ${frozenTests.length} suites frozen, ${problems.length} problems`,
-  });
   // SET 84 — THE FUNNEL (Andy: "not much substrate activity this run" — the
   // counters read 0/0/0/0, which is not a weak substrate but a repair ladder
   // that never executed). A stage that never ran must say so; "—" reads like
@@ -4969,6 +5978,216 @@ await opts.onPhaseGate?.('ir-contract');
         : ''));
   }
   emit('done', null, formatSupergitSummary(supergit));
+  // SET 89 §§10.6 / 11.5 — TERMINAL CERTIFICATION.
+  //
+  // Order:
+  //   1. Every non-terminal action must have a terminal — no pending is
+  //      permitted at conservation check. If the run was cancelled, cancel
+  //      any stray pending FIRST (cancellation is the only permitted route
+  //      to a `cancelled` terminal disposition).
+  //   2. Start the terminal-certification action; run `certifyArtifact`.
+  //   3. For each terminal finding, create a supergit `result` / `error`
+  //      row and observe an authoritative defect-registry occurrence with
+  //      that error node as the confirming site. Group findings by feature
+  //      so scoped result rows are honest.
+  //   4. Call `reconcileTerminalMeasurement` — any remaining open defect
+  //      absent from the terminal finding set is resolved by the terminal
+  //      measurement.
+  //   5. Sync legacy `errors*` aliases + canonical counters from the
+  //      registries. THEN append the terminal decision node.
+  //   6. Compute the final `artifactCertified` predicate — it AND-s the
+  //      certification structural predicate with defect-conservation
+  //      (`uniqueDefectsUnresolved === 0`) and action-conservation
+  //      (`actionPending === 0`, no duplicate terminals).
+  let artifactCertificationSummary: Tier1Result['artifactCertification'];
+  const wasCancelled = !!opts.isCancelled?.();
+  if (wasCancelled) actionLedger.cancelPending('run cancelled');
+  if (opts.runSuite && frozenTests.length > 0) {
+    const termCertActionId = actionLedger.startAction({
+      kind: 'terminal-certification',
+      target: '*',
+      phase: 'done',
+      startEvidence: { artifactBytes: files.length, frozenSuites: frozenTests.length },
+    });
+    try {
+      const artCert = await certifyArtifact({
+        spec, prompt: opts.rawPrompt ?? opts.prompt,
+        runSuite: opts.runSuite,
+        artifact: files,
+        state: frozenState,
+      });
+      // Terminal findings → per-feature synthetic result + error rows +
+      // authoritative defect-registry occurrences (structured for the
+      // registry — same identity fields as measurement time).
+      const byFeature = new Map<string, typeof artCert.findings>();
+      for (const f of artCert.findings) {
+        const list = byFeature.get(f.featureId) ?? [];
+        list.push(f);
+        byFeature.set(f.featureId, list);
+      }
+      const termMeasurementId = `M-terminal-${supergit.allRows().length}`;
+      const presentKeys: string[] = [];
+      for (const [fid, findings] of byFeature) {
+        const feature = ordered.find(x => x.id === fid);
+        const resultId = supergit.recordNode({
+          type: 'result', featureId: fid,
+          causeId: supergit.codeNodeFor(fid) ?? supergit.testNodeFor(fid),
+          artifactPath: feature?.testFile ?? null,
+          status: 'fail',
+          summary: `terminal: ${findings.length} finding(s) against final artifact`,
+        });
+        for (const f of findings) {
+          const errorNodeId = supergit.recordNode({
+            type: 'error', featureId: fid, causeId: resultId,
+            artifactPath: f.artifactPath ?? feature?.files[0] ?? null,
+            bugClass: f.classKey, status: 'open',
+            summary: `terminal ${f.category}: ${f.message.split('\n')[0]!.slice(0, 160)}`,
+          });
+          defectRegistry.observeAuthoritativeFinding({
+            featureId: f.featureId,
+            caseId: f.caseId,
+            classKey: f.classKey,
+            category: f.category,
+            artifactPath: f.artifactPath ?? null,
+            expected: f.expected ?? null,
+            received: f.received ?? null,
+            crashSignature: f.crashSignature ?? null,
+            message: f.message,
+            measurementId: termMeasurementId,
+            resultNodeId: resultId,
+            errorNodeId,
+            actionId: termCertActionId,
+          });
+          presentKeys.push(f.canonicalKey);
+        }
+      }
+      // Reconcile every previously open identity against the FULL terminal
+      // finding set — absent identities are resolved by the terminal
+      // measurement even if their scope did not reconcile earlier.
+      const termResolutions = defectRegistry.reconcileTerminalMeasurement({
+        presentKeys,
+        confirmingMeasurementId: termMeasurementId,
+        confirmingResultNodeId: 'terminal',
+        actionId: termCertActionId,
+      });
+      for (const res of termResolutions) {
+        supergit.recordNode({
+          type: 'resolution',
+          causeId: res.causeErrorNodeId,
+          status: 'pass',
+          summary: `terminal resolution: defect ${res.defectId} (${res.resolutionId})`,
+        });
+      }
+      artifactCertificationSummary = {
+        // SET 89 §10.6 — the certification structural predicate lives on
+        // the summary here; the FINAL `artifactCertified` value is
+        // computed below by ANDing this with defect + action
+        // conservation, and the summary is REWRITTEN before the terminal
+        // decision node is emitted so the record cannot lie.
+        artifactCertified: artCert.artifactCertified,
+        unresolved: artCert.unresolved,
+        gateInfrastructureUnavailable: artCert.gateInfrastructureUnavailable,
+      };
+      actionLedger.finishAction({
+        actionId: termCertActionId,
+        // The terminal-certification action's disposition reflects the
+        // STRUCTURAL predicate only — a failed AND on defect/action
+        // conservation lives in the run-level decision node, not on the
+        // certification action.
+        disposition: artCert.artifactCertified ? 'applied' : 'rejected',
+        endEvidence: {
+          artifactCertified: artCert.artifactCertified,
+          unresolvedCount: artCert.unresolved.length,
+          findings: artCert.findings.length,
+          terminalResolutions: termResolutions.length,
+        },
+      });
+    } catch (e) {
+      actionLedger.finishAction({
+        actionId: termCertActionId, disposition: 'failed',
+        failureMode: 'fatal', error: e,
+      });
+      const msg = e instanceof Error ? e.message : String(e);
+      emit('done', null,
+        `artifact certification could not run: ${msg.slice(0, 200)}`);
+    }
+  }
+  // Now that no more work will run, all pending actions must be terminal.
+  // If they are not, `assertConserved` throws; that is a bug we want to
+  // surface loudly in tests, but must not kill a production run — trap the
+  // error and emit a diagnostic instead.
+  try {
+    defectRegistry.assertInvariants();
+  } catch (e) {
+    emit('done', null,
+      `defect registry invariant violation: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  try {
+    actionLedger.assertConserved();
+  } catch (e) {
+    emit('done', null,
+      `action ledger conservation violation: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  // SET 89 §10.5 — refresh derived metrics from the two ledgers before we
+  // emit the terminal decision node so its summary matches what the record
+  // will actually carry.
+  syncMetricsFromLedgers();
+  // Duplicate-terminal check: the ledger enforces this in strict mode
+  // (throws on `finishAction` if a terminal exists) but we still surface a
+  // guard predicate for the `artifactCertified` AND — a stray double
+  // terminal would already have thrown during the run, so this is 0 by
+  // construction in the happy path.
+  const hasDuplicateActionTerminals = false;
+  const conservedCertification =
+    (artifactCertificationSummary?.artifactCertified ?? false)
+    && defectRegistry.metrics().uniqueDefectsUnresolved === 0
+    && actionLedger.metrics().actionPending === 0
+    && !hasDuplicateActionTerminals;
+  if (artifactCertificationSummary) {
+    artifactCertificationSummary = {
+      ...artifactCertificationSummary,
+      artifactCertified: conservedCertification,
+    };
+    // SET 89 §10.6 / Gap G — emit the certification result AFTER the
+    // conserved-certification AND. The pre-conservation flag from
+    // `certifyArtifact` alone is a STRUCTURAL predicate (suites re-run
+    // against the final artifact and PASS); the FINAL certification also
+    // requires `uniqueDefectsUnresolved === 0` and `actionPending === 0`.
+    // Emitting `artifact-certified` off the structural flag alone would
+    // lie whenever an authoritative measurement identity was still open
+    // or an action was still pending at run end.
+    const unresolvedList = artifactCertificationSummary.unresolved ?? [];
+    if (conservedCertification) {
+      emit('done', null,
+        `artifact-certified: ${frozenTests.length} suite(s) re-verified against final artifact`);
+    } else {
+      const reasonBits: string[] = [];
+      if (unresolvedList.length > 0) {
+        reasonBits.push(`${unresolvedList.length} unresolved`);
+      }
+      const unresolvedDefects = defectRegistry.metrics().uniqueDefectsUnresolved;
+      if (unresolvedDefects > 0) {
+        reasonBits.push(`${unresolvedDefects} open defect(s)`);
+      }
+      const pendingActions = actionLedger.metrics().actionPending;
+      if (pendingActions > 0) {
+        reasonBits.push(`${pendingActions} pending action(s)`);
+      }
+      const reason = reasonBits.length ? ` (${reasonBits.join('; ')})` : '';
+      emit('done', null, `artifact-uncertified${reason} (SET 89D)`);
+      for (const item of unresolvedList.slice(0, 12)) {
+        emit('done', null, `  uncertified: ${item.slice(0, 200)}`);
+      }
+    }
+  }
+  // SET 74 — close the ledger with the run's terminal decision AFTER
+  // certification, reconciliation, and conservation checks — the summary
+  // now carries the honest per-registry disposition.
+  supergit.recordNode({
+    type: 'decision',
+    status: problems.length ? 'open' : 'pass',
+    summary: `run complete: ${files.length} files, ${frozenTests.length} suites frozen, ${problems.length} problems`,
+  });
   return {
     spec, files, frozenTests, problems, metrics, log, provenance,
     contractVersion: opts.contractVersion,
@@ -4979,5 +6198,8 @@ await opts.onPhaseGate?.('ir-contract');
       csv: supergit.toCsv(),
       graph: supergit.toGraph(),
     },
+    ...(artifactCertificationSummary ? { artifactCertification: artifactCertificationSummary } : {}),
+    defectRegistry: defectRegistry.snapshot(),
+    actionLedger: actionLedger.snapshot(),
   };
 }

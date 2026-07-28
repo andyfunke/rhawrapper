@@ -63,6 +63,28 @@ export interface RunReportMetrics {
   errorsConformance?: number;
   errorsExecution?: number;
   errorsCrash?: number;
+  // SET 89 §§10.5 / 11.4 — canonical counters. When present, replace the
+  // legacy `errors*` display block. When ABSENT on historical runs the UI
+  // renders "not recorded" (never zero — a run without the registry
+  // simply did not report those categories).
+  findingOccurrencesTotal?: number;
+  findingOccurrencesParse?: number;
+  findingOccurrencesConformance?: number;
+  findingOccurrencesExecution?: number;
+  findingOccurrencesCrash?: number;
+  findingOccurrencesTestFailure?: number;
+  uniqueDefectsObserved?: number;
+  uniqueDefectsResolved?: number;
+  uniqueDefectsUnresolved?: number;
+  actionStarts?: number;
+  actionTerminals?: number;
+  actionDecisions?: number;
+  actionPending?: number;
+  actionFailed?: number;
+  // SET 89 §11.4 Gap E — nonfatal-action counter. Distinct from
+  // `actionFailed` (which sums fatal + nonfatal) so the UI can show
+  // "host-callback threw once" without dressing the whole run in red.
+  actionFailedNonfatal?: number;
   deferredTotal?: number;
   deferredRelitigated?: number;
   deferredResolvedAfterRelitigation?: number;
@@ -220,12 +242,67 @@ export function RunReport({ metrics, costUsd }: {
           <Row label="totals in / out" value={`${fmt(m.tokensIn)} / ${fmt(m.tokensOut)}`} />
           {costUsd != null && <Row label="est. cost" value={`$${costUsd.toFixed(4)}`} />}
         </Group>
-        <Group title="ERRORS">
-          <Row label="total" value={fmt(m.errorsTotal)} tone={nz(m.errorsTotal) > 0 ? 'bad' : undefined} />
-          <Row label="parse" value={fmt(m.errorsParse)} />
-          <Row label="conformance" value={fmt(m.errorsConformance)} />
-          <Row label="execution" value={fmt(m.errorsExecution)} />
-          <Row label="crash-quarantined" value={fmt(m.errorsCrash)} />
+        <Group title="FINDING OCCURRENCES">
+          {/* SET 89 §10.5 — occurrences accrue at authoritative measurement
+              sites (freeze-time + terminal). Categories partition all
+              occurrences; the sum is exact by construction. When the
+              registry did not record this run (pre-SET 89 record), show
+              "not recorded" so a zero cannot be misread as clean. */}
+          {m.findingOccurrencesTotal == null ? (
+            <Row label="status" value="not recorded" tone="dim" />
+          ) : (
+            <>
+              <Row label="total" value={fmt(m.findingOccurrencesTotal)}
+                tone={nz(m.findingOccurrencesTotal) > 0 ? 'bad' : undefined} />
+              <Row label="parse" value={fmt(m.findingOccurrencesParse)} />
+              <Row label="conformance" value={fmt(m.findingOccurrencesConformance)} />
+              <Row label="execution" value={fmt(m.findingOccurrencesExecution)} />
+              <Row label="crash" value={fmt(m.findingOccurrencesCrash)} />
+              <Row label="test-failure" value={fmt(m.findingOccurrencesTestFailure)} />
+            </>
+          )}
+        </Group>
+        <Group title="UNIQUE DEFECTS">
+          {/* SET 89 §10.4 — a defect is unique by canonical identity;
+              resolution requires a confirming authoritative measurement
+              whose scope no longer contains the identity. */}
+          {m.uniqueDefectsObserved == null ? (
+            <Row label="status" value="not recorded" tone="dim" />
+          ) : (
+            <>
+              <Row label="observed" value={fmt(m.uniqueDefectsObserved)} />
+              <Row label="resolved" value={fmt(m.uniqueDefectsResolved)} tone="ok" />
+              <Row label="unresolved" value={fmt(m.uniqueDefectsUnresolved)}
+                tone={nz(m.uniqueDefectsUnresolved) > 0 ? 'bad' : undefined} />
+            </>
+          )}
+        </Group>
+        <Group title="ACTION LEDGER">
+          {/* SET 89 §11.4 — every action has exactly one terminal;
+              `pending` at the end of the run is a conservation bug. */}
+          {m.actionStarts == null ? (
+            <Row label="status" value="not recorded" tone="dim" />
+          ) : (
+            <>
+              <Row label="starts" value={fmt(m.actionStarts)} />
+              <Row label="terminals" value={fmt(m.actionTerminals)} />
+              <Row label="decisions" value={fmt(m.actionDecisions)} />
+              <Row label="pending" value={fmt(m.actionPending)}
+                tone={nz(m.actionPending) > 0 ? 'bad' : undefined} />
+              {/* SET 89 §11.4 Gap E — surface fatal and nonfatal
+                  failures separately. Nonfatal failures (host-callback
+                  throws, judgment resolver failures) don't fail the
+                  run but MUST be visible. When the field is missing
+                  (older runs before Gap E landed) the row is hidden. */}
+              <Row label="failed"
+                value={m.actionFailedNonfatal != null && nz(m.actionFailedNonfatal) > 0
+                  ? `${fmt(m.actionFailed)} (${fmt(m.actionFailedNonfatal)} nonfatal)`
+                  : fmt(m.actionFailed)}
+                tone={nz(m.actionFailed) > nz(m.actionFailedNonfatal ?? 0)
+                  ? 'bad'
+                  : (nz(m.actionFailedNonfatal ?? 0) > 0 ? 'dim' : undefined)} />
+            </>
+          )}
         </Group>
         <Group title="DEFERRED">
           <Row label="total" value={fmt(m.deferredTotal)} />

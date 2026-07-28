@@ -69,13 +69,27 @@ const persistCtl = {
   trace: [],
 };
 
-/** SET 41b — structured-clone-safe plain JSON (Maps/Sets/cycles/bigints). */
+/** SET 41b — structured-clone-safe plain JSON (Maps/Sets/cycles/bigints).
+ *
+ * SET 89 §11.5 Gap E — the DefectRegistry / ActionLedger snapshots that
+ * ride on `result.defectRegistry` and `result.actionLedger` are plain
+ * JSON already (arrays of literal shapes, no Errors, no Maps), so this
+ * generic path preserves them through the sanitize + persist + rehydrate
+ * cycle without special handling. Verified by
+ * `tests/tier1-set89-action-ledger.test.ts` export round-trip. If a new
+ * ledger field ever adds a non-plain type (Set, Map, Error), extend the
+ * `errShape` normalization in actionLedger.ts / defectRegistry.ts —
+ * this replacer is intentionally kept generic.
+ */
 function cloneSafeForPersist(value) {
   const seen = new WeakSet();
   return JSON.parse(JSON.stringify(value, (_key, v) => {
     if (typeof v === 'bigint') return String(v);
     if (v instanceof Map) return Object.fromEntries(v);
     if (v instanceof Set) return [...v];
+    if (v instanceof Error) {
+      return { name: v.name, message: v.message, stack: v.stack };
+    }
     if (typeof v === 'object' && v !== null) {
       if (seen.has(v)) return null;
       seen.add(v);

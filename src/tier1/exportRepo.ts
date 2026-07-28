@@ -128,6 +128,10 @@ export async function buildRepo(result: Tier1Result): Promise<RepoBuild> {
   // SET 74 — supergit materialization: the ledger the run actually recorded.
   // `.supergit/ledger.csv` + `graph.json` + `spec.json`, and commit trailers
   // that synchronize code position with ledger position in both directions.
+  //
+  // SET 89 §§10 / 11 — additionally materialize the canonical defect
+  // registry and action ledger as JSONL. Written into the initial commit
+  // (encode phase) so every downstream tool has access from commit 1.
   const sg = result.supergit;
   const sgFiles: Record<string, string> = sg
     ? {
@@ -136,6 +140,22 @@ export async function buildRepo(result: Tier1Result): Promise<RepoBuild> {
       '.supergit/spec.json': JSON.stringify(result.spec, null, 2),
     }
     : {};
+  if (result.defectRegistry) {
+    const dr = result.defectRegistry;
+    const lines: string[] = [];
+    for (const o of dr.occurrences) lines.push(JSON.stringify({ kind: 'occurrence', ...o }));
+    for (const r of dr.resolutions) lines.push(JSON.stringify({ kind: 'resolution', ...r }));
+    for (const i of dr.identities) lines.push(JSON.stringify({ kind: 'identity', ...i }));
+    sgFiles['.supergit/defects.jsonl'] = lines.join('\n') + (lines.length ? '\n' : '');
+  }
+  if (result.actionLedger) {
+    const al = result.actionLedger;
+    const lines: string[] = [];
+    for (const s of al.starts) lines.push(JSON.stringify({ ledgerKind: 'start', ...s }));
+    for (const t of al.terminals) lines.push(JSON.stringify({ ledgerKind: 'terminal', ...t }));
+    for (const d of al.decisions) lines.push(JSON.stringify({ ledgerKind: 'decision', ...d }));
+    sgFiles['.supergit/actions.jsonl'] = lines.join('\n') + (lines.length ? '\n' : '');
+  }
   /** Ledger coordinates of the newest node of a type (optionally per feature). */
   const nodeOf = (type: string, featureId?: string) => {
     const rows = (sg?.rows ?? []).filter(r =>

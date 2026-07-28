@@ -100,6 +100,15 @@ export const REPORT_COUNTER_KEYS = [
   'nodeRepairDraws', 'nodeRepairWins',
   'observationPolls', 'observationsNew', 'observationsCorroborated',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
+  // SET 89 §§10.5 / 11.4 — canonical registry-sourced counters. `errors*`
+  // above are legacy aliases retained for one release; new UI/exports
+  // prefer these.
+  'findingOccurrencesTotal', 'findingOccurrencesParse',
+  'findingOccurrencesConformance', 'findingOccurrencesExecution',
+  'findingOccurrencesCrash', 'findingOccurrencesTestFailure',
+  'uniqueDefectsObserved', 'uniqueDefectsResolved', 'uniqueDefectsUnresolved',
+  'actionStarts', 'actionTerminals', 'actionDecisions', 'actionPending', 'actionFailed',
+  'actionFailedNonfatal',
   'deferredTotal', 'deferredRelitigated', 'deferredResolvedAfterRelitigation', 'deferredPermanent',
   'nodesHealed', 'fixesUnsuccessful', 'fixesUnparseable',
 ] as const;

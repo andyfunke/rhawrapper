@@ -30,6 +30,12 @@ export type ExportRunLogInput = {
   corpusVersion?: string | null;
   /** SET 34 — optional precomputed evidence lines (else derived from events). */
   evidence?: string[] | null;
+  // SET 89 §§10 / 11 — canonical registries and terminal certification are
+  // shipped alongside metrics so downstream tools do not have to reconstruct
+  // them from event logs. Historical runs simply omit these fields.
+  defectRegistry?: unknown;
+  actionLedger?: unknown;
+  artifactCertification?: unknown;
 };
 
 function pad2(n: number): string {
@@ -105,8 +111,43 @@ export function buildRunLogTxt(input: ExportRunLogInput): string {
   } else {
     lines.push('(none)');
   }
+
+  // SET 89 §§10.5 / 11.4 / 12.3 — canonical registries emit summaries in the
+  // human-readable log; the full snapshots are always available in the JSON.
+  if (input.defectRegistry) {
+    lines.push('', '--- defect registry ---');
+    lines.push(summarizeDefectRegistry(input.defectRegistry));
+  }
+  if (input.actionLedger) {
+    lines.push('', '--- action ledger ---');
+    lines.push(summarizeActionLedger(input.actionLedger));
+  }
+  if (input.artifactCertification) {
+    lines.push('', '--- artifact certification ---');
+    lines.push(JSON.stringify(input.artifactCertification, null, 2));
+  }
   lines.push('');
   return lines.join('\n');
+}
+
+function summarizeDefectRegistry(snap: unknown): string {
+  if (!snap || typeof snap !== 'object') return '(none)';
+  const s = snap as { identities?: unknown[]; occurrences?: unknown[]; resolutions?: unknown[] };
+  return JSON.stringify({
+    identities: s.identities?.length ?? 0,
+    occurrences: s.occurrences?.length ?? 0,
+    resolutions: s.resolutions?.length ?? 0,
+  }, null, 2);
+}
+
+function summarizeActionLedger(snap: unknown): string {
+  if (!snap || typeof snap !== 'object') return '(none)';
+  const s = snap as { starts?: unknown[]; terminals?: unknown[]; decisions?: unknown[] };
+  return JSON.stringify({
+    starts: s.starts?.length ?? 0,
+    terminals: s.terminals?.length ?? 0,
+    decisions: s.decisions?.length ?? 0,
+  }, null, 2);
 }
 
 /** SET 57e — export carries the three function ratings next to the counters
@@ -134,6 +175,12 @@ export function buildRunLogJson(input: ExportRunLogInput): string {
       evidence,
       metrics: input.metrics ? exportMetricsWithScores(input.metrics) : null,
       epochs: input.epochs ?? [],
+      // SET 89 — canonical registries + terminal certification are
+      // included verbatim so downstream analyzers do not have to walk
+      // events. Missing on older records.
+      defectRegistry: input.defectRegistry ?? null,
+      actionLedger: input.actionLedger ?? null,
+      artifactCertification: input.artifactCertification ?? null,
     },
     null,
     2,

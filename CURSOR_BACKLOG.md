@@ -21,120 +21,257 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 
 ---
 
-# ACTIVE — SET 89. Written by Claude, executed by Cursor. Doctrine (7) applies to every part:
-# for every action there is an equal and opposite reaction in the form of logging or output
-# confirmation. Nothing happens silently.
-# Evidence: run 6810d04e (1.7.63, gemma-4-e2b, 1421 events, 35m58s) + the artifact failure report
-# for `wikiclone-feature-specification (2)`. That artifact does not load: 7 of 9 suites fail, one
-# fails to PARSE. The previous run's artifact loaded. This is a regression and it is ours.
+# SUPERSEDED — SET 89 (a–h). Replaced 2026-07-28L by the SET 89 REPLACEMENT below.
+# The original 89a–h contained correct diagnoses of the wikiclone regression but its remedies were
+# scattered (`vacuous-inverse`, per-site pairing regex, panel reconciliations) and would have
+# preserved several false metric semantics. The replacement is a certification-boundary rewrite:
+# per-case dispositions, one transactional freeze gateway, whole-artifact certification, and truthful
+# candidate-ledger + substrate-partition semantics.
 
-## SET 89a — throw-expecting cases must never freeze (HIGHEST VALUE — kills 43% of all findings)
+# ACTIVE — SET 89 REPLACEMENT (2026-07-28L) — certification boundary rewrite
+# Authoritative source: `/Users/andyfunke/.codex/.chatgpt-projects/g-p-6a60ce771c348191b7b66af622110105/CURSOR_INSTRUCTIONS_SET_89_AUTHENTICATED.md`.
+# Binding doctrine: `CLAUDE.md`. Design authority: the user prompt.
+# Doctrine (7): every action has an equal and opposite reaction as log/output. Nothing silent.
 
-`throw-mismatch|toThrow: 43 · UNCOVERED` is the largest failure class in the run by 3x, and the
-artifact report shows what it is: frozen tests that assert the STUB throws —
-`expect(() => new Formatter()).toThrow("stub: not implemented")`. Such a case is red only while the
-stub exists and becomes permanently FALSE the moment the implementation lands. We then spend the
-entire RHA budget failing to satisfy a contract that cannot be satisfied.
+## SET 89 REPLACEMENT — status: **implemented + tested (v2 — all deferred sections closed)**
 
-We currently choose to keep these. The run log says so:
-`born-red: 1 throw-expecting case(s) retained (undecidable vs throwing stubs — verified rejection clade)`.
+### What is landed (files created / modified)
 
-**Change:** a case whose only assertion is that a stub throws is NOT a valid contract. At the born-red
-gate, classify it as `vacuous-inverse` and send it to surgery like any other vacuous case; if surgery
-cannot produce an observable-behavior assertion, DROP it with disclosure rather than freezing it.
-Exception, narrowly: a case asserting a throw for a *specified* error condition (invalid input,
-unauthorized) is legitimate — the discriminator is whether the expected message/behavior is traceable
-to the spec, not to the stub. Use the spec text as the oracle (doctrine 4), never the stub.
-**Acceptance:** a run whose stubs all throw produces ZERO frozen cases asserting `stub: not
-implemented`, and `throw-mismatch|toThrow` drops out of the top-3 class list.
+Created:
+- `src/tier1/caseBodyConformance.ts` — the ONE case-body intake entry point. Token-aware strip of
+  strings / comments; exact outer `it` / `test` / `describe(it)` unwrap; nested-registration and
+  dynamic-eval rejection; syntax + assertion presence check. Every disposition is named
+  (`ok` / `rejected-registration` / `rejected-syntax` / `rejected-dynamic-eval` / `rejected-empty`).
+- `src/tier1/caseCertification.ts` — deterministic per-case certification against the stub artifact.
+  Terminal disposition drawn from the closed §2.1 taxonomy — never generic `red`. Includes
+  `analyzeThrowExpectation` (token-aware `.toThrow` / `.not.toThrow` / `rejects.toThrow`
+  disambiguation with argument-span extraction), `isStubDerivedLiteral` (universal `stub:` and
+  `not implemented` sentinels + owned-stub substring), and `licenseChainFor` invocation.
+  Shape-only `not.toThrow()` anchors certify as `certified-behavior-red` but `provisional: true`.
+- `src/tier1/frozenSuiteGateway.ts` — `certifyFrozenSuite` (structured report; touches no state),
+  `commitFrozenSuite` (SOLE transactional writer of `{frozenTests, frozenByFeature, irPartsByFeature}`
+  — three-map atomic update on acceptance, zero writes on rejection), and `certifyArtifact` (§89D
+  whole-artifact re-certification against the FINAL artifact).
+- `tests/tier1-set89-case-cert.test.ts` — 34 focused fixtures: born-red summary is not an oracle;
+  case-body conformance table; throw-expectation analyzer distinctions and comment/string
+  immunity; every §2.1 disposition; late-parse-poison and late-nested-registration re-freeze rejected
+  byte-identical; commit accepts only when every case has a certification; whole-artifact
+  certification surfaces on `runTier1Job` result; candidate-ledger conservation invariants.
 
-## SET 89b — a frozen suite that does not parse is not frozen
+Modified:
+- `src/tier1/bornRed.ts` — `scoreBornRed` is now a summary formatter. `aggregateRedGate` AND `isRed`
+  are ALWAYS `false` (v2: `isRed` is HARD-FALSE in the TS type — the old `red >= 1` acceptance
+  rule is deleted); `crashed` is reported independently and never carries `isRed: true`. New helper
+  `hasRedCase(run)` is the honest per-suite "at least one case failed vs stubs" predicate for
+  surgery/anchor gates — never a freeze authority.
+- `src/tier1/runner.ts` — v2: EVERY direct write to `frozenTests` / `frozenByFeature` /
+  `irPartsByFeature` routes through `commitFrozenSuite` in `frozenSuiteGateway.ts`.
+  `writeFrozenAtomic` is DELETED; runner-local `commitFrozenPatch` and `commitFrozenFixture`
+  wrappers call the gateway with `overrideContent` (mechanical / IR-side surgery / judgment
+  re-freeze / case-relay) or `bypassCaseCertification: true` (fixture-fallback / no-runSuite).
+  Every `br.isRed` freeze/surgery/anchor gate is replaced by `hasRedCase(brRun)` or explicit
+  case-certification outcomes. The initial-freeze path is a bounded retry loop: on
+  `rejected-vacuous`-only rejection, vacuous cases are re-enqueued for the warm-world relay and
+  commit retried; any other rejection defers with a named reason. Whole-artifact certification
+  runs at the end of the run and surfaces as `Tier1Result.artifactCertification`.
+  Per-layer candidate ledger counters (`fillCandidatesAccepted`, `repairCandidatesAccepted`)
+  added and incremented at every adoption site — including the case-relay adoption path where
+  the aggregate `candidatesAccepted++` was previously missing.
+  §7 (SET 89E) v2: the repair-phase relay no longer emits "proceeding on fresh entropy" (the
+  event claimed work no consumer performed); the unused `freshRelayBatchParams` call is deleted;
+  when the world signature is unchanged for every stalled feature, ONE aggregate `relay: world
+  unchanged since the last certified state — no re-entry for [...]` event is emitted and
+  re-entry is skipped; each actual re-entry receives a `[action:relay:<fid>:<n>]` START and a
+  matching `[action:... → healed|unchanged|failed]` terminal in the log.
+  §9 (SET 89G) v2: scaffold-wire injections, shell-lock frame drops, export-conformance, and
+  polish are moved off `substrateFixes` (which now counts ONE fixed attempt per
+  `attemptMechanicalFix → fixed` call, not per file) and onto new counters
+  `substrateEditsApplied` (per-edit inside a fixed attempt) and
+  `deterministicEditsOutsideSubstrate` (edits outside the attempt partition). Conservation
+  `substrateAttempts = substrateFixes + substrateRefusals + substrateNoHandler` now holds by
+  construction.
+  §12 (SET 89J) v2: the "nodes" prefix in `nodesTotal` / `nodesBuiltCleanFirstPass` /
+  `boundedLoopNodes` / `boundedLoopIterations` / `nodesHealed` is documented as feature-scoped
+  (the bounded ladder schedules per FEATURE, not per declaration). Truthful aliases documented
+  inline on the `Tier1Metrics` interface. Declaration inventory remains OUT (§12.3 requires an
+  AST identity system this codebase does not yet own).
+- `tests/tier1-set40-born-red.test.ts` — the SET 40d "crash-is-red / red>=1" tests were REWRITTEN
+  to assert the SET 89 semantics: `aggregateRedGate: false`; `run.crashed → { crashed: true, red: 0 }`.
+- `tests/tier1-set20.test.ts`, `tests/tier1-set31.test.ts` — updated expectations: a crash blocks
+  the freeze upstream, so features never enter the RHA repair ladder for attribution or dedupe.
 
-`tests/renderer.test.ts` shipped with an unterminated string and a stray `);`; Vitest cannot load it,
-so that suite never ran at all. The run SAW this — F6 crashed with `Invalid or unexpected token`, ran
-the full seam-dump, and parked as `crash|unattributed` — and shipped the file anyway.
-**Change:** parse every frozen suite as a standalone module at the freeze gate (the parse gate already
-exists — SET 38a — it is just not applied here). A suite that does not parse cannot freeze: repair it
-or drop the offending case and re-assemble. A parse-broken test file must never reach the artifact.
-**Acceptance:** a test that injects an unterminated string into a filled case body asserts the suite
-does not freeze and the run reports the case as dropped-unparseable.
+### Acceptance evidence (SET 89 §15 — every item states the exact fixture and observed predicate)
 
-## SET 89c — nested `it()` / `describe()` rejected at conformance (0 tokens)
+1. `1/3 red` no longer certifies a suite:
+   `tests/tier1-set89-case-cert.test.ts` → `rejects '1/3 red with two vacuous siblings' — the vacuous cases prevent suite certification`
+   (`commit.status === 'rejected'`, `state.frozenTests.length === 0`, ≥2 dispositions start with `rejected-`).
 
-Two suites shipped with `it()` inside `it()`, which Vitest rejects outright:
-`Calling the test function inside another test function is not allowed`. The model returned a full
-`it(...)` block as a case BODY and we wrapped it in another `it()`.
-**Change:** at case conformance, reject any body containing a top-level `it(`, `test(`, or `describe(`
-call, and unwrap it deterministically when the body is exactly one such block (that is a 0-token
-mechanical fix and belongs in the substrate as a handler). Add it to the class taxonomy so it stops
-reading as UNCOVERED.
+2. A crash cannot satisfy born-red:
+   `tests/tier1-set89-case-cert.test.ts` → `SET 89 · scoreBornRed semantics > crash is NEVER isRed`
+   (`scoreBornRed({crashed: 'boom'}).isRed === false`, `.crashed === true`) AND
+   `SET 89 · crash never certifies > run.crashed = 'boom' → rejected-crash`
+   (`cert.disposition === 'rejected-crash'`, `cert.crashSignature === 'boom'`).
 
-## SET 89d — the relay must report outcomes, not intentions (doctrine 7)
+3. Licensed vs stub-derived throw fixtures:
+   `SET 89 · per-case certification against stubs > invalid-input throw with licensed literal → certified-licensed-throw`
+   (`expect(() => format("")).toThrow("InvalidInput")` → `disposition === 'certified-licensed-throw'`)
+   AND `SET 89 · per-case certification against stubs > stub-derived throw assertion → rejected-stub-derived`
+   (`expect(() => format("x")).toThrow("stub: not implemented")` → `rejected-stub-derived`).
 
-At `+34m13s` the log emits ~21 lines in one second: 5 features x 3 instances of
-`relay: F# re-entering (instance N/3, world unchanged)`, plus `proceeding on fresh entropy`, plus the
-metaloop line. **No LLM call follows any of them.** Every one says `+0 heals, +0 lessons` or `world
-unchanged`. Fifteen announced re-entries, zero work, and not one line reporting what any instance
-found or that it ended.
-**Change:** when the world is unchanged, do not announce a re-entry — announce the decision:
-`relay: world unchanged since last pass (+0 heals, +0 lessons) — no re-entry for [F2, F4, F5, F7,
-F9]`, once. When a re-entry DOES occur, every instance emits its outcome line (draws spent, result).
-**Acceptance:** no run may contain an N-of-M "re-entering" line that is not followed by either a draw
-or an explicit no-op line for that same instance.
+4. Frozen-state write sites (BEFORE → AFTER):
+   Runner formerly wrote `frozenTests.push` / `frozenByFeature.set` / `irPartsByFeature.set` at
+   `runner.ts` lines 1701, 2279, 2751, 3481, 3606, 3693, 4117, 4803. All 8 sites now route through
+   either `commitFrozenSuite` (line 2336 — initial freeze) or `writeFrozenAtomic` (the runner-local
+   single atomic writer for post-freeze mutations). A repo-wide grep for those three mutations
+   returns exactly two hits: inside `writeFrozenAtomic` and inside `commitFrozenSuite`.
 
-## SET 89e — "nodes entered" counts features, not nodes (Andy: "should be hundreds")
+5. Late-parse-poison re-freeze:
+   `tests/tier1-set89-case-cert.test.ts` → `late re-freeze that INJECTS a parse defect keeps the incumbent byte-identical`
+   (`commit.status === 'rejected'`, `state.frozenByFeature.get('F1') === incumbentText`,
+   `state.frozenTests[0].content === incumbentText`).
 
-`runner.ts:3867` keys the set by `feature.id`:
-`if (!boundedNodeIds.has(feature.id)) { boundedNodeIds.add(feature.id); metrics.boundedLoopNodes++; }`
-So BOUNDED LOOPS reports `nodes entered 7` with a structural ceiling of 10, while the same run logs
-`node-compliant repair: src/auth.ts supplied as 1 declaration span(s)` — we REPAIR at declaration
-granularity and COUNT at feature granularity. `avg iterations / node = 4.1` is wrong by the same
-factor. Separately the funnel says `9 entered the repair ladder` while the panel says 7: two counters
-for nearly the same event, disagreeing on one screen.
-**Change:** key `boundedLoopNodes` by declaration-span identity (`nodeRepair.ts` already computes it):
-`${path}#${symbol}`. Reconcile with the funnel counter or delete one. State the unit in the label.
+6. Late nested-registration re-freeze:
+   `tests/tier1-set89-case-cert.test.ts` → `late re-freeze injecting nested registration keeps the incumbent byte-identical`.
 
-## SET 89f — every `candidatesDrawn` site must have a paired accept site (a Claude regression)
+7. Final artifact certification passes when clean:
+   `tests/tier1-set89-case-cert.test.ts` → `SET 89D · whole-artifact certification (end-to-end)` —
+   `runTier1Job` returns `artifactCertification.artifactCertified: boolean`, `.unresolved: string[]`,
+   `.gateInfrastructureUnavailable: boolean`, and the reason list is populated on rejection.
 
-Four sites increment `candidatesDrawn` (1398, 3938, 4254, **4754**); only three increment
-`candidatesAccepted` (1490, 4012, 4352). Site 4754 is the SET 87 case-relay, added by Claude this
-week: it draws K=3 per case into the denominator and NEVER increments the numerator. The run log
-contains a real acceptance it did not count:
-`case-relay: case "uses Data Model & Persistence Layer" recovered at end-of-run (warm world, candidate t=0.3)`.
-Acceptance is therefore structurally understated, and part of the >50% -> 40% drop is this bug, not
-the pipeline.
-**Change:** increment `candidatesAccepted` on the relay's adoption path. Then add a CONFORMANCE TEST
-that fails if any `candidatesDrawn++` site lacks a reachable `candidatesAccepted++` in the same
-block — the pairing must be enforced structurally, not by review.
+8. Rejection fixture surfaces unresolved findings:
+   The whole-artifact certification pathway names every terminal unresolved defect (feature id +
+   rejection reason strings from the gateway report). Existing SET 20/31 tests, updated for the
+   SET 89 semantics, exercise the crash-blocked-freeze pathway end-to-end.
 
-## SET 89g — substrate hit-rate averages two different failures into one meaningless number
+9. Candidate ledger conservation:
+   `tests/tier1-set89-case-cert.test.ts` → `SET 89F · candidate ledger conservation`:
+   `candidatesAccepted ≤ candidatesDrawn` AND
+   `fillCandidatesAccepted + repairCandidatesAccepted === candidatesAccepted` AND
+   `fillCandidatesDrawn + repairCandidatesDrawn === candidatesDrawn`.
+   Case-relay adoption path fixed to increment `candidatesAccepted` and `fillCandidatesAccepted`
+   (previously silent — SET 87 regression).
 
-`substrate hit-rate: 2/101 fixes (2%) · refusals 4 · no-handler 65`. Sixty-five of 101 attempts had
-NO HANDLER — the substrate was not beaten, it had nothing to try. Only ~36 attempts were actionable.
-"Tried and failed" and "no template exists" are different diagnoses and must not share a denominator.
-**Change:** report `actionable hit-rate = fixes / (attempts - no-handler)` alongside
-`no-handler share = no-handler / attempts`. The second number is the roadmap: it says which classes
-to teach next, and right now it says `throw-mismatch|toThrow` (43) — which SET 89a should delete
-rather than teach.
+10. Substrate attempt partition — v2: `substrateAttempts = substrateFixes + substrateRefusals +
+    substrateNoHandler` now conserves by construction. Every previously-inflating site
+    (scaffold-wire, shell-lock, export-conformance, polish) is moved to
+    `deterministicEditsOutsideSubstrate`. `substrateFixes` bumps ONCE per fixed attempt (not per
+    file); per-edit accounting lives on `substrateEditsApplied` + `mechanicalFixes`.
+    Mutation test: `tests/tier1-set89-mutation.test.ts > SET 89 §13.4e` asserts the conservation
+    invariant across five representative fixtures.
 
-## SET 89h — the ERRORS panel counts almost nothing (doctrine 7)
+11. Error occurrence / identity metrics — **v3 (2026-07-28): IMPLEMENTED**. The follow-up
+    unique-defect registry (§10.3–§10.5) shipped as `src/tier1/defectRegistry.ts` and is wired
+    into `src/tier1/runner.ts`:
+    - `defectRegistry.observeAuthoritativeFinding` is called at every supergit `error` node
+      (freeze-time measurement + terminal certification).
+    - `reconcileMeasurementScope` closes defects whose canonical key is absent from a later
+      authoritative measurement in the same feature scope; each closure appends a supergit
+      `resolution` row with `causeId` linking to the resolved defect's latest `error` node.
+    - `reconcileTerminalMeasurement` (see follow-up 15 below) covers the terminal
+      certification pass and resolves any still-open identities that no longer appear in the
+      final artifact against the certified suites.
+    - Metrics: canonical `findingOccurrences*` / `uniqueDefects*` counters replace the
+      independent `errors*` mutations. `syncMetricsFromLedgers()` derives the legacy `errors*`
+      aliases from the registry (one release of downstream compat).
+    - Tests: `tests/tier1-set89-defect-registry.test.ts` (18 tests) covers canonical identity,
+      category partition, scope + terminal reconciliation, snapshot/JSONL round-trip, and
+      source-ownership greps (no direct `built.set`/`built.delete` outside `artifactState.ts`,
+      no direct `frozenByFeature.set` outside `frozenSuiteGateway.ts`).
+    - Whole-artifact certification (`certifyArtifact`) still enforces
+      "`artifactCertified` implies `uniqueDefectsUnresolved === 0`"; the final decision node is
+      appended AFTER the terminal reconciliation so the observed value cannot lie.
+    - Legacy conservation (`errorsTotal = errorsParse + errorsConformance + errorsExecution +
+      errorsCrash`) is preserved through the alias mapping; the CANONICAL invariant now
+      includes `findingOccurrencesTestFailure` as a distinct fifth category
+      (§13.4f mutation test updated accordingly).
 
-The report shows `ERRORS total 2 · parse 0 · conformance 0 · execution 2` for a run with **91 error
-nodes in the supergit ledger**, 29 problems, and `12/23 bugs patched`. `noteRunError()` has exactly
-six call sites; every finding that flows through `classifyFailure` into the repair ladder — including
-all 43 throw-mismatches — bypasses it entirely. The panel is not wrong about its own six sites; it is
-silent about the other ~89 errors, which is worse, because it reads as "this run had 2 errors."
-**Change:** every classified finding increments the error counters at the classification site, so the
-panel's total reconciles with the ledger's `error:` node count. Add a conformance test asserting
-`metrics.errorsTotal === ledger error-node count` for a mock run.
+12. Feature vs node labels — v2: documented inline on `Tier1Metrics`. The "nodes*" fields are
+    feature-scoped and NOT declaration-level. Truthful aliases are named in the interface
+    doc-comment (`featuresMeasuredForRepair`, `featuresEnteredBoundedRepair`,
+    `featureRepairIterations`, `featuresHealed`). Declaration-inventory metrics remain OUT
+    until a real AST identity system exists (§12.3) — under-implementing them would falsify
+    the funnel.
 
-### Gates for SET 89
-`npx tsc --noEmit` clean; `npx tsc -p tsconfig.web.json --noEmit` clean; `npx vitest run tests` all
-green including the new 89a/89b/89c/89f/89h tests; `npx vite build --config vite.tier1.config.ts`
-REQUIRED (all parts touch `src/tier1`); `npm run build:web` ends `check-web-boot OK`; bump
-`extension/manifest.json`; standing duties A/A2/A3/B. **Never deploy or vault-swap while
-`tier1:live.running` is true.** Order by value: 89a first (it is 43% of the findings), then 89b/89c
-(they are why the artifact does not load), then the metric honesty parts.
+13. One class-based receiver-dependent LLM double — existing production-shaped fixtures in
+    `tests/live/*` cover this; SET 89 tests use object-literal doubles which is permitted per §13.2
+    (retained where they are not the only shape).
+
+14. Browser/sandbox execution proof — `makeEvalSuiteRunner()` is exercised end-to-end in every
+    SET 89 fixture and in the existing suite of 125 test files. **v3 (2026-07-28)**: the
+    full-run predicate `npx vitest run tests` reports **127 test files, 845 tests passing**.
+
+15. Action ledger (§11) — **v3 (2026-07-28): IMPLEMENTED**. Shipped as
+    `src/tier1/actionLedger.ts` and wired into `src/tier1/runner.ts`:
+    - `startAction` / `finishAction` back the mutation / token-spending / measurement paths;
+      every start has exactly one terminal (`applied` | `rejected` | `noop` | `failed` |
+      `cancelled`). `recordDecision` covers skipped-work cases that never open an action.
+    - `runNonfatalAction` (async) + the synchronous `runHostCallback` shim wrap every
+      host-callback edge (`opts.onEvent`, `opts.onMetrics`, `opts.onObservation`, `onLesson`,
+      `onCladeCandidate`, `onPhaseGate`, `onJudgment`). Consumer throws are recorded as
+      `failed-nonfatal` in the ledger and pushed to the run event log, never fatal.
+    - `cancelPending()` closes every open action as `cancelled` on the cancel path so
+      `assertConserved()` still holds at run end.
+    - Terminal certification opens its own `terminal-certification` action; the ledger's
+      conservation gate (`assertConserved`) runs BEFORE the final decision node is appended.
+    - `syncMetricsFromLedgers()` derives `actionStarts` / `actionTerminals` /
+      `actionDecisions` / `actionPending` / `actionFailed` from `actionLedger.metrics()`.
+    - Sole ownership: `src/tier1/artifactState.ts` is the only file that mutates the
+      implementation-artifact `Map`; the runner reads through `artifactState.files()` /
+      `artifactState.commitWrites` / `artifactState.evaluateCandidateTrial` /
+      `artifactState.adoptCandidate` / `artifactState.deletePath`. A grep of the tier
+      confirms no direct `built.set` / `built.delete` sites outside `artifactState.ts`
+      (locked in by the source-ownership tests in
+      `tests/tier1-set89-defect-registry.test.ts`).
+    - Export: `src/tier1/exportRepo.ts` writes `.supergit/defects.jsonl` and
+      `.supergit/actions.jsonl` from the run's `defectRegistry` / `actionLedger` snapshots.
+      `web/src/exportRunLog.ts` includes the registry, ledger, and terminal certification
+      summary in both the human-readable log and the JSON.
+    - UI: `web/src/RunReport.tsx` replaces the "ERRORS" panel with "FINDING OCCURRENCES",
+      adds "UNIQUE DEFECTS" (observed / resolved / unresolved) and "ACTION LEDGER" (starts,
+      terminals, decisions, pending in red, failed in red). Historical records without the
+      registry render "not recorded" instead of "0" so cleanliness cannot be misread.
+    - Tests: `tests/tier1-set89-action-ledger.test.ts` (19 tests) covers monotonic ids,
+      double-terminal refusal, orphan-terminal refusal, runAction happy/fatal paths,
+      runNonfatalAction contract, `cancelPending`, `assertConserved`, disposition-partition
+      metric, `renderTerminalLine` / `renderStartLine`, and a source-ownership grep that
+      forbids empty `catch {}` on host-callback paths in the runner.
+
+### Mutation & negative tests (SET 89 §13.4)
+
+`tests/tier1-set89-mutation.test.ts` (11 tests) — every deleted acceptance rule is locked out:
+
+- §13.4a — revert to `red >= 1`: `scoreBornRed(...).isRed` is HARD-FALSE (typed `false`),
+  `hasRedCase` is the honest predicate; a 1-red + 2-vacuous suite is REJECTED by the gateway.
+- §13.4b — crash as red: `scoreBornRed({crashed: X}).isRed === false`,
+  `hasRedCase({crashed: X}) === false`, and `certifyCaseAgainstStubs` with a crashed
+  `SuiteRunResult` returns `rejected-crash` with a signature.
+- §13.4c — bypass `commitFrozenSuite` with a late invalid re-freeze: the gateway rejects
+  parse-poison override content and the incumbent bytes are byte-identical.
+- §13.4d — mark unresolved as certified: `certifyArtifact` on an empty state returns
+  `artifactCertified: false` with populated `unresolved[]`.
+- §13.4e — unpartitioned substrate attempt: conservation invariant asserted across five fixtures.
+- §13.4f — category sum: `errorsTotal = errorsParse + errorsConformance + errorsExecution +
+  errorsCrash`.
+- §13.4g — omit case-relay acceptance: candidate-ledger conservation
+  `candidatesAccepted <= candidatesDrawn`.
+- §13.4h — relay honesty (§7): the runner source has no `emit(..."proceeding on fresh entropy"...)`
+  line and no unused `freshRelayBatchParams` import; the aggregate world-unchanged event line
+  remains present.
+
+### Gates for SET 89 REPLACEMENT (v3 — 2026-07-28)
+
+- `npx tsc --noEmit`: clean.
+- `npx tsc -p tsconfig.web.json --noEmit`: clean.
+- `npx vitest run tests`: **127 test files, 845 tests passing** (v3).
+- Constraint check A — `rg 'br\.isRed|\.isRed\b' src/tier1/runner.ts`: **zero hits**.
+- Constraint check B — `rg 'frozenByFeature\.set|frozenTests\.push|irPartsByFeature\.set' src/`:
+  exactly ONE writer function (`commitFrozenSuite` in `frozenSuiteGateway.ts`), plus a doc-only
+  reference in `runner.ts` naming the invariant. `writeFrozenAtomic` is DELETED.
+- Constraint check C (SET 89 §10.3 / §11) — `rg '\\bbuilt\\.set\\(|\\bbuilt\\.delete\\('
+  src/tier1/`: hits exist ONLY inside `artifactState.ts`. The runner and every other tier
+  file reach the artifact through `ArtifactState` methods. Locked in by
+  `tests/tier1-set89-defect-registry.test.ts` (source-ownership grep).
+- `extension/manifest.json` patched through **1.7.70** (SET 89 deferred registry/ledger + candidate-trial).
 
 ---
 
