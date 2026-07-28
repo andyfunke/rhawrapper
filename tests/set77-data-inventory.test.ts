@@ -436,10 +436,33 @@ describe('SET 87 — no naked draws, and the relay names its target', () => {
   });
 
   it('the relay announces which case it is refilling before it draws', async () => {
-    const { formatRelOffset } = await import('../src/exportRunLog').catch(() => ({ formatRelOffset: null })) as never;
-    void formatRelOffset;
-    // Contract check on the message shape the relay now emits.
-    const line = 'case-relay: refilling "Article" against the warm world (K=3, vacuous at born-red — dropped (coverage reduced))';
-    expect(line).toMatch(/^case-relay: refilling ".+" against the warm world \(K=\d+, .+\)$/);
+    const { runTier1Job } = await import('../src/tier1/runner');
+    const { makeEvalSuiteRunner } = await import('../src/tier1/testExec');
+    const spec = {
+      title: 'Adder', prompt: 'adder',
+      features: [{
+        id: 'F1', name: 'add', description: 'adds two numbers', parentId: null,
+        deps: [], files: ['src/adder.ts'], testFile: 'tests/f1-add.test.ts',
+        edgeCases: ['zero'], envVars: [],
+        exports: [{ file: 'src/adder.ts', symbol: 'add' }],
+        stubs: [{ path: 'src/adder.ts', content: `export function add(a: number, b: number): number { throw new Error('stub: not implemented'); }` }],
+      }],
+    } as unknown as import('../src/core/types').FeatureSpec;
+    const llm = {
+      async encodeFeatures() { return spec; },
+      async generateTests() { return { content: '', parts: { imports: [], cases: [] } }; },
+      async fixTestCases(_s: unknown, _f: unknown, req: { name: string }[]) {
+        // Never usable → cases re-enqueue and the relay runs at end-of-run.
+        return { cases: [{ name: req[0]!.name, kind: 'behavior' as const, body: '' }] };
+      },
+      async generateImplementation() { return [{ path: 'src/adder.ts', content: LIVE_BODY }]; },
+      async repair() { return [{ path: 'src/adder.ts', content: LIVE_BODY }]; },
+    } as unknown as import('../src/core/types').LlmClient;
+    const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
+    const relay = res.log.map(e => e.message).filter(m => /^case-relay: refilling/.test(m));
+    for (const line of relay) {
+      // Every relay burst names its target BEFORE the draws, with K and reason.
+      expect(line).toMatch(/^case-relay: refilling ".+" against the warm world \(K=\d+, .+\)$/);
+    }
   });
 });
