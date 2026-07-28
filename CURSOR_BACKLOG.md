@@ -21,6 +21,123 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 
 ---
 
+# ACTIVE — SET 89. Written by Claude, executed by Cursor. Doctrine (7) applies to every part:
+# for every action there is an equal and opposite reaction in the form of logging or output
+# confirmation. Nothing happens silently.
+# Evidence: run 6810d04e (1.7.63, gemma-4-e2b, 1421 events, 35m58s) + the artifact failure report
+# for `wikiclone-feature-specification (2)`. That artifact does not load: 7 of 9 suites fail, one
+# fails to PARSE. The previous run's artifact loaded. This is a regression and it is ours.
+
+## SET 89a — throw-expecting cases must never freeze (HIGHEST VALUE — kills 43% of all findings)
+
+`throw-mismatch|toThrow: 43 · UNCOVERED` is the largest failure class in the run by 3x, and the
+artifact report shows what it is: frozen tests that assert the STUB throws —
+`expect(() => new Formatter()).toThrow("stub: not implemented")`. Such a case is red only while the
+stub exists and becomes permanently FALSE the moment the implementation lands. We then spend the
+entire RHA budget failing to satisfy a contract that cannot be satisfied.
+
+We currently choose to keep these. The run log says so:
+`born-red: 1 throw-expecting case(s) retained (undecidable vs throwing stubs — verified rejection clade)`.
+
+**Change:** a case whose only assertion is that a stub throws is NOT a valid contract. At the born-red
+gate, classify it as `vacuous-inverse` and send it to surgery like any other vacuous case; if surgery
+cannot produce an observable-behavior assertion, DROP it with disclosure rather than freezing it.
+Exception, narrowly: a case asserting a throw for a *specified* error condition (invalid input,
+unauthorized) is legitimate — the discriminator is whether the expected message/behavior is traceable
+to the spec, not to the stub. Use the spec text as the oracle (doctrine 4), never the stub.
+**Acceptance:** a run whose stubs all throw produces ZERO frozen cases asserting `stub: not
+implemented`, and `throw-mismatch|toThrow` drops out of the top-3 class list.
+
+## SET 89b — a frozen suite that does not parse is not frozen
+
+`tests/renderer.test.ts` shipped with an unterminated string and a stray `);`; Vitest cannot load it,
+so that suite never ran at all. The run SAW this — F6 crashed with `Invalid or unexpected token`, ran
+the full seam-dump, and parked as `crash|unattributed` — and shipped the file anyway.
+**Change:** parse every frozen suite as a standalone module at the freeze gate (the parse gate already
+exists — SET 38a — it is just not applied here). A suite that does not parse cannot freeze: repair it
+or drop the offending case and re-assemble. A parse-broken test file must never reach the artifact.
+**Acceptance:** a test that injects an unterminated string into a filled case body asserts the suite
+does not freeze and the run reports the case as dropped-unparseable.
+
+## SET 89c — nested `it()` / `describe()` rejected at conformance (0 tokens)
+
+Two suites shipped with `it()` inside `it()`, which Vitest rejects outright:
+`Calling the test function inside another test function is not allowed`. The model returned a full
+`it(...)` block as a case BODY and we wrapped it in another `it()`.
+**Change:** at case conformance, reject any body containing a top-level `it(`, `test(`, or `describe(`
+call, and unwrap it deterministically when the body is exactly one such block (that is a 0-token
+mechanical fix and belongs in the substrate as a handler). Add it to the class taxonomy so it stops
+reading as UNCOVERED.
+
+## SET 89d — the relay must report outcomes, not intentions (doctrine 7)
+
+At `+34m13s` the log emits ~21 lines in one second: 5 features x 3 instances of
+`relay: F# re-entering (instance N/3, world unchanged)`, plus `proceeding on fresh entropy`, plus the
+metaloop line. **No LLM call follows any of them.** Every one says `+0 heals, +0 lessons` or `world
+unchanged`. Fifteen announced re-entries, zero work, and not one line reporting what any instance
+found or that it ended.
+**Change:** when the world is unchanged, do not announce a re-entry — announce the decision:
+`relay: world unchanged since last pass (+0 heals, +0 lessons) — no re-entry for [F2, F4, F5, F7,
+F9]`, once. When a re-entry DOES occur, every instance emits its outcome line (draws spent, result).
+**Acceptance:** no run may contain an N-of-M "re-entering" line that is not followed by either a draw
+or an explicit no-op line for that same instance.
+
+## SET 89e — "nodes entered" counts features, not nodes (Andy: "should be hundreds")
+
+`runner.ts:3867` keys the set by `feature.id`:
+`if (!boundedNodeIds.has(feature.id)) { boundedNodeIds.add(feature.id); metrics.boundedLoopNodes++; }`
+So BOUNDED LOOPS reports `nodes entered 7` with a structural ceiling of 10, while the same run logs
+`node-compliant repair: src/auth.ts supplied as 1 declaration span(s)` — we REPAIR at declaration
+granularity and COUNT at feature granularity. `avg iterations / node = 4.1` is wrong by the same
+factor. Separately the funnel says `9 entered the repair ladder` while the panel says 7: two counters
+for nearly the same event, disagreeing on one screen.
+**Change:** key `boundedLoopNodes` by declaration-span identity (`nodeRepair.ts` already computes it):
+`${path}#${symbol}`. Reconcile with the funnel counter or delete one. State the unit in the label.
+
+## SET 89f — every `candidatesDrawn` site must have a paired accept site (a Claude regression)
+
+Four sites increment `candidatesDrawn` (1398, 3938, 4254, **4754**); only three increment
+`candidatesAccepted` (1490, 4012, 4352). Site 4754 is the SET 87 case-relay, added by Claude this
+week: it draws K=3 per case into the denominator and NEVER increments the numerator. The run log
+contains a real acceptance it did not count:
+`case-relay: case "uses Data Model & Persistence Layer" recovered at end-of-run (warm world, candidate t=0.3)`.
+Acceptance is therefore structurally understated, and part of the >50% -> 40% drop is this bug, not
+the pipeline.
+**Change:** increment `candidatesAccepted` on the relay's adoption path. Then add a CONFORMANCE TEST
+that fails if any `candidatesDrawn++` site lacks a reachable `candidatesAccepted++` in the same
+block — the pairing must be enforced structurally, not by review.
+
+## SET 89g — substrate hit-rate averages two different failures into one meaningless number
+
+`substrate hit-rate: 2/101 fixes (2%) · refusals 4 · no-handler 65`. Sixty-five of 101 attempts had
+NO HANDLER — the substrate was not beaten, it had nothing to try. Only ~36 attempts were actionable.
+"Tried and failed" and "no template exists" are different diagnoses and must not share a denominator.
+**Change:** report `actionable hit-rate = fixes / (attempts - no-handler)` alongside
+`no-handler share = no-handler / attempts`. The second number is the roadmap: it says which classes
+to teach next, and right now it says `throw-mismatch|toThrow` (43) — which SET 89a should delete
+rather than teach.
+
+## SET 89h — the ERRORS panel counts almost nothing (doctrine 7)
+
+The report shows `ERRORS total 2 · parse 0 · conformance 0 · execution 2` for a run with **91 error
+nodes in the supergit ledger**, 29 problems, and `12/23 bugs patched`. `noteRunError()` has exactly
+six call sites; every finding that flows through `classifyFailure` into the repair ladder — including
+all 43 throw-mismatches — bypasses it entirely. The panel is not wrong about its own six sites; it is
+silent about the other ~89 errors, which is worse, because it reads as "this run had 2 errors."
+**Change:** every classified finding increments the error counters at the classification site, so the
+panel's total reconciles with the ledger's `error:` node count. Add a conformance test asserting
+`metrics.errorsTotal === ledger error-node count` for a mock run.
+
+### Gates for SET 89
+`npx tsc --noEmit` clean; `npx tsc -p tsconfig.web.json --noEmit` clean; `npx vitest run tests` all
+green including the new 89a/89b/89c/89f/89h tests; `npx vite build --config vite.tier1.config.ts`
+REQUIRED (all parts touch `src/tier1`); `npm run build:web` ends `check-web-boot OK`; bump
+`extension/manifest.json`; standing duties A/A2/A3/B. **Never deploy or vault-swap while
+`tier1:live.running` is true.** Order by value: 89a first (it is 43% of the findings), then 89b/89c
+(they are why the artifact does not load), then the metric honesty parts.
+
+---
+
 ## SET 88f — SHIPPED in 1.7.65 — the backoff ladder was the same defect in a costume
 
 Andy, on seeing `reading engine backing off (6 consecutive failures … retrying in 8 triggers)`:
