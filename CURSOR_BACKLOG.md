@@ -44,6 +44,15 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 
 # =============================================================================
 # CURSOR EXECUTION MANIFEST — read this first, then execute each SET in order
+#
+# **STALENESS NOTE (2026-07-28, late)** — this manifest was written when SETs 92-97 were
+# the active queue. Since then Cursor has landed SETs 89 REPLACEMENT, 100, 98
+# (catalog-drift handler), 101-111 and multiple vault releases past 1.7.71. The manifest
+# below (order table, file list, vault tag numbers) is therefore OUT OF DATE. Trust the
+# individual `# ACTIVE — SET N` blocks below over this summary when they conflict. The
+# universal rules (line refs drift, class-based doubles, standing invariants) still stand.
+# The newest active work is SET 112 (wiring contract fed forward) at the bottom of the
+# ACTIVE section, added 2026-07-28.
 # =============================================================================
 #
 # You are Cursor, the execution owner for this project. Claude wrote the SETs
@@ -3223,6 +3232,285 @@ known, not before.
 ### Gates
 Standing duty A/A2/A3/B. Single release, vault-1.7.101. Independent of all other queued SETs —
 touches only frozenSuiteGateway.ts.
+
+---
+
+# ACTIVE — SET 112. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Wiring contract fed forward. Andy, 2026-07-28: "why not in the wiring contract this is the
+# literal one instruction I have given you"
+#
+# Live-run 08d1e099 evidence (from the exact run Andy cited):
+#   +1m17s  candidate 1/3 rejected: undeclared symbol "ArticleRepository" — not in wiring contract
+#   +1m21s  llm call — candidate 2/3 (SAME prompt, no feedback about ArticleRepository)
+#   +1m31s  llm call — candidate 3/3 (SAME prompt again)
+#
+# The CPU KNOWS the wiring contract deterministically (`allowed: string[]`). The CPU KNOWS
+# which symbol violated it (`undeclared symbol "X"`). Both are emitted to the log. Neither
+# reaches the next candidate's prompt. That is doctrine 1 (substrate before model), doctrine
+# 7 (conservation of evidence), and CPU/LLM allocation all violated at one site.
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- Every fill draw's prompt states the wiring contract EXPLICITLY and ENUMERATED: "the ONLY
+  symbols legal in this body are: [X, Y, Z, describe, it, expect, ...]. Any other symbol
+  will be rejected." No inference from stub signatures.
+- When a candidate is rejected for surface-conformance, its specific rejected symbol AND the
+  enumerated allowed list are prepended to the next candidate's `errors` array. Candidate
+  2 knows what candidate 1 did wrong.
+- The rate of `surface-conformance: undeclared symbol X — not in wiring contract`
+  rejections drops materially. And no candidate 2/3 in a K-ladder is rejected for the SAME
+  symbol candidate 1 was rejected for.
+
+Work unit and identity:
+- Work unit = ONE fill-batch K-ladder for ONE case. Rejection carries forward to the next
+  candidate in the SAME ladder.
+- Identity of a rejection: `(caseName, mechanism, symbol)`. E.g.
+  `("Foreign key constraints (simulated)", "wiring-contract", "ArticleRepository")`.
+
+Canonical state and owner:
+- Owner: the fill-batch K-ladder loop in `src/tier1/runner.ts` (grep `for (let ci = 0; ci <
+  PERMUTATION_TEMPS.length`). Single site. All rejection-forwarding happens there.
+- The `allowed` list is already computed by the caller and passed to
+  `surfaceConformanceErrors(body, allowed)`. No new state needed — thread that same list into
+  the prompt.
+
+Path inventory:
+- triggers: every fill-batch call site (grep `surfaceConformanceErrors(body, allowed)`), which
+  currently exists at ~L2115 and ~L2354 in `runner.ts` (per current tree; grep to find them).
+- writers: `errors` array passed to `opts.llm.fixTestCases` per candidate.
+- readers: the LLM; the log emit; the next candidate's `errors` array.
+- fallbacks/reconstructions: none — this is a per-candidate transformation.
+
+Deterministic predicate:
+1. Before the K-ladder starts, compute
+   `contractText = formatWiringContract(allowed, wiringImports)` — a deterministic string
+   of the form:
+   ```
+   WIRING CONTRACT (LITERAL — do not use any symbol not in this list):
+     From scaffold: describe, it, expect, beforeEach, afterEach, vi
+     From imports: X, Y, Z  (from './module1')  ·  A, B  (from './module2')
+     From this feature's stubs: <ownedSymbol1>, <ownedSymbol2>
+   Any symbol not listed above WILL be rejected by the deterministic wiring check.
+   ```
+2. Pass `contractText` as the FIRST entry in the `errors` array of EVERY candidate draw in
+   the K-ladder (not just the first).
+3. On rejection for surface-conformance at candidate N (N < K), prepend to candidate N+1's
+   `errors` array:
+   ```
+   Prior candidate N/K rejected — used undeclared symbol "<symbol>". Do NOT use it. The
+   WIRING CONTRACT above lists the legal symbols.
+   ```
+4. On rejection for other reasons (parse-poison, accept-body predicate, corpse), do the same
+   with the specific reason ("Prior candidate rejected: <reason>. Adjust accordingly.").
+
+Failure dispositions:
+- Per candidate: `accepted | rejected-surface-conformance | rejected-parse | rejected-accept
+  | rejected-corpse` (existing set). No new dispositions.
+- Per ladder: unchanged.
+
+Metrics and conservation equations:
+- Add: `wiringContractStated` (# ladders that included the enumerated contract in candidate 1),
+  `wiringContractViolations` (# candidates rejected for surface-conformance total),
+  `wiringContractViolationsAfterFeedback` (# candidates 2..K rejected for surface-conformance
+  DESPITE candidate 1's rejection being fed forward).
+- Conservation: `wiringContractViolationsAfterFeedback ≤ wiringContractViolations`. The
+  RATIO of these two is the honest measure of whether the feedback works: on a run where
+  every ladder-first-rejection informs subsequent draws, this ratio should trend toward 0.
+
+Causal hypothesis:
+- The 08d1e099 run at +1m17s shows the CPU detecting the violation with full evidence.
+  Candidate 2 at +1m21s draws with no feedback. Candidate 3 at +1m31s same. The LLM has no
+  way to know it violated the contract because we never told it what the contract IS in
+  literal form, and we never told it what its prior candidate did wrong.
+- Doctrine 20 predicts: narrow the work unit + provide the actual node + supply bounded
+  candidate permutations. The current prompt does none of those with respect to the wiring
+  contract. Fixing this is a direct application of doctrine 20.
+
+Falsifier:
+- Predicted post-fix observations on the same 08d1e099 spec (rerun):
+  - `metrics.wiringContractStated >= metrics.fillBatches` — every ladder is prompted with
+    the enumerated contract.
+  - `metrics.wiringContractViolationsAfterFeedback / metrics.wiringContractViolations < 0.5`
+    on the same spec. Baseline: today every rejection has this ratio ≈ 1.0 because feedback
+    is absent.
+  - The total count of `surface-conformance: undeclared symbol` events across the run drops
+    by >= 50%.
+  - No log window contains two consecutive candidates (N and N+1) both rejected for the
+    SAME `(caseName, symbol)` pair.
+- Fix insufficiency:
+  - `wiringContractStated === 0` — the contract text is not being included. Debug: check
+    the `formatWiringContract` call site.
+  - `wiringContractViolationsAfterFeedback / wiringContractViolations === 1.0` — the
+    feedback string is present but the LLM ignores it (small-model context-attention issue,
+    not a fix defect). This is when SET 95's hole-only prompts become the real answer.
+
+Production-shaped proof:
+- Unit test on `formatWiringContract`: deterministic string given identical inputs; contains
+  every symbol in `allowed`; ends with the "any other will be rejected" clause.
+- Integration test: class-based `LlmClient` that returns a first-candidate body using an
+  undeclared symbol `X`, then returns a second-candidate body using a legal symbol. Assert:
+  candidate 2's `errors` array contains the phrase `Prior candidate 1/3 rejected — used
+  undeclared symbol "X"`. Assert candidate 2 is accepted. Assert
+  `wiringContractViolationsAfterFeedback === 0` (candidate 2 did not violate the contract
+  even though the mock could have).
+
+Terminal certification:
+- Metric conservation asserted by the regression test. Live-run confirmation on next Cursor
+  cycle: run 08d1e099-equivalent spec, observe rejection ratio drops.
+
+Release blockers:
+- Any fill-batch site where `surfaceConformanceErrors(body, allowed)` fires but the next
+  candidate's `errors` array does NOT contain a forwarded rejection string.
+- Any fill-batch site where the K-ladder starts without a `WIRING CONTRACT (LITERAL...)` line
+  in the first candidate's `errors` array.
+
+---
+
+Executable instructions (Cursor):
+
+## 98a — new helper `formatWiringContract` in `src/tier1/wiringContract.ts`
+
+```ts
+/**
+ * SET 98 — the wiring contract as literal prompt text. The CPU enumerates every
+ * symbol legal in a test body; the LLM sees the enumeration as the FIRST entry
+ * of its errors[] array on EVERY candidate. Doctrine 1: substrate before model.
+ * Doctrine 7: evidence is conserved. CPU/LLM allocation: the enumeration is
+ * pure CPU work; the LLM only decides which listed symbols to use.
+ */
+import type { IRImport } from '../core/irScaffold';
+import type { FeatureNode } from '../core/types';
+
+/** Scaffold-owned identifiers every test body may reference unconditionally. */
+const SCAFFOLD_SYMBOLS = ['describe', 'it', 'expect', 'beforeEach', 'afterEach', 'vi', 'test'];
+
+export interface WiringContractOpts {
+  allowed: readonly string[];
+  imports: readonly IRImport[];
+  feature: Pick<FeatureNode, 'exports'>;
+}
+
+export function formatWiringContract(opts: WiringContractOpts): string {
+  const owned = new Set(opts.feature.exports.map(e => e.symbol));
+  const importGroups = opts.imports.map(i => ({
+    from: i.from,
+    symbols: i.symbols.filter(s => opts.allowed.includes(s)),
+  })).filter(g => g.symbols.length > 0);
+  const lines = [
+    'WIRING CONTRACT (LITERAL — do not use any symbol not in this list):',
+    `  From scaffold: ${SCAFFOLD_SYMBOLS.join(', ')}`,
+  ];
+  for (const g of importGroups) {
+    lines.push(`  From imports: ${g.symbols.join(', ')} (from '${g.from}')`);
+  }
+  if (owned.size) {
+    lines.push(`  From this feature's stubs: ${[...owned].join(', ')}`);
+  }
+  lines.push('Any symbol not listed above WILL be rejected by the deterministic wiring check.');
+  return lines.join('\n');
+}
+
+/** Format a surface-conformance rejection for the next candidate's errors[]. */
+export function formatRejectionFeedback(
+  candidateIndex: number,
+  totalCandidates: number,
+  reason: string,
+): string {
+  return `Prior candidate ${candidateIndex + 1}/${totalCandidates} rejected — ${reason}. Adjust accordingly; the WIRING CONTRACT above lists the legal symbols.`;
+}
+```
+
+**Acceptance:** unit test asserts `formatWiringContract` is deterministic and includes every
+`allowed` symbol; the final line matches `/WILL be rejected/`.
+
+## 98b — thread contract + feedback into the fill K-ladder
+
+Locate the fill K-ladder by:
+```
+grep -n "surfaceConformanceErrors(body, allowed)" src/tier1/runner.ts
+```
+For EACH matching call site (there are typically 2-3), restructure the ladder loop so:
+
+1. BEFORE the loop starts, compute:
+   ```ts
+   const contractText = formatWiringContract({ allowed, imports: parts.imports, feature });
+   const rejectionFeedback: string[] = [];  // accumulates across the ladder
+   metrics.wiringContractStated++;
+   ```
+2. Inside the loop, PREPEND to the `errors` array passed to `opts.llm.fixTestCases`:
+   ```ts
+   const perCandidateErrors = [
+     contractText,           // always present, describes the legal surface
+     ...rejectionFeedback,   // accumulated from candidates 0..N-1
+     ...batch[i].errors,     // existing per-hole error strings
+   ];
+   ```
+3. On rejection for surface-conformance (the existing `if (surface.length || !acceptable)`
+   branch), before the `continue`, capture the rejection:
+   ```ts
+   const rejectedSymbol = extractSymbolFromSurfaceError(surface[0]!);  // helper below
+   if (rejectedSymbol) {
+     metrics.wiringContractViolations++;
+     if (rejectionFeedback.length > 0) metrics.wiringContractViolationsAfterFeedback++;
+     rejectionFeedback.push(formatRejectionFeedback(
+       ci, PERMUTATION_TEMPS.length,
+       `used undeclared symbol "${rejectedSymbol}"`));
+   } else {
+     rejectionFeedback.push(formatRejectionFeedback(ci, PERMUTATION_TEMPS.length, reason));
+   }
+   ```
+4. Add helper in `wiringContract.ts`:
+   ```ts
+   export function extractSymbolFromSurfaceError(msg: string): string | null {
+     const m = /undeclared symbol\s+"([^"]+)"/.exec(msg);
+     return m ? m[1]! : null;
+   }
+   ```
+
+**Acceptance:** the integration test in 98c passes; the fill-batch log for a mock K-ladder
+where candidate 1 uses `Undeclared` and candidate 2 uses `LegalSymbol` shows candidate 2's
+prompt contains `Prior candidate 1/3 rejected — used undeclared symbol "Undeclared"` and
+candidate 2 accepts.
+
+## 98c — regression test
+
+New file `tests/tier1-set98-wiring-contract-feedback.test.ts`:
+- Unit tests for `formatWiringContract` and `extractSymbolFromSurfaceError`.
+- Integration test with a class-based `LlmClient` that returns different bodies on candidates
+  1 vs 2 (candidate 1 uses `UndeclaredRepo`, candidate 2 uses only legal symbols).
+- Assertions:
+  - `metrics.wiringContractStated >= 1`
+  - `metrics.wiringContractViolations >= 1`
+  - `metrics.wiringContractViolationsAfterFeedback === 0`
+  - Log contains an emit for the rejection AND candidate 2's prompt (captured via the mock)
+    contains the `Prior candidate 1/3 rejected — used undeclared symbol` feedback line.
+
+## 98d — metrics wiring
+
+Extend `Tier1Metrics`:
+```ts
+wiringContractStated: number;
+wiringContractViolations: number;
+wiringContractViolationsAfterFeedback: number;
+```
+Initialize to 0 in `metrics`, in `src/tier1/vanilla.ts`, in `tests/tier1-set3.test.ts`.
+
+Add at end-of-run event emit:
+```ts
+emit('done', null,
+  `wiring contract: stated ${wiringContractStated}× · violations ${wiringContractViolations} · after-feedback ${wiringContractViolationsAfterFeedback} (should trend toward 0)`);
+```
+
+### Gates for SET 112
+Same as SET 92. Order: 92 → 93 → 94 → 96a → 96b-CANARY → 97 → **98** → 95.
+
+SET 112 is a discrete pre-existing defect Andy explicitly named as "the one instruction I
+have given you." Evidence appears in every recent run at the fill K-ladder site. If SET 95
+(hole-only prompts) has already landed by the time Cursor picks this up, SET 112 is subsumed —
+the frame lists the legal surface implicitly. Otherwise land 112 first; it's ~150 lines.
 
 ## SET 91 — SHIPPED in 1.7.71 — freeze-gate collapse repair (executed by Claude at Andy's "execute everything yourself fuck it")
 
