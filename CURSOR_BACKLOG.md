@@ -600,6 +600,13 @@ User outcome:
   synthesis is not treated as a stage transition.
 - Substrate handoff page is capped at input by most-recent-first slice so it cannot crowd out
   `union` and `corpus` in the packing loop.
+- Watcher does NOT fire between failed generations. Failure nodes accumulate deterministic
+  corpse-rejection evidence; they do not warrant re-synthesizing the world for the LLM. A
+  deterministic ledger-shape predicate (`hasWorldAdvancedSince`) gates re-firing — never a
+  threshold on how much time or how many nodes.
+- Dead-shape bodies stay in the deterministic corpse-rejection cache but leave the
+  model-facing meta page. Small models learn poorly from anti-examples; the byte budget
+  buys more winning shapes and union-page context instead.
 
 Work unit and identity:
 - Cache entry = `(featureId, stage, digestHash)`. Same triple → same reading. Digest hash is
@@ -645,10 +652,19 @@ Causal hypothesis:
 Falsifier:
 - Predicted post-fix observations on a rerun of the same spec:
   - `watcherCacheHits ≥ 20` (was 0).
-  - Total wall time drops by ≥ 30% for the IR phase.
+  - `watcherWorldStaleSkips` roughly equal to the count of all-failed permutation-select
+    batches (typically 5-15 in a spec of this size).
+  - Total wall time drops by ≥ 40% for the IR phase (94a + 94d combined).
   - At least one log line matches `digest unchanged since node <N> — reading reused`.
-- Fix insufficiency: `watcherCacheHits === 0` on a run with > 20 watcher triggers. Either the
-  hash is not stable across triggers or the cache lookup is wrong.
+  - At least one log line matches `skipped — no world advancement since node <N>`.
+  - Average `meta` page byte size drops by ~30-40%; no dead-shape bodies appear in it.
+  - Corpse-rejection counter unchanged relative to what the same run would produce today
+    (94e does not weaken the deterministic mechanism).
+- Fix insufficiency:
+  - `watcherCacheHits === 0` on a run with > 20 watcher triggers. Hash or lookup is wrong.
+  - `watcherWorldStaleSkips === 0` on a run with > 5 all-failed batches. Predicate is not
+    firing; probably `lastSyntheticStep` is not being updated after success.
+  - Any dead-shape body appears in `formatMetaPage` output. 94e was not fully applied.
 
 Production-shaped proof:
 - Unit test on `synthesizeForDraw`-like scenario: call it twice with the same ledger state,
@@ -782,10 +798,154 @@ export function formatSubstrateHandoffPage(h: SubstrateHandoff | null | undefine
 **Acceptance:** feed a synthetic handoff with 50 attempts; the rendered page ≤ 800 chars
 AND contains an `elided at cap` marker.
 
-## 94d — regression tests
+## 94d — no watcher between failed generations (Andy, 2026-07-28: "we capture dead bodies in the metasupercache … dead bodies don't inform generation as effectively and shouldn't be injected")
+
+Andy's insight: failure evidence enters the DETERMINISTIC corpse-rejection cache (`runDrawHashes`,
+`metaCorpseHashes`) — that is where it exerts causal force, by refusing repeat draws without
+execution. Feeding failure nodes back into the LLM watcher is a separate mechanism that costs
+tokens and produces weaker signal (the model is bad at learning from anti-examples).
+
+**Predicate** — `hasWorldAdvancedSince(lastSyntheticNodeStep)`:
+Since the ledger step at which the last watcher synthesis fired, does ANY subsequent row have
+a type in `{ test, code, resolution, spec, lesson }` OR a status in `{ pass, healed }`?
+- Yes → world advanced; the watcher fires as today.
+- No → world only accumulated failure evidence; the watcher SKIPS with the line
+  `watcher synthesis @ <who>: skipped — no world advancement since node <N> (deterministic corpse cache carries failure evidence)`
+  and returns the LAST cached union page (from `watch.reading`).
+
+This is NOT a threshold under doctrine 16 — the criterion is a deterministic state predicate
+on the ledger (a shape membership test), not a count or a timer. It composes cleanly with
+94a's digest cache: on world-advancement, 94a's cache first-hits when the digest is truly
+unchanged; on non-advancement, 94d short-circuits earlier without even computing the digest.
+
+**Implementation** (`src/tier1/runner.ts`, inside the `watch` state and `synthesizeForDraw`):
+
+```ts
+const watch: {
+  reading: ReturnType<typeof parseWatchReport>;
+  health: AgentHealth;
+  cache: Map<string, ReturnType<typeof parseWatchReport>>;
+  /** SET 94d — step of the ledger at the last successful watcher call. */
+  lastSyntheticStep: number;
+} = { reading: null, health: createAgentHealth(), cache: new Map(), lastSyntheticStep: 0 };
+
+const ADVANCING_TYPES = new Set<LedgerNodeType>(['test', 'code', 'resolution', 'spec', 'lesson']);
+const ADVANCING_STATUSES = new Set(['pass', 'healed']);
+
+const hasWorldAdvancedSince = (rows: readonly LedgerRow[], step: number): boolean => {
+  for (const r of rows) {
+    if (r.step <= step) continue;
+    if (ADVANCING_TYPES.has(r.type)) return true;
+    if (r.status && ADVANCING_STATUSES.has(r.status)) return true;
+  }
+  return false;
+};
+```
+
+At the top of `synthesizeForDraw`, immediately after `if (rows.length <= 1) return null;`:
+
+```ts
+if (watch.lastSyntheticStep > 0 && !hasWorldAdvancedSince(rows, watch.lastSyntheticStep)) {
+  metrics.watcherWorldStaleSkips++;
+  emit(stage, featureId,
+    `watcher synthesis @ ${stage}${featureId ? `/${featureId}` : ''}: skipped — no world advancement since node ${watch.lastSyntheticStep} (deterministic corpse cache carries failure evidence)`);
+  // Return the last cached union page (if any) so downstream still gets an
+  // advisory union; if there is none yet, return null and let the caller
+  // proceed without one.
+  const digest = buildEpochDigest({ epoch: stage, rows, artifact, featureId });
+  return formatUnionPage(digest, watch.reading);
+}
+```
+
+On EVERY successful synthesis (both engine-fresh and cache-hit paths), update:
+
+```ts
+watch.lastSyntheticStep = rows[rows.length - 1]?.step ?? watch.lastSyntheticStep;
+```
+
+Add `watcherWorldStaleSkips: number` to `Tier1Metrics` and initialize to 0. Same for the
+fixture files.
+
+**Acceptance:** on a mock scenario where the ledger accumulates 5 `error` nodes between two
+watcher triggers, the second trigger emits `skipped — no world advancement since node <N>`
+and the engine is NOT called. Conversely, on a mock where a `code` node lands between
+triggers, the second trigger fires the engine as usual.
+
+**Falsifier:** rerun a live spec. Compare `watcherWorldStaleSkips` count against the count of
+`permutation-select: … picked … (0/1 passing)` events. The former should be roughly equal to
+or greater than the latter (every all-failed batch that precedes a new batch skips the
+watcher). If `watcherWorldStaleSkips === 0` on a run with > 5 all-failed batches, the
+predicate is not firing.
+
+## 94e — dead bodies stay in the corpse cache, NOT in the meta page (Andy, same message)
+
+Andy: "we capture dead bodies in the metasupercache, don't we? that's how we disqualify
+repeat bad gens deterministically. I think dead bodies don't inform generation as effectively
+and shouldn't be injected."
+
+The deterministic corpse-rejection path (`runDrawHashes`, `metaCorpseHashes`) STAYS — it is
+the causal mechanism for anti-example enforcement. The MODEL-FACING text (`formatMetaPage`)
+stops injecting dead-shape bodies; only a summary count line remains.
+
+**Implementation** (`src/tier1/metaWatcher.ts`):
+
+Change `formatMetaPage`:
+
+```ts
+export function formatMetaPage(d: MetaDigest, r: MetaReport | null): string {
+  const head = 'Page meta — cross-run search-space evidence (winning shapes + stuck nodes):';
+  const body: string[] = [];
+  if (r?.summary) body.push(r.summary);
+  // SET 94e — dead bodies are rejected DETERMINISTICALLY via the corpse cache
+  // (runDrawHashes + metaCorpseHashes). They are not injected as model context:
+  // small models learn poorly from anti-examples, and every byte of "here's what
+  // did not work" is a byte we could spend on a winning shape or the union page.
+  if (d.deadShapes.length) {
+    body.push(`${d.deadShapes.length} dead shape(s) enforced via deterministic corpse cache (not shown).`);
+  }
+  for (const w of d.winningShapes.slice(0, 2)) {                       // was slice(0, 1); with dead bodies gone we have budget for more winners
+    body.push(`WORKED: ${w.body.replace(/\s+/g, ' ').slice(0, 140)}`);  // was 110
+  }
+  for (const n of d.stuckNodes.slice(0, 1)) {
+    body.push(`${n.failedDraws} draws against the same node all failed — the node is the obstacle.`);
+  }
+  if (d.intractable.length) {
+    body.push(`Never solved across runs: ${d.intractable.slice(0, 3).join(', ')}.`);
+  }
+  for (const e of (r?.exhausted ?? []).slice(0, 2)) body.push(`Exhausted: ${e}`);
+  return `${head}
+${body.join('
+')}`.slice(0, META_PAGE_CAP);
+}
+```
+
+Also update `formatMetaDigest` (~L137) — remove the `DEAD:` loop from the digest text (kept
+for computation but not for the model-facing text) OR leave the digest text as-is (used only
+in advisory contexts) and change only `formatMetaPage`. Recommended: change only the page.
+
+**Do NOT change**: `MetaDigest.deadShapes` (still computed, still used by the corpse hash
+cache), `noteMetaCandidate` (still records everything), `metaCorpseHashes` (unchanged),
+`runDrawHashes` (unchanged), the corpse-rejection log line
+(`corpse detected [<class>]: identical draw rejected without execution` — this stays because
+it names causal enforcement).
+
+**Acceptance:** a unit test on `formatMetaPage` with a digest containing 4 dead shapes, 2
+winning shapes, 1 stuck node — assert the output contains `4 dead shape(s) enforced via
+deterministic corpse cache (not shown)` and does NOT contain any of the dead-shape bodies.
+
+**Second acceptance:** a mock run that produces 5 corpse rejections still emits 5 `corpse
+detected [...] identical draw rejected without execution` lines. The deterministic mechanism
+is unchanged.
+
+**Falsifier:** on a live run, average `meta` page byte size drops by ~30-40% (dead shapes
+were half its content). Corpse-rejection counter is unaffected.
+
+## 94f — regression tests
 
 New file `tests/tier1-set94-watcher-cache.test.ts`. Assertions listed in falsifier.
 New file `tests/tier1-set94-substrate-cap.test.ts`. Assertions listed in 94c acceptance.
+New file `tests/tier1-set94-world-advance.test.ts`. Assertions listed in 94d acceptance.
+New file `tests/tier1-set94-meta-no-dead.test.ts`. Assertions listed in 94e acceptance.
 
 ### Gates for SET 94
 Same as SET 92. Order: 92 → 93 → 94. All three should land before we ship a live run for the
