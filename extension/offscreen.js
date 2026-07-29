@@ -239,6 +239,8 @@ async function buildHeaderFallback(status, error) {
     mode: tier1.mode || 'rha',
     projectId: tier1.projectId || tier1.id || null,
     parentId: tier1.parentId,
+    // SET 103 — preserve raw prompt alongside hash (no reverse lookup exists).
+    prompt: tier1.prompt ?? null,
     promptHash,
     status: status || 'interrupted',
     error: error || tier1.error || persistCtl.lastError || 'persist failed',

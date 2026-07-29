@@ -145,6 +145,7 @@ export function buildMinimalFallbackRecord(input: {
   mode?: string | null;
   projectId?: string | null;
   parentId?: string | null;
+  prompt?: string | null;
   promptHash?: string | null;
   status?: PersistStatus | string | null;
   error?: string | null;
@@ -157,6 +158,7 @@ export function buildMinimalFallbackRecord(input: {
   mode: string;
   projectId: string | null;
   parentId: string | null;
+  prompt: string | null;
   promptHash: string | null;
   status: string;
   error: string | null;
@@ -176,6 +178,7 @@ export function buildMinimalFallbackRecord(input: {
     mode: input.mode || 'rha',
     projectId: input.projectId ?? null,
     parentId: input.parentId ?? null,
+    prompt: input.prompt ?? null,
     promptHash: input.promptHash ?? null,
     status: input.status || 'interrupted',
     error: input.error ?? null,

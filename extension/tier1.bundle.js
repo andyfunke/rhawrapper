@@ -41545,6 +41545,7 @@ function jk(e) {
 		mode: e.mode || "rha",
 		projectId: e.projectId ?? null,
 		parentId: e.parentId ?? null,
+		prompt: e.prompt ?? null,
 		promptHash: e.promptHash ?? null,
 		status: e.status || "interrupted",
 		error: e.error ?? null,
