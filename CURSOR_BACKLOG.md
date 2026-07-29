@@ -604,9 +604,13 @@ User outcome:
   corpse-rejection evidence; they do not warrant re-synthesizing the world for the LLM. A
   deterministic ledger-shape predicate (`hasWorldAdvancedSince`) gates re-firing — never a
   threshold on how much time or how many nodes.
-- Dead-shape bodies stay in the deterministic corpse-rejection cache but leave the
-  model-facing meta page. Small models learn poorly from anti-examples; the byte budget
-  buys more winning shapes and union-page context instead.
+- The metasupercache is CORPSE-REJECTION-ONLY. The meta-watcher LLM call and the `meta`
+  superbuffer page are DELETED entirely. Metasupercache never informs an LLM of anything;
+  it only precludes bad candidate matches from being validated by one. Each case has 2
+  triplets × 3 = 6 draw slots per run; at most 5 can be corpse-rejected before the class is
+  structurally exhausted — an assertion (`corpseRejectionCeilingBreaches`) fires as a
+  diagnostic beacon if the ceiling is breached, meaning an upstream defect is re-issuing
+  the class beyond the ladder budget.
 
 Work unit and identity:
 - Cache entry = `(featureId, stage, digestHash)`. Same triple → same reading. Digest hash is
@@ -657,14 +661,17 @@ Falsifier:
   - Total wall time drops by ≥ 40% for the IR phase (94a + 94d combined).
   - At least one log line matches `digest unchanged since node <N> — reading reused`.
   - At least one log line matches `skipped — no world advancement since node <N>`.
-  - Average `meta` page byte size drops by ~30-40%; no dead-shape bodies appear in it.
-  - Corpse-rejection counter unchanged relative to what the same run would produce today
-    (94e does not weaken the deterministic mechanism).
+  - `grep -rn "metaWatcher\|summarizeMeta" src/` returns zero hits after deletion.
+  - The `meta` slot is gone from `SUPERBUFFER_PAGES.repair`; no `meta:<N>` line appears in
+    the `superbuffer: assembled` events for repair-stage draws.
+  - Corpse-rejection counter unchanged relative to today (the deterministic mechanism is
+    exactly what 94e preserves — deleting the LLM-facing rendering does not weaken it).
 - Fix insufficiency:
   - `watcherCacheHits === 0` on a run with > 20 watcher triggers. Hash or lookup is wrong.
   - `watcherWorldStaleSkips === 0` on a run with > 5 all-failed batches. Predicate is not
     firing; probably `lastSyntheticStep` is not being updated after success.
-  - Any dead-shape body appears in `formatMetaPage` output. 94e was not fully applied.
+  - Any reference to `metaWatcher`, `summarizeMeta`, `formatMetaPage`, or the `'meta'` page
+    slot survives in `src/`. 94e was not fully applied.
 
 Production-shaped proof:
 - Unit test on `synthesizeForDraw`-like scenario: call it twice with the same ledger state,
@@ -877,75 +884,63 @@ or greater than the latter (every all-failed batch that precedes a new batch ski
 watcher). If `watcherWorldStaleSkips === 0` on a run with > 5 all-failed batches, the
 predicate is not firing.
 
-## 94e — dead bodies stay in the corpse cache, NOT in the meta page (Andy, same message)
+## 94e — DELETE the meta-watcher LLM path entirely (Andy, 2026-07-28)
 
-Andy: "we capture dead bodies in the metasupercache, don't we? that's how we disqualify
-repeat bad gens deterministically. I think dead bodies don't inform generation as effectively
-and shouldn't be injected."
+Andy's rule: *"metasupercache should never inform an LLM of anything. It should only be used
+to preclude bad candidate matches from being validated by an LLM."* The metasupercache stays
+as CORPSE-REJECTION-ONLY (deterministic hash set that skips the LLM call). Everything that
+existed to render metasupercache content INTO an LLM prompt is deleted.
 
-The deterministic corpse-rejection path (`runDrawHashes`, `metaCorpseHashes`) STAYS — it is
-the causal mechanism for anti-example enforcement. The MODEL-FACING text (`formatMetaPage`)
-stops injecting dead-shape bodies; only a summary count line remains.
+**What survives (unchanged):**
+- `metaCorpseHashes: Set<string>` — the cross-run reject cache
+- `runDrawHashes: Set<string>` — the within-run reject cache
+- `noteMetaCandidate()` — appends the hash for future corpse detection
+- `metaRecords[]` — raw candidate records at whatever lifetime the host persists
+- The `corpse detected [<class>]: identical draw rejected without execution` emit — this is a
+  LOG line reporting the CPU-side rejection, not model content, so it stays
 
-**Implementation** (`src/tier1/metaWatcher.ts`):
+**What is DELETED:**
+- File `src/tier1/metaWatcher.ts` in its entirety — `synthesizeMeta`, `summarizeMeta`,
+  `buildMetaDigest`, `formatMetaPage`, `formatMetaWatchEvent`, `MetaReport`, `MetaDigest`,
+  `META_PAGE_CAP`, `parseMetaReport`, `metaWatchPrompt`.
+- All imports of the above in `src/tier1/runner.ts` (search: `metaWatcher`).
+- `synthesizeMeta` state block and all three call sites in `runner.ts` (search:
+  `synthesizeMeta`, currently at ~L912-940 and ~L4569).
+- Counters: `metaWatcherSyntheses`, `metaWatcherReadings`, `metaWatcherEngineFailures`.
+- Method `summarizeMeta` and constants `META_WATCH_SYSTEM`, `META_SCHEMA` in
+  `src/core/localLlm.ts`.
+- The `'meta'` slot in `SUPERBUFFER_PAGES.repair` (`src/tier1/superbuffer.ts`).
+- All `meta-watcher: …` log lines and their event-tone rules.
 
-Change `formatMetaPage`:
+**Falsifier:** grep the tree after deletion:
+- `grep -rn "metaWatcher" src/` returns zero hits
+- `grep -rn "summarizeMeta" src/` returns zero hits
+- `grep -rn "'meta'" src/tier1/superbuffer.ts` returns zero hits inside `SUPERBUFFER_PAGES`
+- Full suite + typechecks stay green
+
+**Additional assertion — corpse-rejection ceiling:** each case has 2 triplets × 3 = 6 draw
+opportunities per run. At most 5 of those can be corpse-rejected before we treat the class
+as structurally exhausted. Add a runtime assertion inside the corpse-detection path:
 
 ```ts
-export function formatMetaPage(d: MetaDigest, r: MetaReport | null): string {
-  const head = 'Page meta — cross-run search-space evidence (winning shapes + stuck nodes):';
-  const body: string[] = [];
-  if (r?.summary) body.push(r.summary);
-  // SET 94e — dead bodies are rejected DETERMINISTICALLY via the corpse cache
-  // (runDrawHashes + metaCorpseHashes). They are not injected as model context:
-  // small models learn poorly from anti-examples, and every byte of "here's what
-  // did not work" is a byte we could spend on a winning shape or the union page.
-  if (d.deadShapes.length) {
-    body.push(`${d.deadShapes.length} dead shape(s) enforced via deterministic corpse cache (not shown).`);
-  }
-  for (const w of d.winningShapes.slice(0, 2)) {                       // was slice(0, 1); with dead bodies gone we have budget for more winners
-    body.push(`WORKED: ${w.body.replace(/\s+/g, ' ').slice(0, 140)}`);  // was 110
-  }
-  for (const n of d.stuckNodes.slice(0, 1)) {
-    body.push(`${n.failedDraws} draws against the same node all failed — the node is the obstacle.`);
-  }
-  if (d.intractable.length) {
-    body.push(`Never solved across runs: ${d.intractable.slice(0, 3).join(', ')}.`);
-  }
-  for (const e of (r?.exhausted ?? []).slice(0, 2)) body.push(`Exhausted: ${e}`);
-  return `${head}
-${body.join('
-')}`.slice(0, META_PAGE_CAP);
+// After incrementing the per-case corpse count
+if (perCaseCorpseCount[caseName] > 5) {
+  emit(stage, feature.id,
+    `corpse-ceiling exceeded: case "${caseName}" hit ${perCaseCorpseCount[caseName]} rejections in one run — upstream is re-issuing this class more aggressively than the ladder-shape justifies`);
+  // Do NOT throw — the metasupercache is doing its job, the defect is upstream.
+  // This line is a diagnostic beacon.
 }
 ```
 
-Also update `formatMetaDigest` (~L137) — remove the `DEAD:` loop from the digest text (kept
-for computation but not for the model-facing text) OR leave the digest text as-is (used only
-in advisory contexts) and change only `formatMetaPage`. Recommended: change only the page.
-
-**Do NOT change**: `MetaDigest.deadShapes` (still computed, still used by the corpse hash
-cache), `noteMetaCandidate` (still records everything), `metaCorpseHashes` (unchanged),
-`runDrawHashes` (unchanged), the corpse-rejection log line
-(`corpse detected [<class>]: identical draw rejected without execution` — this stays because
-it names causal enforcement).
-
-**Acceptance:** a unit test on `formatMetaPage` with a digest containing 4 dead shapes, 2
-winning shapes, 1 stuck node — assert the output contains `4 dead shape(s) enforced via
-deterministic corpse cache (not shown)` and does NOT contain any of the dead-shape bodies.
-
-**Second acceptance:** a mock run that produces 5 corpse rejections still emits 5 `corpse
-detected [...] identical draw rejected without execution` lines. The deterministic mechanism
-is unchanged.
-
-**Falsifier:** on a live run, average `meta` page byte size drops by ~30-40% (dead shapes
-were half its content). Corpse-rejection counter is unaffected.
+New counter: `corpseRejectionCeilingBreaches`. Zero on a healthy run. Nonzero = an upstream
+defect where a case is being re-drawn beyond its 6-slot budget.
 
 ## 94f — regression tests
 
 New file `tests/tier1-set94-watcher-cache.test.ts`. Assertions listed in falsifier.
 New file `tests/tier1-set94-substrate-cap.test.ts`. Assertions listed in 94c acceptance.
 New file `tests/tier1-set94-world-advance.test.ts`. Assertions listed in 94d acceptance.
-New file `tests/tier1-set94-meta-no-dead.test.ts`. Assertions listed in 94e acceptance.
+New file `tests/tier1-set94-meta-deleted.test.ts`. Asserts the four falsifier greps in 94e all return zero hits from a compiled-tree fixture, plus a runtime test that a corpse-rejection event fires WITHOUT any `meta-watcher:` line following it.
 
 ### Gates for SET 94
 Same as SET 92. Order: 92 → 93 → 94. All three should land before we ship a live run for the
@@ -1482,7 +1477,9 @@ still deliver the compute win via caching rather than folding.
   standalone call) benefits.
 - 94c (substrate cap) unchanged.
 - 94d's world-advance predicate becomes meta-watcher-only after 96 lands.
-- 94e (dead bodies out of meta page) unchanged.
+- 94e (metasupercache: corpse-rejection-only, meta-watcher deleted) unchanged. After 94e
+  lands, `synthesizeMeta` and its call sites are gone entirely, so 96's `assembleContext`
+  does not need to consider the meta-watcher path at all.
 
 If you ship 96 before 94, drop 94a and 94d from the 94 landing (they'd be dead code for the
 fill path from day one). Keep 94b/94c/94e. Recommended order remains **94 first, then 96**,
