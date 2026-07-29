@@ -152,3 +152,23 @@ export function isOverreach(response: string, budgetBytes: number): { over: bool
 
   return { over: false };
 }
+
+const IMPL_BOILERPLATE_RE = /\b(describe|it|test)\s*\(/;
+
+/**
+ * SET 95d — content-level overreach check for `generateImplementation`
+ * draws (build / entropy-reset). There is no `⟨HOLE⟩` marker to extract
+ * against here: `generateImplementation` returns whole `GeneratedFile[]`
+ * content, not a hole-only response, because widening that contract to
+ * hole-body strings would break every `LlmClient` implementation's schema
+ * (LocalLlmClient/ClaudeClient/MockLlm all return full file content). The
+ * predicate that DOES generalize regardless of wire shape: an
+ * implementation file must never contain test-scaffolding tokens
+ * (`describe(`/`it(`/`test(`) — that is always a transmission overreach.
+ */
+export function isBuildOverreach(content: string): { over: boolean; reason?: string } {
+  if (IMPL_BOILERPLATE_RE.test(content)) {
+    return { over: true, reason: 'test-scaffold token in implementation file' };
+  }
+  return { over: false };
+}

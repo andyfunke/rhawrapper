@@ -11,7 +11,6 @@ import {
   chooseInvariants,
   conformDrawToSkeleton,
   explainConformMiss,
-  formatGrammarFallback,
   renderSkeleton,
   skeletonPrompt,
 } from '../src/tier1/grammar';
@@ -215,9 +214,27 @@ describe('SET 78 — multi-statement conformance', () => {
     expect(explainConformMiss('expect(() => edit(1)).toThrow();', sk)).toBe('shape-mismatch');
     // Computed values are a DIFFERENT miss than a wrong shape.
     expect(explainConformMiss('expect(edit(compute(), 3)).toEqual(5);', sk)).toBe('non-literal-fill');
-    const line = formatGrammarFallback('x', 'boundary', 'non-literal-fill');
-    expect(line).toContain('accepted freeform and validated');
-    expect(line).toContain('computed values rather than literals');
-    expect(line).toContain('not a defect');
+  });
+
+  // SET 95e — the "grammar fallback: accepted freeform" event is retired
+  // (formatGrammarFallback deleted). Acceptance: the phrase has zero hits
+  // in production code (src/).
+  it('SET 95e: the freeform-fallback phrase is retired from production code', async () => {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const srcDir = path.resolve(__dirname, '../src');
+    const hits: string[] = [];
+    async function walk(dir: string): Promise<void> {
+      for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) await walk(full);
+        else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) {
+          const text = await fs.readFile(full, 'utf8');
+          if (text.includes('accepted freeform')) hits.push(full);
+        }
+      }
+    }
+    await walk(srcDir);
+    expect(hits).toEqual([]);
   });
 });

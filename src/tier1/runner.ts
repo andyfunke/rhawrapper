@@ -8,7 +8,7 @@
  * sweeps) are deliberately absent; the artifact carries its frozen suites so
  * any Node environment can run them after export.
  */
-import type { FeatureSpec, Finding, GeneratedFile, LedgerRow, LlmClient, RepairInput } from '../core/types';
+import type { FeatureNode, FeatureSpec, Finding, GeneratedFile, LedgerRow, LlmClient, RepairInput } from '../core/types';
 import {
   boundaryViolations,
   offendingFeatureIds,
@@ -52,9 +52,7 @@ import type { MetaCandidateRecord } from './metaSb';
 import {
   chooseInvariants,
   conformDrawToSkeleton,
-  explainConformMiss,
   formatGrammarConform,
-  formatGrammarFallback,
   renderSkeleton,
   skeletonPrompt,
 } from './grammar';
@@ -223,8 +221,9 @@ import type { PlannedCase } from './planSuite';
 import { applyTemplates } from './testgen';
 import { formatFillBatchTargets, formatFillDropMessage } from './fillHonesty';
 import { substrateFillOne } from './substrateFill';
-import { assembleCaseFrame, extractHole, isOverreach } from './frame';
-import { IR_SYSTEM_HOLE } from '../core/prompts';
+import { assembleCaseFrame, extractHole, isBuildOverreach, isOverreach } from './frame';
+import type { CaseFrame } from './frame';
+import { BUILD_SYSTEM_HOLE, IR_SYSTEM_HOLE } from '../core/prompts';
 import {
   deferralMessage,
   dependencyUncoveredProblem,
@@ -656,6 +655,55 @@ export const TIER1_DEFAULT_GATES: Tier1Gates = {
   set96bFoldWatcherIntoCandidate0: false,
   holeOnlyFill: false,
 };
+
+/**
+ * SET 95d — shared hole-only wiring for every SINGLE-case fixTestCases call
+ * site (fill was the SET 95c canary; this rolls the same three-step contract
+ * to the rest: fallback fill, born-red surgery, test-rha, case-relay,
+ * repair). Multi-case batches are left ungated here, same as the canary
+ * (`assembleCaseFrame` is one hole per frame — a batch of N cases has no
+ * single frame to attach the contract to without redesigning the batch
+ * wire format, which is out of scope for this rollout).
+ */
+function holeOnlyFrameFor(
+  gates: Tier1Gates, feature: FeatureNode, name: string, kind: IRCaseGen['kind'],
+): CaseFrame | null {
+  return gates.holeOnlyFill ? assembleCaseFrame(feature, name, kind) : null;
+}
+
+/** SET 95d — the hole contract + frame, rendered as a prompt block (empty when the frame is null). */
+function holeOnlyPromptBlock(frame: CaseFrame | null): string {
+  if (!frame) return '';
+  return [
+    IR_SYSTEM_HOLE,
+    'The frame already exists — do not repeat it:',
+    frame.bytes,
+    `Assertion budget: ${frame.holeBudgetBytes} bytes (hard cap ${Math.round(frame.holeBudgetBytes * 1.5)}).`,
+  ].join('\n');
+}
+
+/**
+ * SET 95d — overreach|body gate for a single-case draw's response. A no-op
+ * (frame null) passes `body` through unchanged. On rejection the caller
+ * decides how to react (skip the candidate, continue the ladder) — this
+ * function only records the finding and reports the disposition.
+ */
+function applyHoleOnlyGate(
+  frame: CaseFrame | null,
+  body: string,
+  metrics: Tier1Metrics,
+  caseName: string,
+  emitMsg: (msg: string) => void,
+): { body: string; rejected: boolean } {
+  if (!frame) return { body, rejected: false };
+  const overreach = isOverreach(body, frame.holeBudgetBytes);
+  if (overreach.over) {
+    metrics.overreachBodyRejections++;
+    emitMsg(`case "${caseName}" rejected overreach|body: ${overreach.reason}`);
+    return { body, rejected: true };
+  }
+  return { body: extractHole(body).body ?? body, rejected: false };
+}
 
 /** Decorrelation ladder for repeated draws on the same unit. */
 const TEMPS: (number | undefined)[] = [undefined, 0.5, 0.75, 1.0];
@@ -2061,15 +2109,15 @@ export async function runTier1Job(opts: {
                 trialParts.cases.push(fc);
                 emit('ir', feature.id, `case "${fc.name}" filled by model`);
                 // SET 65 — grammar attribution on the accepted winner only.
-                if (grammarSk) {
-                  if (grammarBodies.has(fc.body)) {
-                    metrics.grammarConformant++;
-                    emit('ir', feature.id, formatGrammarConform(fc.name, grammarSk.invariant));
-                  } else {
-                    metrics.grammarFallbacks++;
-                    emit('ir', feature.id, formatGrammarFallback(
-                      fc.name, grammarSk.invariant, explainConformMiss(fc.body, grammarSk)));
-                  }
+                // SET 95e — the fallback-narration branch is retired: a
+                // non-conformant-but-accepted draw is no longer reported via
+                // the old "grammar fallback: ..." event (doctrine: SET 95's
+                // hole-only contract replaces shell-lock's soft
+                // reassembly-or-passthrough; positive conformance reporting
+                // is unchanged, the fallback pass-through narration is not).
+                if (grammarSk && grammarBodies.has(fc.body)) {
+                  metrics.grammarConformant++;
+                  emit('ir', feature.id, formatGrammarConform(fc.name, grammarSk.invariant));
                 }
               }
             }
@@ -2383,6 +2431,8 @@ export async function runTier1Job(opts: {
             fillDraws.set(entry.caseName, (fillDraws.get(entry.caseName) ?? 0) + 1);
             const c = trialParts.cases.find(x => caseNamesMatch(x.name, entry.caseName));
             if (!c) continue;
+            // SET 95d — hole-only gate rolled to fallback fill (same contract as the 95c canary).
+            const wwFrame = holeOnlyFrameFor(gates, feature, c.name, c.kind as IRCaseGen['kind']);
             const fixed = await runLlmAction({
               method: 'fixTestCases:warm-world',
               target: feature.id, phase: 'ir',
@@ -2394,7 +2444,10 @@ export async function runTier1Job(opts: {
                 spec, feature,
                 [{
                   name: c.name, kind: c.kind,
-                  errors: [formatStackRepairPrompt(entry), formatSuperbufferForPrompt(warmSb)],
+                  errors: [
+                    formatStackRepairPrompt(entry), formatSuperbufferForPrompt(warmSb),
+                    holeOnlyPromptBlock(wwFrame),
+                  ].filter(Boolean),
                 }],
                 [], trialParts.imports,
                 { temperature: TEMPS[TEMPS.length - 1], attempt: entry.instance },
@@ -2405,6 +2458,10 @@ export async function runTier1Job(opts: {
             metrics.mechanicalFixes += bound.unwrapFixes;
             const fc = bound.cases[0];
             let body = fc?.body ?? '';
+            const wwGate = applyHoleOnlyGate(wwFrame, body, metrics, entry.caseName,
+              msg => emit('ir', feature.id, msg));
+            if (wwGate.rejected) continue;
+            body = wwGate.body;
             const syn = caseSyntaxErrors([{ name: c.name, body }])[0];
             if (syn) {
               const healed = healCaseBody(body, syn.error);
@@ -2688,6 +2745,14 @@ export async function runTier1Job(opts: {
                 errors: [VACUOUS_CASE_FINDING, surgeryBuffer].filter(Boolean),
               }));
             if (!stillVacuous.length) break;
+            // SET 95d — hole-only gate rolled to born-red surgery (single-vacuous
+            // batches only, same restriction as the 95c canary).
+            const brFrame = stillVacuous.length === 1
+              ? holeOnlyFrameFor(gates, feature, stillVacuous[0]!.name, stillVacuous[0]!.kind)
+              : null;
+            const brReq = brFrame
+              ? stillVacuous.map(v => ({ ...v, errors: [...v.errors, holeOnlyPromptBlock(brFrame)].filter(Boolean) }))
+              : stillVacuous;
             try {
               const fixed = await runLlmAction({
                 method: 'fixTestCases:born-red-surgery',
@@ -2698,7 +2763,7 @@ export async function runTier1Job(opts: {
                   vacuous: stillVacuous.map(v => v.name),
                 },
                 fn: () => opts.llm.fixTestCases(
-                  spec, feature, stillVacuous, [], parts!.imports,
+                  spec, feature, brReq, [], parts!.imports,
                   {
                     purpose: `born-red surgery: ${feature.id}`,
                     temperature: PERMUTATION_TEMPS[attempt],
@@ -2708,6 +2773,12 @@ export async function runTier1Job(opts: {
               });
               const bound = bindFixTestCases(stillVacuous, fixed.cases);
               metrics.mechanicalFixes += bound.unwrapFixes;
+              if (brFrame) {
+                const brGate = applyHoleOnlyGate(brFrame, bound.cases[0]?.body ?? '', metrics, stillVacuous[0]!.name,
+                  msg => emit('ir', feature.id, msg));
+                if (brGate.rejected) continue;
+                if (bound.cases[0]) bound.cases[0] = { ...bound.cases[0], body: brGate.body };
+              }
               const nextCases: IRCaseGen[] = parts.cases.map(c => {
                 const i = stillVacuous.findIndex(b => caseNamesMatch(b.name, c.name));
                 return i >= 0 && bound.cases[i]
@@ -2899,6 +2970,8 @@ export async function runTier1Job(opts: {
                 cachedReading: watch.reading,
               });
               const trBuffer = emitSuperbufferAssembly('ir', feature.id, trContext.assembly, 'test-rha');
+              // SET 95d — hole-only gate rolled to test-rha rescue (single-case draw).
+              const trFrame = holeOnlyFrameFor(gates, feature, caseHit.name, caseHit.kind as IRCaseGen['kind']);
               let fixed: Awaited<ReturnType<typeof opts.llm.fixTestCases>>;
               try {
                 fixed = await runLlmAction({
@@ -2919,6 +2992,7 @@ export async function runTier1Job(opts: {
                         `Sick-red at freeze: ${target.cls.classKey} — ${target.cls.message.split('\n')[0]}`,
                         'The frozen contract is the stub: call ONLY symbols and shapes the stubs export.',
                         trBuffer,
+                        holeOnlyPromptBlock(trFrame),
                       ].filter(Boolean),
                     }],
                     [], parts!.imports,
@@ -2937,7 +3011,15 @@ export async function runTier1Job(opts: {
                 caseDisposition.set(caseHit.name, 'attempt-threw');
                 continue;
               }
-              const body = fixed.cases[0]?.body ?? '';
+              let body = fixed.cases[0]?.body ?? '';
+              const trGate = applyHoleOnlyGate(trFrame, body, metrics, caseHit.name,
+                msg => emit('ir', feature.id, msg));
+              if (trGate.rejected) {
+                metrics.testRhaDraftRejected++;
+                caseDisposition.set(caseHit.name, 'attempt-rejected');
+                continue;
+              }
+              body = trGate.body;
               if (!body.trim() || !acceptCaseBody(body)) {
                 metrics.testRhaDraftRejected++;
                 const reason = !body.trim() ? 'empty body' : 'failed acceptCaseBody';
@@ -3380,7 +3462,12 @@ await opts.onPhaseGate?.('ir-contract');
           files: feature.files,
         },
         fn: () => opts.llm.generateImplementation(spec, feature, frozen, depContext, {
-          context: buildBuffer,
+          // SET 95d — `generateImplementation`'s contract stays whole-file
+          // `GeneratedFile[]` (widening it to hole-body strings would break
+          // every `LlmClient` schema — see `isBuildOverreach` in frame.ts),
+          // so the hole-only instruction here is advisory context; the
+          // enforced gate is the content-level check on the returned files.
+          context: gates.holeOnlyFill ? [buildBuffer, BUILD_SYSTEM_HOLE].join('\n\n') : buildBuffer,
           purpose: `build: ${feature.files.join(', ')}`,
           temperature: BUILD_TRY_TEMPS[buildTry],
           attempt: buildTry + 1,
@@ -3388,6 +3475,18 @@ await opts.onPhaseGate?.('ir-contract');
         }),
       });
       let files = rawFiles;
+      // SET 95d — build overreach gate: an implementation file must never
+      // carry test-scaffolding tokens. Content-level check (see
+      // `isBuildOverreach`) — dropped files count toward `overreachBodyRejections`
+      // and fall through to the existing "0 accepted files → retry hotter" ladder.
+      if (gates.holeOnlyFill) {
+        const leaking = files.filter(f => feature.files.includes(f.path) && isBuildOverreach(f.content).over);
+        for (const f of leaking) {
+          metrics.overreachBodyRejections++;
+          emit('build', feature.id, `case "${f.path}" rejected overreach|body: ${isBuildOverreach(f.content).reason}`);
+        }
+        if (leaking.length) files = files.filter(f => !leaking.some(l => l.path === f.path));
+      }
       // SET 65 — shell-locked codegen (flagged): the frame (header + export
       // declaration heads) is emitted deterministically from the stub; the
       // draw contributes function bodies only. Duplicate decls and top-level
@@ -4599,6 +4698,14 @@ await opts.onPhaseGate?.('ir-contract');
                   caseSyntaxErrors(nextCases.filter(c => c.name === b.name)).length > 0);
                 if (stillBroken.length) {
                   const stillReq = withOracleHints(stillBroken);
+                  // SET 95d — hole-only gate rolled to syntax-repair (single-broken
+                  // batches only, same restriction as the 95c canary).
+                  const srFrame = stillBroken.length === 1
+                    ? holeOnlyFrameFor(gates, feature, stillBroken[0]!.name, stillBroken[0]!.kind)
+                    : null;
+                  const srReq = srFrame
+                    ? stillReq.map(r => ({ ...r, errors: [...r.errors, holeOnlyPromptBlock(srFrame)].filter(Boolean) }))
+                    : stillReq;
                   const cands: PermutationCandidate<IRCaseGen[]>[] = [];
                   for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
                     const t = PERMUTATION_TEMPS[ci]!;
@@ -4612,12 +4719,21 @@ await opts.onPhaseGate?.('ir-contract');
                         broken: stillBroken.length,
                       },
                       fn: () => opts.llm.fixTestCases(
-                        spec, feature, stillReq, [], parts!.imports,
+                        spec, feature, srReq, [], parts!.imports,
                         { temperature: t, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
                       ),
                     });
                     const bound = bindFixTestCases(stillBroken, fixed.cases);
                     metrics.mechanicalFixes += bound.unwrapFixes;
+                    if (srFrame) {
+                      const srGate = applyHoleOnlyGate(srFrame, bound.cases[0]?.body ?? '', metrics, stillBroken[0]!.name,
+                        msg => emit('rha', feature.id, msg));
+                      if (srGate.rejected) {
+                        cands.push({ value: nextCases, temp: t, score: 0, findings: 1, label: 'overreach|body rejected' });
+                        continue;
+                      }
+                      if (bound.cases[0]) bound.cases[0] = { ...bound.cases[0], body: srGate.body };
+                    }
                     const merged = nextCases.map(c => {
                       const i = stillBroken.findIndex(b => caseNamesMatch(b.name, c.name));
                       return i >= 0 && bound.cases[i]
@@ -4701,6 +4817,14 @@ await opts.onPhaseGate?.('ir-contract');
                   nextCases.find(c => c.name === b.name)?.body === parts!.cases.find(c => c.name === b.name)?.body);
                 if (stillBroken.length) {
                   const stillReq = withOracleHints(stillBroken);
+                  // SET 95d — hole-only gate rolled to body-repair (single-broken
+                  // batches only, same restriction as the 95c canary).
+                  const bodyFrame = stillBroken.length === 1
+                    ? holeOnlyFrameFor(gates, feature, stillBroken[0]!.name, stillBroken[0]!.kind)
+                    : null;
+                  const bodyReq = bodyFrame
+                    ? stillReq.map(r => ({ ...r, errors: [...r.errors, holeOnlyPromptBlock(bodyFrame)].filter(Boolean) }))
+                    : stillReq;
                   const cands: PermutationCandidate<IRCaseGen[]>[] = [];
                   for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
                     const t = PERMUTATION_TEMPS[ci]!;
@@ -4714,12 +4838,21 @@ await opts.onPhaseGate?.('ir-contract');
                         broken: stillBroken.length,
                       },
                       fn: () => opts.llm.fixTestCases(
-                        spec, feature, stillReq, [], parts!.imports,
+                        spec, feature, bodyReq, [], parts!.imports,
                         { temperature: t, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
                       ),
                     });
                     const bound = bindFixTestCases(stillBroken, fixed.cases);
                     metrics.mechanicalFixes += bound.unwrapFixes;
+                    if (bodyFrame) {
+                      const bodyGate = applyHoleOnlyGate(bodyFrame, bound.cases[0]?.body ?? '', metrics, stillBroken[0]!.name,
+                        msg => emit('rha', feature.id, msg));
+                      if (bodyGate.rejected) {
+                        cands.push({ value: nextCases, temp: t, score: 0, findings: 1, label: 'overreach|body rejected' });
+                        continue;
+                      }
+                      if (bound.cases[0]) bound.cases[0] = { ...bound.cases[0], body: bodyGate.body };
+                    }
                     const merged = nextCases.map(c => {
                       const i = stillBroken.findIndex(b => caseNamesMatch(b.name, c.name));
                       return i >= 0 && bound.cases[i]
@@ -5298,6 +5431,8 @@ await opts.onPhaseGate?.('ir-contract');
                     // walks the ladder before falling back to drop.
                     let amended = false;
                     for (let amendTry = 0; amendTry < PERMUTATION_TEMPS.length && !amended; amendTry++) {
+                      // SET 95d — hole-only gate rolled to judgment-amend (single-case draw).
+                      const jaFrame = holeOnlyFrameFor(gates, feature, judgeCase.name, judgeCase.kind as IRCaseGen['kind']);
                       try {
                         const req = [{
                           name: judgeCase.name,
@@ -5307,6 +5442,7 @@ await opts.onPhaseGate?.('ir-contract');
                             dtl.expected != null ? `previously expected: ${dtl.expected}` : '',
                             dtl.received != null ? `observed (accept this): ${dtl.received}` : '',
                             traceText ?? '',
+                            holeOnlyPromptBlock(jaFrame),
                           ].filter(Boolean),
                         }];
                         const fixed = await runLlmAction({
@@ -5327,7 +5463,14 @@ await opts.onPhaseGate?.('ir-contract');
                           ),
                         });
                         const bound = bindFixTestCases(req.map(r => ({ name: r.name, kind: r.kind })), fixed.cases);
-                        const nb = bound.cases[0]?.body;
+                        const jaGate = applyHoleOnlyGate(jaFrame, bound.cases[0]?.body ?? '', metrics, judgeCase.name,
+                          msg => emit('rha', feature.id, msg));
+                        if (jaGate.rejected) {
+                          emit('rha', feature.id,
+                            `judgment amend try ${amendTry + 1}/${PERMUTATION_TEMPS.length}: draw unusable`);
+                          continue;
+                        }
+                        const nb = jaGate.body;
                         if (!nb || !acceptCaseBody(nb) || caseSyntaxErrors([{ name: judgeCase.name, body: nb }]).length) {
                           emit('rha', feature.id,
                             `judgment amend try ${amendTry + 1}/${PERMUTATION_TEMPS.length}: draw unusable`);
@@ -5659,7 +5802,12 @@ await opts.onPhaseGate?.('ir-contract');
                   {
                     temperature: resetTemp,
                     avoid: [...tabu].slice(-20).map(t => `- ${t}`).join('\n'),
-                    context: formatSuperbufferForPrompt(resetSb),
+                    // SET 95d — see the build-site comment: contract stays
+                    // whole-file GeneratedFile[]; hole-only instruction is
+                    // advisory, the enforced gate is the content-level check below.
+                    context: gates.holeOnlyFill
+                      ? [formatSuperbufferForPrompt(resetSb), BUILD_SYSTEM_HOLE].join('\n\n')
+                      : formatSuperbufferForPrompt(resetSb),
                     purpose: `entropy reset: ${feature.files.join(', ')}`,
                     attempt: pass,
                     attemptLabel: 'pass',
@@ -5667,6 +5815,22 @@ await opts.onPhaseGate?.('ir-contract');
                   },
                 ),
               });
+              // SET 95d — build overreach gate (same content-level check as
+              // the build phase): a reset draw's owned file must not carry
+              // test-scaffolding tokens.
+              if (gates.holeOnlyFill) {
+                const leaking = fresh.filter(f => feature.files.includes(f.path) && isBuildOverreach(f.content).over);
+                if (leaking.length) {
+                  for (const f of leaking) {
+                    metrics.overreachBodyRejections++;
+                    emit('rha', feature.id, `case "${f.path}" rejected overreach|body: ${isBuildOverreach(f.content).reason}`);
+                  }
+                  emit('rha', feature.id,
+                    `entropy reset rejected @ pass ${pass}: overreach|body`
+                    + (resetTry < RESET_TRY_TEMPS.length - 1 ? ` — reset retry ${resetTry + 2}/${RESET_TRY_TEMPS.length}` : ''));
+                  continue;
+                }
+              }
               // SET 64 — corpse detection on the reset draw: identical fresh
               // implementation is rejected without vet/execution.
               const resetHash = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
@@ -6086,6 +6250,8 @@ await opts.onPhaseGate?.('ir-contract');
             cachedReading: watch.reading,
           });
           const relayBuffer = emitSuperbufferAssembly('ir', feature.id, relayContext.assembly, 'case-relay');
+          // SET 95d — hole-only gate rolled to case-relay (single-case draw).
+          const relayFrame = holeOnlyFrameFor(gates, feature, entry.name, entry.kind);
           try {
             for (let ci = 0; ci < PERMUTATION_TEMPS.length && !adopted; ci++) {
               const temp = PERMUTATION_TEMPS[ci]!;
@@ -6108,6 +6274,7 @@ await opts.onPhaseGate?.('ir-contract');
                       'End-of-run refill: siblings are frozen and implementations are built.',
                       'Write the COMPLETE case body now — assert observable behavior.',
                       relayBuffer,
+                      holeOnlyPromptBlock(relayFrame),
                     ].filter(Boolean),
                   }],
                   [], featParts.imports,
@@ -6120,6 +6287,10 @@ await opts.onPhaseGate?.('ir-contract');
                 ),
               });
               let body = fixed.cases[0]?.body ?? '';
+              const relayGate = applyHoleOnlyGate(relayFrame, body, metrics, entry.name,
+                msg => emit('rha', feature.id, msg));
+              if (relayGate.rejected) continue;
+              body = relayGate.body;
               if (!body.trim()) continue;
               const syn = caseSyntaxErrors([{ name: entry.name, body }])[0];
               if (syn) {

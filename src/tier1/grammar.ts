@@ -188,23 +188,8 @@ export function formatGrammarConform(caseName: string, invariant: InvariantId): 
   return `grammar: case "${caseName}" conformed to ${invariant} skeleton (holes-only, reassembled)`;
 }
 
-/**
- * SET 78 — decipherable fallback (Andy: "is this bad"). It is NOT a failure —
- * the case was validated and accepted — but the line must say which invariant
- * was tried and what specifically did not match, so a mis-routed gate is
- * distinguishable from a legitimately richer body.
- */
-export function formatGrammarFallback(
-  caseName: string,
-  invariant?: InvariantId,
-  miss?: ConformMiss,
-): string {
-  const why = miss === 'non-literal-fill'
-    ? 'the assertion used computed values rather than literals'
-    : miss === 'inconsistent-fill'
-      ? 'a repeated value disagreed with itself'
-      : 'the draw asserts a different shape than this invariant';
-  return `grammar fallback: case "${caseName}" accepted freeform and validated`
-    + `${invariant ? ` — ${invariant} skeleton did not fit because ${why}` : ''}`
-    + ' (not a defect; the case still passed conformance and born-red)';
-}
+// SET 95e — `formatGrammarFallback` (the retired "grammar fallback: ..."
+// event) is gone. SET 95's hole-only contract replaces shell-lock's soft
+// reassembly-or-passthrough: a non-conformant draw is no longer narrated as
+// a freeform pass-through. `explainConformMiss` below stays — it is a pure
+// diagnostic (why a draw didn't match a skeleton), not fallback narration.
