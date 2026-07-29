@@ -21,6 +21,18 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 
 ---
 
+# **UNIVERSAL RULE for every SET below:** Line references (e.g. `runner.ts:1725`) drift as
+# earlier SETs land. Do NOT navigate by line number. Instead grep for the exact string quoted
+# in the instruction. Example: instead of "go to runner.ts:2620", do
+# `grep -n "redrawnAtGate = new Set" src/tier1/runner.ts` and work from what you find.
+#
+# **BASELINE for every "wall time drops N%" claim:** live run 08d1e099 on vault v1.7.71
+# (2026-07-28T18:04, gemma-4-e2b, spec = wiki-clone with F1..F8):
+#   Total 58m09s. IR 22:10. Build 4:10. RHA 31:18. Auth 0s.
+#   IR CONTRACT 63% (5/8 frozen). BUILD 100%. RHA 63% heal rate (5 healed, 20 unsuccessful).
+#   Watcher 103 syntheses/103 readings. Observatory 108 polls. Meta-watcher 27 syntheses.
+#   substrate hit-rate 0/110 fixes (0%). corpse rejections 6. parse-poison incidents 3.
+#
 # ACTIVE QUEUE — four sets, ordered by value. Written explicitly so Cursor can execute end-to-end.
 # Each set carries a full DOCTRINE COMPLIANCE REVIEW header. Every code snippet is the actual code
 # to write, not a sketch. Every acceptance test is runnable and its predicate is stated. Every
@@ -836,7 +848,11 @@ const watch: {
   lastSyntheticStep: number;
 } = { reading: null, health: createAgentHealth(), cache: new Map(), lastSyntheticStep: 0 };
 
-const ADVANCING_TYPES = new Set<LedgerNodeType>(['test', 'code', 'resolution', 'spec', 'lesson']);
+// SET 94d — 'lesson' is EXCLUDED: the watcher itself records lesson nodes on success,
+// so including it here would create a feedback loop where every successful watcher call
+// triggers 'world advanced' for the next trigger. Live log 08d1e099 shows 103 lesson nodes
+// mostly from watcher successes; that must not count as world advancement.
+const ADVANCING_TYPES = new Set<LedgerNodeType>(['test', 'code', 'resolution', 'spec']);
 const ADVANCING_STATUSES = new Set(['pass', 'healed']);
 
 const hasWorldAdvancedSince = (rows: readonly LedgerRow[], step: number): boolean => {
@@ -1484,6 +1500,320 @@ still deliver the compute win via caching rather than folding.
 If you ship 96 before 94, drop 94a and 94d from the 94 landing (they'd be dead code for the
 fill path from day one). Keep 94b/94c/94e. Recommended order remains **94 first, then 96**,
 because 94a/94d still deliver a partial win for the meta-watcher and are cheap to keep.
+
+---
+
+# ACTIVE — SET 97. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Substrate-first fill. Doctrine 1 in practice, not in name. Validated by live run 08d1e099:
+# `substrate hit-rate: 0/110 fixes (0%) · refusals 6 · no-handler 97` — every substrate
+# mechanism is wired as a POST-FAIL rescue but never runs BEFORE the LLM draw.
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- Every planned case (post-plan, pre-LLM-draw) runs a substrate exhaustion pass. If any
+  substrate mechanism (`matchConsumableTemplate`, `rebindCladeBody`, `methodAnchorBody`)
+  produces a body that BOTH passes `acceptCaseBody` AND fails against stubs (red), that body
+  fills the case at 0 tokens and the K=3 LLM ladder is skipped for it entirely.
+- The LLM only sees cases the substrate could not handle.
+- `substrate hit-rate at fill` (new metric) rises from 0% to ≥ 30% on the same spec (F1..F8
+  clade shapes: `class-anchor`, `uses-dep`, `determinism`, `rejects-empty`, `roundtrip`,
+  `model-schema` — many of these are structurally satisfiable without the LLM).
+
+Work unit and identity:
+- Work unit = ONE planned case, subject to substrate exhaustion before the K-ladder starts.
+- Identity: `${feature.id}#${case.name}`. Substrate hit iff body accepts and is red.
+
+Canonical state and owner:
+- Owner: a new helper `substrateFillOne(caseGen, feature, spec, stubs, runSuite)` in
+  `src/tier1/substrateFill.ts`. Sole entry for pre-LLM substrate fill at the FILL path.
+- Callers: the fill-batch loop (grep `plan: N cases (\d+ substrate-templated`), the case-relay
+  loop, and born-red surgery entry.
+- Post-fail substrate paths (`rebindCladeBody` at rescue sites, `rebindCladeBody` at RHA
+  IR-case surgery) STAY as-is; SET 97 adds the PRE-LLM path, does not remove the fallback.
+
+Path inventory:
+- triggers: fill batch (grep `fill batch: targets`); case-relay (grep `case-relay: refilling`);
+  born-red surgery (grep `born-red: .* vacuous case\(s\) → surgery`).
+- writers: `parts.cases` per feature, before the K-ladder starts.
+- readers: the existing K-ladder — which now sees a REDUCED case list (only cases substrate
+  did not fill).
+- fallbacks/reconstructions: post-fail rescue paths unchanged.
+
+Deterministic predicate (in `substrateFillOne`):
+1. Try `matchConsumableTemplate(caseGen, feature, spec)` — returns { body, id } | null.
+2. If null, try `rebindCladeBody({ ...caseGen, clade: classifyCaseClade(caseGen, ownedSymbol) })`.
+3. If null, try `methodAnchorBody(caseGen, feature)` when the case name matches a method
+   anchor (`isMethodAnchorName`).
+4. If any returns a non-null body:
+   a. `if (!acceptCaseBody(body)) continue` — malformed body, next mechanism.
+   b. Assemble a single-case suite and run against stubs. If the suite RUNS and the case
+      FAILS (red), the body is a legitimate substrate fill. If it PASSES (green vs stubs =
+      vacuous), REJECT the substrate fill and let the LLM try — vacuous is worse than novel.
+   c. If red, emit `case "<name>" filled from substrate: <mechanism> (0 tok)`, increment
+      `metrics.substrateFillHits`, return `{ body, mechanism }`.
+5. If all null or all vacuous, return null. The K-ladder runs as today.
+
+Note on vacuous check: `rebindCladeBody` for a dep-seam or class-anchor case returns a body
+whose only assertion is structural (`expect(new X()).toBeDefined()`). Against a THROWING stub
+that fails red (the `new` throws). Against a non-throwing stub, it passes green — vacuous.
+The runtime check catches both cases correctly. This is the critical safeguard.
+
+Failure dispositions:
+- Per mechanism attempt: `substrate-fill-empty | substrate-fill-vacuous | substrate-fill-red`
+  (only the last accepts).
+- Per case: `filled-by-substrate | escalated-to-llm` (the K-ladder runs for the escalated
+  case, unchanged).
+
+Metrics and conservation equations:
+- Add: `substrateFillHits`, `substrateFillEscalations`, `substrateFillEmptyMechanisms`,
+  `substrateFillVacuousMechanisms`.
+- Conservation: `substrateFillHits + substrateFillEscalations = casesPlannedForFill`.
+- New report line at end of run: `substrate fill hit-rate: N of M cases (P%) filled at 0
+  tokens via substrate — L LLM draws avoided`. Distinct from the existing
+  `substrate hit-rate: 0/110 fixes (0%)` which is the RHA-repair substrate metric.
+
+Causal hypothesis:
+- Live run 08d1e099 shows `rebindCladeBody` firing successfully at LATE paths — F1's "Empty
+  input for creation" rebound via clade at 28m42s, F4's "Query length boundaries" rebound
+  at 40m05s. Both worked at 0 tokens. Both would have worked if tried BEFORE the LLM.
+- Instead, F1's "Empty input" burned 3 initial LLM draws + 3 fallback + 3 case-relay = 9 LLM
+  draws before the late rebind saved it. ~1 minute of wall time per case × ~10 clade-shaped
+  cases per spec = 10 minutes of wall time recoverable per run.
+
+Falsifier:
+- Predicted post-fix observations on the same 08d1e099 spec:
+  - `metrics.substrateFillHits ≥ 3` (at minimum: one class-anchor, one dep-seam, one
+    determinism/roundtrip case).
+  - Log contains ≥ 3 lines matching `case ".+" filled from substrate: (matchConsumableTemplate|rebindCladeBody|methodAnchorBody) \(0 tok\)`.
+  - IR-phase wall time drops by ≥ 3 minutes vs baseline 22:10 (measured on that spec).
+- Fix insufficiency:
+  - `substrateFillHits === 0` on the 08d1e099 spec. Either the mechanisms are not being called
+    or the vacuous check rejects everything. Debug by logging each mechanism's return per case.
+  - IR wall time drop < 90s. The clade shapes did not match; either the planner-emitted
+    `clade` is wrong or the substrate mechanisms have narrower coverage than expected.
+
+Production-shaped proof:
+- Unit test: `substrateFillOne` with a fixture spec containing a class-anchor case + a
+  throwing stub. Assert result is `{ body, mechanism: 'rebindCladeBody' }`. Assert
+  `substrateFillHits === 1` in a mini-runner integration.
+- Live-parity test: mock `LlmClient.fixTestCases` to count calls; assert it is called strictly
+  fewer times than the total cases planned on a spec whose plan has ≥ 3 clade-shaped cases.
+
+Terminal certification:
+- `substrateFillHits > 0` on a run that produced any substrate-shaped cases; a run report with
+  substrate fill hit-rate line; test suite green.
+
+Release blockers:
+- Any run where the substrate could have filled a case (post-hoc: the rescue path fires at 0
+  tokens) and the pre-LLM path did NOT fill it (evidenced by the LLM having been called for
+  it). This is a runtime assertion tester: correlate `case rebound via clade` post-hoc lines
+  against fill-batch LLM call counts for the same case name.
+
+---
+
+Executable instructions (Cursor):
+
+## 97a — new module `src/tier1/substrateFill.ts`
+
+```ts
+/**
+ * SET 97 — substrate-first fill. Doctrine 1 in practice.
+ *
+ * Every planned case runs its substrate mechanisms BEFORE the LLM sees it. Only cases the
+ * substrate cannot handle (or handles vacuously against stubs) escalate to the K-ladder.
+ */
+import type { FeatureSpec, FeatureNode, GeneratedFile } from '../core/types';
+import type { IRCaseGen } from '../core/irScaffold';
+import { assembleTestFile } from '../core/irScaffold';
+import { wireSuiteScaffoldImports } from './suiteScaffoldWire';
+import type { SuiteRunner } from './testExec';
+import { acceptCaseBody } from './superbuffer';
+import {
+  METHOD_ANCHOR_CLADE, classifyCaseClade, isMethodAnchorName,
+  methodAnchorBody, rebindCladeBody,
+} from './clades';
+import { matchConsumableTemplate, countMatchingTemplatesForPlan } from './planSuite';  // adjust import path
+
+export type SubstrateFillMechanism =
+  | 'matchConsumableTemplate'
+  | 'rebindCladeBody'
+  | 'methodAnchorBody';
+
+export interface SubstrateFillHit {
+  body: string;
+  mechanism: SubstrateFillMechanism;
+  templateId?: string;
+}
+
+export interface SubstrateFillOpts {
+  spec: FeatureSpec;
+  feature: FeatureNode;
+  caseGen: IRCaseGen & { symbol?: string };
+  stubs: GeneratedFile[];
+  runSuite: SuiteRunner;
+  imports: import('../core/irScaffold').IRImport[];
+}
+
+export async function substrateFillOne(
+  opts: SubstrateFillOpts,
+): Promise<SubstrateFillHit | null> {
+  const { spec, feature, caseGen, stubs, runSuite, imports } = opts;
+
+  const tryMechanism = async (
+    mechanism: SubstrateFillMechanism,
+    body: string | null,
+    templateId?: string,
+  ): Promise<SubstrateFillHit | null> => {
+    if (!body || !acceptCaseBody(body)) return null;
+    const singleCase = { ...caseGen, body };
+    const wired = wireSuiteScaffoldImports(
+      assembleTestFile(feature, imports, [singleCase]),
+      feature.testFile, spec,
+    ).content;
+    let run;
+    try {
+      run = await runSuite(stubs, { path: feature.testFile, content: wired });
+    } catch { return null; }
+    if (run.crashed) return null;
+    if (run.total !== 1) return null;
+    // Red iff the one case failed against stubs. Green = vacuous = reject.
+    if (run.failures.length !== 1) return null;
+    return { body, mechanism, ...(templateId ? { templateId } : {}) };
+  };
+
+  // 1. matchConsumableTemplate (planner-time template match)
+  if (caseGen.symbol) {
+    const t = matchConsumableTemplate({ name: caseGen.name, kind: caseGen.kind, symbol: caseGen.symbol } as any);
+    if (t) {
+      const hit = await tryMechanism('matchConsumableTemplate',
+        t.body.replace(/SYM/g, caseGen.symbol), t.id);
+      if (hit) return hit;
+    }
+  }
+
+  // 2. rebindCladeBody (clade template rebind)
+  {
+    const clade = classifyCaseClade({ name: caseGen.name, kind: caseGen.kind, body: '' }, caseGen.symbol);
+    const body = rebindCladeBody({ ...caseGen, clade, body: '' });
+    const hit = await tryMechanism('rebindCladeBody', body);
+    if (hit) return hit;
+  }
+
+  // 3. methodAnchorBody (method-anchor case with signature-derived body)
+  if (isMethodAnchorName(caseGen.name)) {
+    const body = methodAnchorBody(caseGen, feature);
+    const hit = await tryMechanism('methodAnchorBody', body);
+    if (hit) return hit;
+  }
+
+  return null;
+}
+```
+
+## 97b — wire into the fill batch loop in `runner.ts`
+
+Locate the fill batch loop by:
+```
+grep -n "fill batch: targets" src/tier1/runner.ts
+```
+BEFORE the K-ladder starts for each batch (immediately after the batch is assembled and its
+target case list is known), iterate and try substrate exhaustion:
+
+```ts
+// SET 97 — substrate-first fill. Try the substrate mechanisms BEFORE any LLM draw.
+const escalatedCases: PlannedCase[] = [];
+for (const h of batch) {
+  const hit = await substrateFillOne({
+    spec, feature,
+    caseGen: { name: h.name, kind: h.kind, body: '', symbol: h.symbol } as IRCaseGen & { symbol?: string },
+    stubs, runSuite: opts.runSuite,
+    imports: parts?.imports ?? plan.imports,
+  });
+  if (hit) {
+    trialParts.cases.push({
+      name: h.name, kind: h.kind, body: hit.body,
+      clade: classifyCaseClade({ name: h.name, kind: h.kind, body: hit.body }, h.symbol),
+    });
+    metrics.substrateFillHits++;
+    emit('ir', feature.id,
+      `case "${h.name}" filled from substrate: ${hit.mechanism} (0 tok)`);
+    continue;
+  }
+  escalatedCases.push(h);
+  metrics.substrateFillEscalations++;
+}
+// Rebind `batch` to escalated cases only; the K-ladder runs only for cases substrate could
+// not handle.
+batch = escalatedCases;
+if (!batch.length) {
+  // All cases filled by substrate — skip the K-ladder entirely.
+  emit('ir', feature.id, `fill batch: all ${trialParts.cases.length} case(s) filled from substrate (0 tok)`);
+  continue;  // to the next fill batch
+}
+```
+
+## 97c — wire into case-relay path
+
+Locate by:
+```
+grep -n "case-relay: refilling" src/tier1/runner.ts
+```
+Same pattern: try `substrateFillOne` first; only escalate to the K-ladder if substrate misses.
+
+## 97d — wire into born-red surgery entry
+
+Locate by:
+```
+grep -n "born-red: .* vacuous case" src/tier1/runner.ts
+```
+Same pattern. If a case's substrate fill produces a red body, it un-vacuums without an LLM
+call. Only genuinely uncoverable cases enter surgery.
+
+## 97e — metrics + reporting
+
+Extend `Tier1Metrics`:
+```ts
+substrateFillHits: number;
+substrateFillEscalations: number;
+substrateFillEmptyMechanisms: number;
+substrateFillVacuousMechanisms: number;
+```
+Initialize to 0 in `metrics`, in `vanilla.ts`, in `tests/tier1-set3.test.ts`.
+
+Add at end-of-run event emit:
+```
+substrate fill hit-rate: ${substrateFillHits} of ${substrateFillHits + substrateFillEscalations}
+cases filled at 0 tokens via substrate — approximately ${substrateFillHits * 3} LLM draws avoided
+```
+
+## 97f — regression test
+
+New file `tests/tier1-set97-substrate-first-fill.test.ts`:
+- Unit test on `substrateFillOne` with a class-anchor case + throwing stub. Assert
+  `{ mechanism: 'rebindCladeBody' }` and no LLM was called.
+- Integration test on `runTier1Job` with a spec whose plan has 3 clade-shaped cases + 3 novel
+  cases. Assert `metrics.substrateFillHits >= 3` AND the counting `LlmClient` records fewer
+  `fixTestCases` calls than 6 × K.
+- Mutation test: if the vacuous-body rejection in `tryMechanism` is deleted (accept green
+  against stubs), assert that a vacuous body enters `parts.cases` — proves the safeguard
+  is load-bearing.
+
+### Gates for SET 97
+Same as SET 92. Order: 92 → 93 → 94 → 96a → 96b-CANARY → 97 → 95. (97 comes late because it
+touches every fill call site — landing it after the pipeline stabilizes reduces integration
+risk.)
+
+### Follow-up (do NOT include in SET 97)
+- Live run 08d1e099 shows `catalog-drift: 53 · UNCOVERED`, the largest single class of
+  failure this run. The message shape is
+  `"Class constructor X cannot be invoked without 'new'"` — a mechanical missing-new-keyword
+  issue. Build a substrate handler for it as SET 98. Predicted saving: ~10 min per run.
+- F1's "Article" attempted ~15 times across cycles (initial K=3 + metaloop K=3 + fallback K=3
+  + case-relay K=3 + case-relay K=3). Every draw vacuous, every draw dropped. The fill LADDER
+  has no per-case exhaustion cap distinct from the metaloop cap. Track as SET 99.
 
 ## SET 91 — SHIPPED in 1.7.71 — freeze-gate collapse repair (executed by Claude at Andy's "execute everything yourself fuck it")
 
