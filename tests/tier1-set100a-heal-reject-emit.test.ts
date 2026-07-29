@@ -47,7 +47,11 @@ class HealRejectLlm implements Partial<LlmClient> {
       cases: [{
         name: target.name,
         kind: target.kind,
-        body: 'expect(render("x")).toBe("x"; fetch();',
+        // SET 104: undeclared call must stay OUTSIDE strings/comments after
+        // balance-heal. Trailing `toBe("x"; ...)` used to swallow `fetch()`
+        // into the string — that was a wiring-gate false positive, not a real
+        // undeclared-symbol reject.
+        body: 'undeclaredHelper(); expect(render("x")).toBe("x";',
       }],
     };
   }

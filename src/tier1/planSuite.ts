@@ -14,6 +14,7 @@ import {
   plannedCladeFamily,
   USES_DEP_CLADE,
 } from './clades';
+import { stripStringsAndComments } from './caseBodyConformance';
 // clades.ts is Stream-A owned for method-anchor; 38d family wiring stays here.
 
 /** Families the planner can consume via applyTemplates (38d). */
@@ -304,6 +305,10 @@ export function surfaceConformanceErrors(
   body: string,
   allowed: Set<string>,
 ): string[] {
+  // SET 104 — scan CODE, not English. Strings/comments can contain `word(`
+  // shapes that are not calls; stripStringsAndComments preserves length so
+  // offsets stay aligned with the original body.
+  const scanText = stripStringsAndComments(body);
   // Rough call sites: foo(  — skip expect/describe/it and keywords.
   const reserved = new Set([
     'expect', 'describe', 'it', 'test', 'beforeEach', 'afterEach',
@@ -321,7 +326,7 @@ export function surfaceConformanceErrors(
   const re = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g;
   let m: RegExpExecArray | null;
   const seen = new Set<string>();
-  while ((m = re.exec(body))) {
+  while ((m = re.exec(scanText))) {
     const sym = m[1]!;
     if (reserved.has(sym) || seen.has(sym)) continue;
     seen.add(sym);

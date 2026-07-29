@@ -16757,22 +16757,176 @@ function iu(e, t = {}) {
 	return r;
 }
 //#endregion
+//#region src/tier1/caseBodyConformance.ts
+function au(e) {
+	let t = [], n = 0, r = e.length;
+	for (; n < r;) {
+		let i = e[n];
+		if (i === "/" && e[n + 1] === "/") {
+			let i = n;
+			for (; n < r && e[n] !== "\n";) n++;
+			t.push(" ".repeat(n - i));
+			continue;
+		}
+		if (i === "/" && e[n + 1] === "*") {
+			let i = n;
+			for (n += 2; n < r && !(e[n] === "*" && e[n + 1] === "/");) n++;
+			n < r && (n += 2), t.push(e.slice(i, n).replace(/[^\n]/g, " "));
+			continue;
+		}
+		if (i === "\"" || i === "'" || i === "`") {
+			let a = i, o = n;
+			for (n++; n < r;) {
+				let t = e[n];
+				if (t === "\\") {
+					n += 2;
+					continue;
+				}
+				if (t === a) {
+					n++;
+					break;
+				}
+				if (a === "`" && t === "$" && e[n + 1] === "{") {
+					n += 2;
+					let t = 1;
+					for (; n < r && t > 0;) {
+						let r = e[n];
+						r === "{" ? t++ : r === "}" && t--, n++;
+					}
+					continue;
+				}
+				n++;
+			}
+			t.push(e.slice(o, n).replace(/[^\n]/g, " "));
+			continue;
+		}
+		t.push(i), n++;
+	}
+	return t.join("");
+}
+function ou(e) {
+	let t = au(e);
+	return /(^|[^A-Za-z0-9_$.])(it|test|describe)\s*\(/.test(t);
+}
+function su(e, t) {
+	let n = e.trim().replace(/;\s*$/, ""), r = RegExp(`^${t}\\s*\\(\\s*(['"\`])`).exec(n);
+	if (!r) return null;
+	let i = r[1], a = r[0].length;
+	for (; a < n.length;) {
+		let e = n[a];
+		if (e === "\\") {
+			a += 2;
+			continue;
+		}
+		if (e === i) {
+			a++;
+			break;
+		}
+		a++;
+	}
+	let o = n.slice(a), s = /^\s*,\s*(async\s+)?(\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\{/.exec(o), c = /^\s*,\s*(async\s+)?function\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{/.exec(o), l = s || c;
+	if (!l) return null;
+	let u = a + l[0].length - 1, d = 0, f = null;
+	for (let e = u; e < n.length; e++) {
+		let t = n[e];
+		if (f) {
+			if (t === "\\") {
+				e++;
+				continue;
+			}
+			t === f && (f = null);
+			continue;
+		}
+		if (t === "\"" || t === "'" || t === "`") {
+			f = t;
+			continue;
+		}
+		if (t === "{") d++;
+		else if (t === "}" && (d--, d === 0)) {
+			let t = n.slice(e + 1).trim();
+			if (t !== "" && !/^\)\s*;?\s*$/.test(t)) return null;
+			let r = n.slice(u + 1, e).trim();
+			return {
+				innerBody: r,
+				strippedInner: au(r)
+			};
+		}
+	}
+	return null;
+}
+function cu(e) {
+	let t = (e ?? "").trim();
+	if (!t) return {
+		disposition: "rejected-empty",
+		body: e,
+		unwrapped: "none",
+		reason: "empty case body"
+	};
+	let n = "none", r = e, i = su(t, "it"), a = i ? null : su(t, "test"), o = i || a ? null : su(t, "describe");
+	if (i) r = i.innerBody, n = "outer-it";
+	else if (a) r = a.innerBody, n = "outer-test";
+	else if (o) {
+		let e = o.innerBody.trim(), t = su(e, "it"), i = t ? null : su(e, "test");
+		if (t) r = t.innerBody, n = "outer-describe-it";
+		else if (i) r = i.innerBody, n = "outer-describe-it";
+		else return {
+			disposition: "rejected-registration",
+			body: r,
+			unwrapped: "none",
+			reason: "describe(...) body is not exactly one canonical it/test — nested registration"
+		};
+	}
+	if (ou(r)) return {
+		disposition: "rejected-registration",
+		body: r,
+		unwrapped: n,
+		reason: "case body contains a nested it/test/describe registration call"
+	};
+	let s = Md(r);
+	if (s) return {
+		disposition: "rejected-dynamic-eval",
+		body: r,
+		unwrapped: n,
+		reason: s
+	};
+	let c = Fd([{
+		name: "_",
+		body: r
+	}])[0];
+	return c ? {
+		disposition: "rejected-syntax",
+		body: r,
+		unwrapped: n,
+		reason: c.error
+	} : /\bexpect\s*\(/.test(au(r)) ? {
+		disposition: "ok",
+		body: r,
+		unwrapped: n,
+		reason: ""
+	} : {
+		disposition: "rejected-empty",
+		body: r,
+		unwrapped: n,
+		reason: "case body has no expect(...) assertion"
+	};
+}
+//#endregion
 //#region src/tier1/planSuite.ts
-var au = [
+var lu = [
 	"determinism",
 	"rejects-empty",
 	"roundtrip",
 	"model-schema",
 	"uses-dep"
 ];
-function ou(e) {
+function uu(e) {
 	let t = e.toLowerCase();
 	if (/round.?trip/.test(t)) return "roundtrip";
 	if (/rejects?-?empty|empty\s*input|\bempty\b/.test(t) && !/boundary/.test(t)) return "rejects-empty";
 	if (/determin|idempot|same\s*input|repeatable/.test(t)) return "determinism";
 	if (Wl(e.trim())) return "model-schema";
 }
-function su(e, t) {
+function du(e, t) {
 	let n = t.replace(/[$]/g, "\\$&");
 	for (let t of e.stubs) {
 		let e = RegExp(`export\\s+(?:async\\s+)?function\\s+(${n})\\s*\\(([^)]*)\\)\\s*:\\s*([^{;]+)`).exec(t.content);
@@ -16808,13 +16962,13 @@ function su(e, t) {
 	}
 	return null;
 }
-function cu(e) {
+function fu(e) {
 	let t = /* @__PURE__ */ new Set(), n = /export\s+(?:async\s+)?(?:function|class|const|let|interface|type)\s+([A-Za-z_$][\w$]*)/g;
 	for (let r of e.stubs) for (let e of r.content.matchAll(n)) t.add(e[1]);
 	for (let n of e.exports) t.add(n.symbol);
 	return [...t];
 }
-function lu(e, t) {
+function pu(e, t) {
 	let n = /* @__PURE__ */ new Map(), r = (e, t) => {
 		let r = e.replace(/\.(ts|js)$/, "");
 		n.has(r) || n.set(r, /* @__PURE__ */ new Set()), n.get(r).add(t);
@@ -16829,7 +16983,7 @@ function lu(e, t) {
 		symbols: [...t]
 	}));
 }
-function uu(e, t) {
+function mu(e, t) {
 	let n = [];
 	for (let e of t.exports) {
 		let r = Wl(e.symbol) ? Il : void 0;
@@ -16839,15 +16993,15 @@ function uu(e, t) {
 			license: e.symbol,
 			source: "export",
 			symbol: e.symbol,
-			signature: su(t, e.symbol),
+			signature: du(t, e.symbol),
 			cladeFamily: r
 		});
 	}
-	let r = t.exports[0], i = r ? su(t, r.symbol) : null;
+	let r = t.exports[0], i = r ? du(t, r.symbol) : null;
 	for (let e of t.edgeCases) {
 		let t = e.trim();
 		if (!t) continue;
-		let a = ou(t) ?? ql({
+		let a = uu(t) ?? ql({
 			name: t,
 			kind: "edge",
 			source: "edge",
@@ -16875,12 +17029,12 @@ function uu(e, t) {
 		});
 	}
 	return {
-		imports: lu(e, t),
+		imports: pu(e, t),
 		cases: n
 	};
 }
-function du(e, t) {
-	let n = cu(t);
+function hu(e, t) {
+	let n = fu(t);
 	if (!n.length) return {
 		plan: e,
 		injected: null
@@ -16896,7 +17050,7 @@ function du(e, t) {
 		license: i,
 		source: "export",
 		symbol: i,
-		signature: su(t, i),
+		signature: du(t, i),
 		cladeFamily: Wl(i) ? Il : void 0
 	};
 	return {
@@ -16907,15 +17061,15 @@ function du(e, t) {
 		injected: a
 	};
 }
-function fu(e, t) {
-	let n = /* @__PURE__ */ new Set(/* @__PURE__ */ "expect.describe.it.test.beforeEach.afterEach.async.await.return.throw.new.typeof.instanceof.if.else.for.while.const.let.var.function.true.false.null.undefined.String.Number.Boolean.Array.Object.Error.Math.JSON.Promise.Date.toBe.toEqual.toThrow.toMatch.toContain.toBeTruthy.toBeFalsy.toBeNull.toBeUndefined.toBeDefined.toBeCloseTo.toHaveLength.toBeInstanceOf.toStrictEqual.not.resolves.rejects".split(".")), r = [], i = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g, a, o = /* @__PURE__ */ new Set();
-	for (; a = i.exec(e);) {
-		let e = a[1];
-		n.has(e) || o.has(e) || (o.add(e), t.has(e) || r.push(`undeclared symbol "${e}" — not in wiring contract`));
+function gu(e, t) {
+	let n = au(e), r = /* @__PURE__ */ new Set(/* @__PURE__ */ "expect.describe.it.test.beforeEach.afterEach.async.await.return.throw.new.typeof.instanceof.if.else.for.while.const.let.var.function.true.false.null.undefined.String.Number.Boolean.Array.Object.Error.Math.JSON.Promise.Date.toBe.toEqual.toThrow.toMatch.toContain.toBeTruthy.toBeFalsy.toBeNull.toBeUndefined.toBeDefined.toBeCloseTo.toHaveLength.toBeInstanceOf.toStrictEqual.not.resolves.rejects".split(".")), i = [], a = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g, o, s = /* @__PURE__ */ new Set();
+	for (; o = a.exec(n);) {
+		let e = o[1];
+		r.has(e) || s.has(e) || (s.add(e), t.has(e) || i.push(`undeclared symbol "${e}" — not in wiring contract`));
 	}
-	return r;
+	return i;
 }
-function pu(e, t) {
+function _u(e, t) {
 	let n = /* @__PURE__ */ new Set();
 	for (let t of e.imports) for (let e of t.symbols) n.add(e);
 	for (let e of t.exports) n.add(e.symbol);
@@ -16924,36 +17078,36 @@ function pu(e, t) {
 }
 //#endregion
 //#region src/core/providerWatch.ts
-function mu(e) {
+function vu(e) {
 	if (!e.length) return 0;
 	let t = [...e].sort((e, t) => e - t), n = Math.floor(t.length / 2);
 	return t.length % 2 ? t[n] : (t[n - 1] + t[n]) / 2;
 }
-function hu(e, t, n) {
+function yu(e, t, n) {
 	return ((Number(t) || 0) + (Number(e) || 0)) / Math.max(.001, (Number(n) || 0) / 1e3);
 }
-function gu(e) {
+function bu(e) {
 	let t = Math.max(0, Math.round(e / 1e3));
 	if (t < 60) return `${t}s`;
 	let n = Math.floor(t / 60), r = t % 60;
 	return r ? `${n}m ${r}s` : `${n}m`;
 }
-function _u() {
+function xu() {
 	return {
 		samples: [],
 		baseline: null,
 		degraded: !1
 	};
 }
-function vu(e, t) {
+function Su(e, t) {
 	if (!Number.isFinite(t) || t < 0) return null;
-	if (e.samples.push(t), e.samples.length > 32 && e.samples.shift(), e.baseline == null) return e.samples.length < 5 ? null : (e.baseline = mu(e.samples.slice(0, 5)), e.baseline <= 0 && (e.baseline = t || 1), null);
+	if (e.samples.push(t), e.samples.length > 32 && e.samples.shift(), e.baseline == null) return e.samples.length < 5 ? null : (e.baseline = vu(e.samples.slice(0, 5)), e.baseline <= 0 && (e.baseline = t || 1), null);
 	let n = e.samples.slice(-3);
 	if (n.length < 3) return null;
-	let r = mu(n), i = e.baseline;
+	let r = vu(n), i = e.baseline;
 	return !e.degraded && r < i * .25 ? (e.degraded = !0, `provider degraded: ${Math.round(r)} tok/s vs ${Math.round(i)} baseline — check host (GPU fallback?)`) : e.degraded && r >= i * .6 ? (e.degraded = !1, `provider recovered: ${Math.round(r)} tok/s (baseline ${Math.round(i)})`) : null;
 }
-function yu(e) {
+function Cu(e) {
 	return {
 		estimate: e?.estimate && e.estimate > 0 ? e.estimate : 0,
 		multiplier: e?.multiplier && e.multiplier > 0 ? e.multiplier : 3,
@@ -16963,7 +17117,7 @@ function yu(e) {
 		tokens: 0
 	};
 }
-function bu(e, t, n = 40) {
+function wu(e, t, n = 40) {
 	if (e.calls += 1, e.tokens += Math.max(0, t), e.forcedEstimate != null) e.estimate = e.forcedEstimate;
 	else if (e.estimate <= 0 && e.calls >= 5) {
 		let t = e.tokens / e.calls;
@@ -16985,31 +17139,31 @@ function bu(e, t, n = 40) {
 		message: null
 	};
 }
-function xu(e, t) {
-	let n = gu(t);
+function Tu(e, t) {
+	let n = bu(t);
 	return e === "busy" ? `still generating (probed host: busy, ${n})` : e === "unreachable" ? `provider unreachable (${n}) — waiting` : `provider desync: host idle with call in-flight (${n}) — reissuing`;
 }
-function Su(e, t) {
+function Eu(e, t) {
 	return `provider connection lost — retry ${e}/${t}`;
 }
-function Cu(e) {
-	return `provider recovered after ${gu(e)}`;
+function Du(e) {
+	return `provider recovered after ${bu(e)}`;
 }
-var wu = 45e3, Tu = 9e4;
-function Eu(e) {
-	return e === "encode" ? Tu : wu;
+var Ou = 45e3, ku = 9e4;
+function Au(e) {
+	return e === "encode" ? ku : Ou;
 }
-function Du(e, t) {
-	let n = Eu(e);
+function ju(e, t) {
+	let n = Au(e);
 	return t == null || !Number.isFinite(t) || t <= 0 ? n : Math.max(n, 3 * t);
 }
-function Ou(e, t, n, r) {
+function Mu(e, t, n, r) {
 	let i = Math.max(1, Math.round(Math.max(0, n) / 1e3));
 	return `hang: ${e}:${(t || e).replace(/\s+/g, " ").trim().slice(0, 64)} stalled ${i}s (resolved: ${r})`;
 }
 //#endregion
 //#region src/tier1/reportEvidence.ts
-var ku = [
+var Nu = [
 	{
 		classKey: "assertion",
 		strategy: "reset",
@@ -17041,23 +17195,23 @@ var ku = [
 		resolutionRate: .7
 	}
 ];
-function Au(e) {
+function Pu(e) {
 	return `seam-dump: ${e.leftPath} ⨝ ${e.rightPath} · «${e.snippet}»`;
 }
-function ju(e, t) {
+function Fu(e, t) {
 	let n = [...e, t].map((e) => `${e.path}\0${e.content}`).join("\n"), r = 2166136261;
 	for (let e = 0; e < n.length; e++) r ^= n.charCodeAt(e), r = Math.imul(r, 16777619);
 	return (r >>> 0).toString(16).padStart(8, "0");
 }
-function Mu(e) {
+function Iu(e) {
 	let t = (e.split("\n")[0] ?? "").trim();
 	return !(/^crash while loading /.test(t) || /^crash while executing /.test(t) || /\bat\s+.+:\d+/.test(e) && /Invalid regular expression|is not defined|TypeError|ReferenceError/i.test(e));
 }
-function Nu(e) {
+function Lu(e) {
 	let t = e.crashMessage.replace(/\s+/g, " ").trim().slice(0, 240), n = [e.miss, `crash: ${t}`];
-	return e.suppressSeams || !Mu(e.crashMessage) ? n : e.seamRefHash ? (n.push(`seam-dump: (see program ${e.seamRefHash})`), n) : (e.programHash && n.push(`seam-dump-program: ${e.programHash}`), n.push(...e.seams.map(Au)), n);
+	return e.suppressSeams || !Iu(e.crashMessage) ? n : e.seamRefHash ? (n.push(`seam-dump: (see program ${e.seamRefHash})`), n) : (e.programHash && n.push(`seam-dump-program: ${e.programHash}`), n.push(...e.seams.map(Pu)), n);
 }
-function Pu(e, t) {
+function Ru(e, t) {
 	let n = (e.split("\n")[0] ?? "unparseable").trim().slice(0, 120), r = /\((\d+):(\d+)\)/.exec(e), i;
 	if (r) {
 		let e = t.split("\n"), n = Math.max(0, parseInt(r[1], 10) - 1), a = Math.max(0, parseInt(r[2], 10) - 1), o = e[n] ?? t, s = Math.max(0, a - 40);
@@ -17068,11 +17222,11 @@ function Pu(e, t) {
 		snippet: i
 	};
 }
-function Fu(e, t) {
-	let { firstLine: n, snippet: r } = Pu(e, t);
+function zu(e, t) {
+	let { firstLine: n, snippet: r } = Ru(e, t);
 	return `dropped — unparseable: ${n} at "${r}"`;
 }
-function Iu(e) {
+function Bu(e) {
 	return JSON.stringify({
 		title: e.title,
 		features: e.features.map((e) => ({
@@ -17090,72 +17244,72 @@ function Iu(e) {
 		}))
 	});
 }
-async function Lu(e) {
+async function Vu(e) {
 	let t = globalThis.crypto?.subtle;
 	if (!t) throw Error("crypto.subtle required for SET 34c spec hash");
 	let n = await t.digest("SHA-256", new TextEncoder().encode(e));
 	return [...new Uint8Array(n)].map((e) => e.toString(16).padStart(2, "0")).join("").slice(0, 8);
 }
-function Ru(e, t) {
+function Hu(e, t) {
 	return `spec: ${e} of encode output — ${t ? `matches run ${t}` : "NEW carve"}`;
 }
-function zu(e, t) {
+function Uu(e, t) {
 	return t?.length ? t.find((t) => t.hash === e)?.runId ?? null : null;
 }
-function Bu(e, t) {
+function Wu(e, t) {
 	let n = (e, t) => t === 0 ? 0 : Math.round(100 * e / t), r = e, i = t;
 	return `buffer had templates: ${r.cases} cases, ${r.filled} filled (${n(r.filled, r.cases)}%) · no templates: ${i.cases} cases, ${i.filled} filled (${n(i.filled, i.cases)}%)`;
 }
-function Vu(e) {
+function Gu(e) {
 	return `planner bypass: ${e} matching templates unused`;
 }
-function Hu(e, t) {
+function Ku(e, t) {
 	return e.length === t.length && e.every((e, n) => {
 		let r = e.replace(/\s+/g, ""), i = t[n].replace(/\s+/g, "");
 		return r === i || r.startsWith(i) || i.startsWith(r);
 	});
 }
-function Uu(e) {
+function qu(e) {
 	let t = e.cladeFamily ?? ql(e);
 	if (t === "model-schema" || t === "uses-dep") return sl.find((e) => e.family === t) ?? null;
-	let n = e.cladeFamily ?? ou(e.license);
+	let n = e.cladeFamily ?? uu(e.license);
 	if (n && n !== "model-schema" && n !== "uses-dep") {
 		let t = sl.filter((e) => e.family === n);
 		if (e.signature) {
 			let n = e.signature;
-			for (let e of t) if (n.params.length === e.paramCount && Hu(n.params.map((e) => e.type), e.paramTypes)) return e;
+			for (let e of t) if (n.params.length === e.paramCount && Ku(n.params.map((e) => e.type), e.paramTypes)) return e;
 		}
 		return t[0] ?? null;
 	}
 	if ((e.cladeFamily === "determinism" || /determin/i.test(e.license) || /determin/i.test(e.name)) && e.signature) {
 		let t = e.signature;
 		for (let e of sl) {
-			if (e.family !== "determinism" || t.params.length !== e.paramCount || !Hu(t.params.map((e) => e.type), e.paramTypes)) continue;
+			if (e.family !== "determinism" || t.params.length !== e.paramCount || !Ku(t.params.map((e) => e.type), e.paramTypes)) continue;
 			let n = t.returnType.replace(/\s+/g, ""), r = e.returnType.replace(/\s+/g, "");
 			if (!(!n.startsWith(r) && !r.startsWith(n))) return e;
 		}
 	}
 	if (e.kind === "edge" || e.source === "edge") {
-		for (let t of sl) if (au.includes(t.family) && !(t.license === "export" || t.license === "model-schema" || t.license === "uses-dep") && e.license.toLowerCase().includes(t.license.toLowerCase()) && e.signature) {
+		for (let t of sl) if (lu.includes(t.family) && !(t.license === "export" || t.license === "model-schema" || t.license === "uses-dep") && e.license.toLowerCase().includes(t.license.toLowerCase()) && e.signature) {
 			let n = e.signature;
-			if (n.params.length === t.paramCount && Hu(n.params.map((e) => e.type), t.paramTypes)) return t;
+			if (n.params.length === t.paramCount && Ku(n.params.map((e) => e.type), t.paramTypes)) return t;
 		}
 	}
 	return null;
 }
-function Wu(e, t = []) {
+function Ju(e, t = []) {
 	if (!e.length) return 0;
 	let n = /* @__PURE__ */ new Set();
 	for (let t of e) {
-		let e = Uu(t);
+		let e = qu(t);
 		e && n.add(e.id);
 	}
 	return n.size;
 }
-function Gu(e) {
+function Yu(e) {
 	return `excluded — requires ${e}; not testable in this runtime`;
 }
-function Ku(e) {
+function Xu(e) {
 	if (!e.length) return [];
 	let t = ["## Excluded (untested — no runtime capability)", ""];
 	for (let n of e) {
@@ -17164,13 +17318,13 @@ function Ku(e) {
 	}
 	return t.push("", "Note: computed-style is the sole excluded capability technically reachable in a browser runtime; others require infrastructure this product does not ship.", ""), t;
 }
-function qu(e) {
+function Zu(e) {
 	return e <= 0 ? "continue-project: no prior dropped cases to replan first" : `continue-project: replan ${e} previously-dropped case${e === 1 ? "" : "s"} FIRST (coverage backfill) before new features`;
 }
-function Ju(e, t) {
+function Qu(e, t) {
 	return `parse-poison incidents: ${e} (prior run: ${t})`;
 }
-function Yu(e) {
+function $u(e) {
 	let t = (e, t) => t === 0 ? 0 : Math.round(100 * e / t), n = [`substrate hit-rate: ${e.fixes}/${e.attempts} fixes (${t(e.fixes, e.attempts)}%) · refusals ${e.refusals} · no-handler ${e.noHandler}`];
 	if (e.byStage) for (let r of Object.keys(e.byStage).sort()) {
 		let i = e.byStage[r];
@@ -17178,7 +17332,7 @@ function Yu(e) {
 	}
 	return n.join("\n");
 }
-function Xu(e) {
+function ed(e) {
 	let t = e.filter((e) => e.count >= 3).slice().sort((e, t) => t.count - e.count || e.classKey.localeCompare(t.classKey)), n = ["classKey coverage: (≥3 sightings → mechanical | mechanical-candidate | semantic-impossibility; else UNCOVERED)"];
 	for (let e of t) {
 		let t = e.stratum ?? "uncovered", r = t === "uncovered" ? "UNCOVERED" : t, i = e.note?.trim() ? ` — ${e.note.trim()}` : "";
@@ -17186,7 +17340,7 @@ function Xu(e) {
 	}
 	return n;
 }
-function Zu(e = ku) {
+function td(e = Nu) {
 	let t = [...e].sort((e, t) => t.resolutionRate - e.resolutionRate), n = ["solution-strata (router order by observed resolution rate):"];
 	for (let e of t) {
 		let t = Math.round(e.findingsShare * 100), r = Math.round(e.resolutionRate * 100);
@@ -17194,7 +17348,7 @@ function Zu(e = ku) {
 	}
 	return n;
 }
-async function Qu() {
+async function nd() {
 	try {
 		let e = await Promise.resolve().then(() => Lm), t = e.SOLUTION_STRATA ?? e.SEED_SOLUTION_STRATA ?? e.default;
 		if (Array.isArray(t) && t.length && typeof t[0]?.classKey == "string") return t;
@@ -17211,11 +17365,11 @@ async function Qu() {
 			});
 		}
 	} catch {}
-	return ku;
+	return Nu;
 }
 //#endregion
 //#region src/tier1/testExec.ts
-var $u = String.raw`
+var rd = String.raw`
 const __cases = [];
 const __beforeEach = [];
 const __afterEach = [];
@@ -17434,7 +17588,7 @@ const jest = vi;
 // SET 37c — bare spyOn/fn in the suite sandbox (0 tok; no import required).
 const fn = (...args) => vi.fn(...args);
 const spyOn = (...args) => vi.spyOn(...args);
-`, ed = String.raw`
+`, id = String.raw`
 function __resolve(from, spec) {
   if (spec === 'vitest') return 'vitest';
   let p = spec.replace(/\.(ts|js|mjs|cjs)$/, '');
@@ -17448,14 +17602,14 @@ function __resolve(from, spec) {
   return base.join('/');
 }
 `;
-function td(e, t) {
+function ad(e, t) {
 	try {
 		return Qc(t, { transforms: ["typescript", "imports"] }).code;
 	} catch (t) {
 		return `throw new Error(${JSON.stringify(`transpile ${e}: ${t instanceof Error ? t.message : String(t)}`)});`;
 	}
 }
-function nd(e, t) {
+function od(e, t) {
 	return `;(function(){ __register(${JSON.stringify(e)}, function (require, module, exports) {
 var __rhaPrev = globalThis.__RHA_CURRENT__;
 globalThis.__RHA_CURRENT__ = { module: ${JSON.stringify(e)}, caseName: ( __rhaPrev && __rhaPrev.caseName) || null };
@@ -17469,7 +17623,7 @@ ${t}
 }
 }); })();`;
 }
-function rd(e) {
+function sd(e) {
 	for (let t of [
 		/<anonymous>:(\d+)/,
 		/eval\s*(?:at\s+[^\n]*?)?:(\d+)/,
@@ -17480,18 +17634,18 @@ function rd(e) {
 	}
 	return null;
 }
-function id(e, t) {
+function cd(e, t) {
 	for (let n of e) if (t >= n.startLine && t <= n.endLine) return {
 		path: n.path,
 		localLine: t - n.startLine + 1
 	};
 	return null;
 }
-function ad(e, t) {
+function ld(e, t) {
 	let n = [
 		"\"use strict\";",
-		$u,
-		ed,
+		rd,
+		id,
 		String.raw`
 const __registry = new Map();
 const __instances = new Map();
@@ -17558,7 +17712,7 @@ function __require(from, spec) {
 `
 	].join("\n"), r = [], i = (e, t) => {
 		let n = e.replace(/\.(ts|js)$/, "");
-		r.push(nd(n, td(e, t)));
+		r.push(od(n, ad(e, t)));
 	};
 	for (let t of e) i(t.path, t.content);
 	i(t.path, t.content);
@@ -17622,13 +17776,13 @@ globalThis.__RHA_RUN__ = async function () {
 		spans: c
 	};
 }
-function od(e, t) {
-	return ad(e, t).program;
+function ud(e, t) {
+	return ld(e, t).program;
 }
-function sd(e, t, n) {
+function dd(e, t, n) {
 	let r = e instanceof Error ? e.message : String(e), i = e instanceof Error && e.stack ? e.stack.split("\n").slice(1).map((e) => e.trim()).filter(Boolean).slice(0, 3) : [], a = [e instanceof Error ? e.stack ?? "" : "", ...i].join("\n"), o = t?.module || "(unknown)", s = t?.caseName ?? null;
 	if ((!s || o === "(unknown)") && n?.length) {
-		let e = rd(a), t = e == null ? null : id(n, e);
+		let e = sd(a), t = e == null ? null : cd(n, e);
 		if (t) {
 			let e = `crash while loading ${t.path}:${t.localLine}`;
 			return i.length ? `${e}\n  ${i.join("\n  ")}\n${r}` : `${e}\n${r}`;
@@ -17637,7 +17791,7 @@ function sd(e, t, n) {
 	let c = `crash while executing ${o} # ${s ? `"${s}"` : "\"(load)\""}`;
 	return i.length ? `${c}\n  ${i.join("\n  ")}\n${r}` : `${c}\n${r}`;
 }
-function cd(e) {
+function fd(e) {
 	let t = e.split("\n")[0] ?? "", n = /^crash while loading (.+):(\d+)\s*$/.exec(t);
 	if (n) return {
 		module: n[1],
@@ -17652,24 +17806,24 @@ function cd(e) {
 		caseName: i
 	};
 }
-function ld(e, t) {
+function pd(e, t) {
 	try {
 		return Qc(t, { transforms: ["typescript", "imports"] }), !1;
 	} catch {
 		return !0;
 	}
 }
-function ud(e) {
-	return e.filter((e) => !/\.test\.(ts|js)$/.test(e.path) && ld(e.path, e.content));
+function md(e) {
+	return e.filter((e) => !/\.test\.(ts|js)$/.test(e.path) && pd(e.path, e.content));
 }
-async function dd(e, t, n = "full") {
+async function hd(e, t, n = "full") {
 	let r = [], i = [], a = !1, o = new Set(e.map((e) => e.path));
 	for (let s of e) {
 		let e = [
 			...t.filter((e) => e.path !== s.path && !o.has(e.path)),
 			...r,
 			s
-		], c = Od(s.content);
+		], c = Md(s.content);
 		if (c) {
 			i.push({
 				path: s.path,
@@ -17677,7 +17831,7 @@ async function dd(e, t, n = "full") {
 			});
 			continue;
 		}
-		let l = Ad(s.content);
+		let l = Pd(s.content);
 		if (l) {
 			if (n === "build") {
 				r.push(s);
@@ -17690,7 +17844,7 @@ async function dd(e, t, n = "full") {
 			continue;
 		}
 		if (n === "full") {
-			let t = await Fd(e, s.path);
+			let t = await zd(e, s.path);
 			if (t === "GATE_UNAVAILABLE") {
 				a = !0, r.push(s);
 				continue;
@@ -17711,12 +17865,12 @@ async function dd(e, t, n = "full") {
 		gateUnavailable: a || void 0
 	};
 }
-function fd(e) {
-	let t = e.map((e) => nd(e.path.replace(/\.(ts|js)$/, ""), td(e.path, e.content)));
+function gd(e) {
+	let t = e.map((e) => od(e.path.replace(/\.(ts|js)$/, ""), ad(e.path, e.content)));
 	return [
 		"\"use strict\";",
-		$u,
-		ed,
+		rd,
+		id,
 		String.raw`
 const __registry = new Map();
 function __register(key, factory) { __registry.set(key, factory); }
@@ -17724,61 +17878,61 @@ function __register(key, factory) { __registry.set(key, factory); }
 		t.join("\n")
 	].join("\n");
 }
-var pd = "GATE_UNAVAILABLE";
-function md(e) {
+var _d = "GATE_UNAVAILABLE";
+function vd(e) {
 	if (e instanceof EvalError) return !0;
 	let t = e instanceof Error ? e.message : String(e);
 	return /unsafe-eval/i.test(t);
 }
-function hd(e) {
-	return md(e) ? pd : e instanceof Error ? e.message : String(e);
+function yd(e) {
+	return vd(e) ? _d : e instanceof Error ? e.message : String(e);
 }
-function gd(e, t) {
-	if (t) return ad(e, t).program;
+function bd(e, t) {
+	if (t) return ld(e, t).program;
 	let n = e.find((e) => /\.test\.(ts|js)$/.test(e.path));
-	return n ? ad(e.filter((e) => e.path !== n.path), n).program : fd(e);
+	return n ? ld(e.filter((e) => e.path !== n.path), n).program : gd(e);
 }
-var _d = null;
-function vd(e) {
-	_d = e;
+var xd = null;
+function Sd(e) {
+	xd = e;
 }
-var yd = null;
-function bd(e) {
-	yd = e;
+var Cd = null;
+function wd(e) {
+	Cd = e;
 }
-function xd(e) {
+function Td(e) {
 	for (let t of e) {
-		let e = Ad(t.content);
+		let e = Pd(t.content);
 		if (e && /Unterminated regular expression/i.test(e)) return "Invalid regular expression: missing /";
 	}
 	return null;
 }
-function Sd(e, t) {
-	let n = xd(e);
+function Ed(e, t) {
+	let n = Td(e);
 	if (n) return n;
 	try {
-		let n = gd(e, t);
+		let n = bd(e, t);
 		return Function(n), null;
 	} catch (e) {
-		return hd(e);
+		return yd(e);
 	}
 }
-async function Cd(e, t) {
-	let n = xd(e);
+async function Dd(e, t) {
+	let n = Td(e);
 	if (n) return n;
-	let r = gd(e, t);
-	if (_d) try {
-		return await _d(r);
+	let r = bd(e, t);
+	if (xd) try {
+		return await xd(r);
 	} catch (e) {
-		return hd(e);
+		return yd(e);
 	}
 	try {
 		return Function(r), null;
 	} catch (e) {
-		return hd(e);
+		return yd(e);
 	}
 }
-function wd(e, t) {
+function Od(e, t) {
 	return e == null ? { ok: !0 } : e === "GATE_UNAVAILABLE" ? {
 		ok: !0,
 		gateUnavailable: !0
@@ -17788,16 +17942,16 @@ function wd(e, t) {
 		event: `program-parse regression: ${t} rejected (crash: ${e})`
 	};
 }
-async function Td(e, t) {
-	return wd(await Cd(e), t);
+async function kd(e, t) {
+	return Od(await Dd(e), t);
 }
-async function Ed(e, t) {
-	return Td(t, e.path);
+async function Ad(e, t) {
+	return kd(t, e.path);
 }
-function Dd(e, t) {
+function jd(e, t) {
 	return `program-parse|${e}|${(t.split("\n")[0] ?? t).slice(0, 80)}`;
 }
-function Od(e) {
+function Md(e) {
 	if (/\beval\s*\(/.test(e)) return "dynamic-eval: eval( is forbidden in frozen tests/impls";
 	if (/\bnew\s+Function\s*\(/.test(e)) return "dynamic-eval: new Function( is forbidden in frozen tests/impls";
 	let t = /\bnew\s+RegExp\s*\(\s*([^)\n]+)/g, n;
@@ -17807,19 +17961,19 @@ function Od(e) {
 	}
 	return null;
 }
-function kd(e) {
+function Nd(e) {
 	if (!/\bjest\s*\./.test(e) && !/\bjest\b/.test(e)) return null;
 	let t = e.replace(/\bjest\s*\./g, "vi.").replace(/(\{[^}]*)\bjest\b(\s*,)/g, "$1vi$2").replace(/(,\s*)\bjest\b(\s*\})/g, "$1vi$2").replace(/import\s*\{\s*jest\s*\}\s*from\s*['"]vitest['"]/, "import { vi } from 'vitest'").replace(/import\s*\{\s*([^}]*)\bjest\b([^}]*)\}\s*from\s*['"]vitest['"]/, (e, t, n) => `import { ${`${t}vi${n}`.replace(/,\s*,/g, ",").replace(/^\s*,|,\s*$/g, "")} } from 'vitest'`);
 	return t === e ? null : t;
 }
-function Ad(e) {
+function Pd(e) {
 	try {
 		return Qc(e, { transforms: ["typescript", "imports"] }), null;
 	} catch (e) {
 		return e instanceof Error ? e.message : String(e);
 	}
 }
-function jd(e) {
+function Fd(e) {
 	return e.flatMap((e) => {
 		try {
 			return Qc(`async function __t() {
@@ -17833,21 +17987,21 @@ ${e.body}
 		}
 	});
 }
-function Md() {
+function Id() {
 	return async (e, t) => {
-		let { program: n, spans: r } = ad(e, t), i = globalThis;
+		let { program: n, spans: r } = ld(e, t), i = globalThis;
 		delete i.__RHA_RUN__, delete i.__RHA_LINE_TABLE__, delete i.__RHA_LAST__;
 		try {
 			Function(n)();
 		} catch (e) {
-			return md(e) ? {
+			return vd(e) ? {
 				total: 0,
 				failures: [],
-				crashed: pd
+				crashed: _d
 			} : {
 				total: 0,
 				failures: [],
-				crashed: sd(e, null, r)
+				crashed: dd(e, null, r)
 			};
 		}
 		let a = i.__RHA_RUN__;
@@ -17863,16 +18017,16 @@ function Md() {
 		}
 	};
 }
-function Nd(e, t) {
+function Ld(e, t) {
 	let n = t.replace(/\.(ts|js)$/, ""), r = [], i = (e, t) => {
 		let n = e.replace(/\.(ts|js)$/, "");
-		r.push(nd(n, td(e, t)));
+		r.push(od(n, ad(e, t)));
 	};
 	for (let t of e) i(t.path, t.content);
 	return [
 		"\"use strict\";",
-		$u,
-		ed,
+		rd,
+		id,
 		String.raw`
 const __registry = new Map();
 const __instances = new Map();
@@ -17896,38 +18050,38 @@ function __require(from, spec) {
 };`
 	].join("\n");
 }
-function Pd(e, t) {
-	let n = Nd(e, t), r = globalThis;
+function Rd(e, t) {
+	let n = Ld(e, t), r = globalThis;
 	delete r.__RHA_PROBE__;
 	try {
 		Function(n)();
 		let e = r.__RHA_PROBE__;
 		return e ? e() : "probe did not define __RHA_PROBE__";
 	} catch (e) {
-		return hd(e);
+		return yd(e);
 	} finally {
 		delete r.__RHA_PROBE__;
 	}
 }
-async function Fd(e, t) {
-	let n = Nd(e, t);
-	if (yd) try {
-		return await yd(n);
+async function zd(e, t) {
+	let n = Ld(e, t);
+	if (Cd) try {
+		return await Cd(n);
 	} catch (e) {
-		return hd(e);
+		return yd(e);
 	}
-	return Pd(e, t);
+	return Rd(e, t);
 }
-function Id(e) {
+function Bd(e) {
 	return e == null || e === "GATE_UNAVAILABLE" ? null : e;
 }
-var Ld = "TRACE:";
-function Rd(e, t, n) {
-	let r = Nd(e, t), i = t.replace(/\.(ts|js)$/, "");
+var Vd = "TRACE:";
+function Hd(e, t, n) {
+	let r = Ld(e, t), i = t.replace(/\.(ts|js)$/, "");
 	return r + String.raw`
 globalThis.__RHA_PROBE__ = function () {
   const CALLS = ${JSON.stringify(n)};
-  const MARK = ${JSON.stringify(Ld)};
+  const MARK = ${JSON.stringify(Vd)};
   const out = [];
   function ser(v) {
     if (typeof v === 'function') return '(function)';
@@ -17961,8 +18115,8 @@ globalThis.__RHA_PROBE__ = function () {
   return MARK + JSON.stringify(out);
 };`;
 }
-function zd(e) {
-	if (!e || !e.startsWith(Ld)) return null;
+function Ud(e) {
+	if (!e || !e.startsWith(Vd)) return null;
 	try {
 		let t = JSON.parse(e.slice(6));
 		return Array.isArray(t) ? t : null;
@@ -17970,48 +18124,48 @@ function zd(e) {
 		return null;
 	}
 }
-function Bd(e, t, n) {
+function Wd(e, t, n) {
 	if (!n.length) return null;
-	let r = Rd(e, t, n), i = globalThis;
+	let r = Hd(e, t, n), i = globalThis;
 	delete i.__RHA_PROBE__;
 	try {
 		Function(r)();
 		let e = i.__RHA_PROBE__;
-		return e ? zd(e()) : null;
+		return e ? Ud(e()) : null;
 	} catch {
 		return null;
 	} finally {
 		delete i.__RHA_PROBE__;
 	}
 }
-async function Vd(e, t, n) {
+async function Gd(e, t, n) {
 	if (!n.length) return null;
-	if (yd) try {
-		return zd(await yd(Rd(e, t, n)));
+	if (Cd) try {
+		return Ud(await Cd(Hd(e, t, n)));
 	} catch {
 		return null;
 	}
-	return Bd(e, t, n);
+	return Wd(e, t, n);
 }
-function Hd(e) {
+function Kd(e) {
 	let t = e.split("\n")[0] ?? "";
 	return /^crash while (?:executing|loading) /.test(t) && e.split("\n").filter((e) => !/^crash while (?:executing|loading) /.test(e) && !/^\s*at\s/.test(e)).join("\n").trim() || e;
 }
-function Ud(e, t) {
-	let n = Hd(e), r = Hd(t);
+function qd(e, t) {
+	let n = Kd(e), r = Kd(t);
 	if (/Invalid regular expression/i.test(n) && /Invalid regular expression/i.test(r)) return !0;
 	let i = /Identifier '([A-Za-z_$][\w$]*)' has already been declared/i.exec(n), a = /Identifier '([A-Za-z_$][\w$]*)' has already been declared/i.exec(r);
 	return i && a ? i[1] === a[1] : n.split("\n")[0].slice(0, 60) === r.split("\n")[0].slice(0, 60);
 }
-function Wd(e) {
+function Jd(e) {
 	for (let t of e) {
 		if (/\.test\.(ts|js)$/.test(t.path)) continue;
-		let n = Id(Pd(e, t.path));
+		let n = Bd(Rd(e, t.path));
 		if (n) return n;
 	}
 	return null;
 }
-function Gd(e, t) {
+function Yd(e, t) {
 	let n = new Map(e.map((e) => [e.path.replace(/\.(ts|js)$/, ""), e])), r = /* @__PURE__ */ new Map(), i = (t) => {
 		if (r.has(t)) return;
 		let a = e.find((e) => e.path === t);
@@ -18031,17 +18185,17 @@ function Gd(e, t) {
 	};
 	return i(t), [...r.values()];
 }
-function Kd(e, t, n) {
-	let r = [...e, t], i = /* @__PURE__ */ new Set(), a = ud(e);
+function Xd(e, t, n) {
+	let r = [...e, t], i = /* @__PURE__ */ new Set(), a = md(e);
 	if (a.length === 1) return { file: a[0].path };
-	let o = cd(n);
+	let o = fd(n);
 	if (o?.localLine != null && o.module) {
 		let e = o.module.endsWith(".ts") || o.module.endsWith(".js") ? o.module : `${o.module}.ts`, t = r.find((t) => t.path === e || t.path.replace(/\.(ts|js)$/, "") === o.module);
 		if (t) return { file: t.path };
 	}
-	let s = rd(n);
+	let s = sd(n);
 	if (s != null) {
-		let { spans: n } = ad(e, t), i = id(n, s);
+		let { spans: n } = ld(e, t), i = cd(n, s);
 		if (i) {
 			let e = r.find((e) => e.path === i.path);
 			if (e) return { file: e.path };
@@ -18058,17 +18212,17 @@ function Kd(e, t, n) {
 		let e = o.module.endsWith(".ts") || o.module.endsWith(".js") ? o.module : `${o.module}.ts`, t = r.find((t) => t.path === e || t.path.replace(/\.(ts|js)$/, "") === o.module);
 		if (t) {
 			i.add(t.path);
-			let e = Pd(Gd(r, t.path), t.path);
-			if (!e || Ud(e, n) || o.caseName) return { file: t.path };
+			let e = Rd(Yd(r, t.path), t.path);
+			if (!e || qd(e, n) || o.caseName) return { file: t.path };
 		}
 	}
 	let c = (e) => {
 		i.add(e.path);
-		let t = Gd(r, e.path), a = Pd(t.length ? t : [e], e.path);
-		if (a && Ud(a, n)) return !0;
+		let t = Yd(r, e.path), a = Rd(t.length ? t : [e], e.path);
+		if (a && qd(a, n)) return !0;
 		if (a != null && /^unresolved import /.test(a)) {
-			let t = Pd(r, e.path);
-			if (t && Ud(t, n)) return !0;
+			let t = Rd(r, e.path);
+			if (t && qd(t, n)) return !0;
 		}
 		return !1;
 	};
@@ -18080,10 +18234,10 @@ function Kd(e, t, n) {
 		miss: `attribution-miss: program crashed, ${i.size}/${l.length} probes clean — probe set diff: ${d}`
 	};
 }
-function qd(e, t, n) {
-	return Kd(e, t, n).file;
+function Zd(e, t, n) {
+	return Xd(e, t, n).file;
 }
-function Jd(e, t) {
+function Qd(e, t) {
 	if (e.length < 2 || t([e[0]]) != null) return null;
 	let n = t(e);
 	if (n == null) return null;
@@ -18099,12 +18253,12 @@ function Jd(e, t) {
 		crashMessage: n
 	};
 }
-function Yd(e) {
+function $d(e) {
 	let t = e.map((e) => `__register(${JSON.stringify(e.key)}, function (require, module, exports) {\n${e.js}\n});`).join("\n");
 	return [
 		"\"use strict\";",
-		$u,
-		ed,
+		rd,
+		id,
 		String.raw`
 const __registry = new Map();
 const __instances = new Map();
@@ -18113,20 +18267,20 @@ function __register(key, factory) { __registry.set(key, factory); }
 		t
 	].join("\n");
 }
-function Xd(e, t, n, r) {
+function ef(e, t, n, r) {
 	let i = [...e, t];
 	if (i.length < 2) return null;
 	let a = i.map((e) => ({
 		path: e.path,
 		key: e.path.replace(/\.(ts|js)$/, ""),
-		js: td(e.path, e.content)
+		js: ad(e.path, e.content)
 	})), o = (e) => {
 		try {
-			return Function(Yd(e)), null;
+			return Function($d(e)), null;
 		} catch (e) {
-			return hd(e);
+			return yd(e);
 		}
-	}, s = Jd(a, o);
+	}, s = Qd(a, o);
 	if (!s) return null;
 	let c = i[s.left], l = i[s.right], u = s.crashMessage, d = `boundary-fault: ${c.path} ⨝ ${l.path}`;
 	if (!r) return {
@@ -18140,14 +18294,14 @@ function Xd(e, t, n, r) {
 				path: t.path,
 				content: n.content
 			} : t;
-		}), r = Pd(n, t.path);
-		if (r && Ud(r, u)) return !1;
+		}), r = Rd(n, t.path);
+		if (r && qd(r, u)) return !1;
 		let a = n.map((e) => ({
 			path: e.path,
 			key: e.path.replace(/\.(ts|js)$/, ""),
-			js: td(e.path, e.content)
+			js: ad(e.path, e.content)
 		})), s = o(a);
-		return !(s && Ud(s, u));
+		return !(s && qd(s, u));
 	}, p = r(c.content, u), m = r(l.content, u), h = (e, t, n) => ({
 		path: e.path,
 		content: t.content,
@@ -18182,12 +18336,12 @@ function Xd(e, t, n, r) {
 		event: d
 	};
 }
-function Zd(e, t, n) {
+function tf(e, t, n) {
 	let r = n?.radius ?? 120, i = n?.isolated !== !1, a = [...e, t];
 	if (a.length < 2) return [];
 	let o = a.map((e) => {
-		let t = e.path.replace(/\.(ts|js)$/, ""), n = td(e.path, e.content);
-		return i ? nd(t, n) : `__register(${JSON.stringify(t)}, function (require, module, exports) {\n${n}\n});`;
+		let t = e.path.replace(/\.(ts|js)$/, ""), n = ad(e.path, e.content);
+		return i ? od(t, n) : `__register(${JSON.stringify(t)}, function (require, module, exports) {\n${n}\n});`;
 	}), s = o.join("\n"), c = [], l = 0;
 	for (let e = 0; e < o.length - 1; e++) {
 		l += o[e].length;
@@ -18200,28 +18354,28 @@ function Zd(e, t, n) {
 	}
 	return c;
 }
-function Qd(e, t) {
+function nf(e, t) {
 	return il(e, (t) => {
-		let n = Sd(t.map((t) => e.find((e) => e.path === t.path)).filter((e) => !!e));
+		let n = Ed(t.map((t) => e.find((e) => e.path === t.path)).filter((e) => !!e));
 		return n === "GATE_UNAVAILABLE" ? null : n;
 	}, t);
 }
-function $d(e, t, n) {
+function rf(e, t, n) {
 	if (!n) return !1;
 	let r = [...e, t];
-	return r.every((e) => Pd(r, e.path) == null);
+	return r.every((e) => Rd(r, e.path) == null);
 }
-function ef(e, t, n) {
-	if (!$d(e, t, n)) return null;
-	let r = Qd([...e, t], n);
+function af(e, t, n) {
+	if (!rf(e, t, n)) return null;
+	let r = nf([...e, t], n);
 	return /^minimal failing set:|^ddmin-failure/.test(r.event) ? r : {
 		set: [],
 		event: rl("emission contract violated")
 	};
 }
-function tf(e, t, n, r) {
+function of(e, t, n, r) {
 	let i = ol(e, t, n, r);
-	return i.length === 0 ? [] : Sd(e.map((e) => {
+	return i.length === 0 ? [] : Ed(e.map((e) => {
 		let t = i.find((t) => t.path === e.path);
 		return t ? {
 			path: e.path,
@@ -18231,37 +18385,37 @@ function tf(e, t, n, r) {
 		let n = e.map((e) => e.path === t.path ? {
 			path: t.path,
 			content: t.content
-		} : e), r = Sd(e), i = Sd(n);
+		} : e), r = Ed(e), i = Ed(n);
 		return r != null && i == null;
 	});
 }
-function nf(e) {
+function sf(e) {
 	return e.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/[^\n]*/g, "$1").replace(/\s+/g, " ").trim();
 }
-function rf(e) {
-	return af(e.map((e) => `${e.path}\n${e.content}`).join("\n\0\n"));
+function cf(e) {
+	return lf(e.map((e) => `${e.path}\n${e.content}`).join("\n\0\n"));
 }
-function af(e) {
-	let t = nf(e), n = 2166136261;
+function lf(e) {
+	let t = sf(e), n = 2166136261;
 	for (let e = 0; e < t.length; e++) n ^= t.charCodeAt(e), n = Math.imul(n, 16777619);
 	return `${(n >>> 0).toString(16).padStart(8, "0")}-${t.length.toString(36)}`;
 }
-function of(e, t, n) {
+function uf(e, t, n) {
 	return t.has(e) ? "run" : n.has(e) ? "meta" : null;
 }
-function sf(e, t) {
+function df(e, t) {
 	return `corpse detected [${e || "unclassified"}]: identical draw rejected without execution (${t === "run" ? "this run" : "metasupercache"}) — forced escalation`;
 }
 //#endregion
 //#region src/tier1/exhibit.ts
-var cf = "flawed exhibit — evidence of the defect, not a base to patch; produce the correct node from the contract";
-function lf(e, t) {
+var ff = "flawed exhibit — evidence of the defect, not a base to patch; produce the correct node from the contract";
+function pf(e, t) {
 	let n = t.replace(/^.*\//, "").replace(/\./g, "\\."), r = RegExp(`${n}:(\\d+)`).exec(e);
 	if (r) return parseInt(r[1], 10);
 	let i = /\bline (\d+)\b/.exec(e);
 	return i ? parseInt(i[1], 10) : null;
 }
-function uf(e, t) {
+function mf(e, t) {
 	let n = e.split("\n");
 	if (t < 1 || t > n.length) return null;
 	let r = t - 1;
@@ -18275,9 +18429,9 @@ function uf(e, t) {
 		if (a = e, o && i <= 0 || e - r > 24) break;
 	}
 	let s = n.slice(r, a + 1).join("\n").trim();
-	return s ? ff(s) : null;
+	return s ? gf(s) : null;
 }
-function df(e, t) {
+function hf(e, t) {
 	let n = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), r = RegExp(`(export\\s+)?(async\\s+)?(function\\s+${n}\\s*\\(|const\\s+${n}\\s*[:=]|class\\s+${n}\\b|${n}\\s*\\([^)]*\\)\\s*\\{)`).exec(e);
 	if (!r) return null;
 	let i = e.lastIndexOf("\n", r.index) + 1, a = 0, o = !1, s = e.length;
@@ -18294,41 +18448,41 @@ function df(e, t) {
 			break;
 		}
 	}
-	return ff(e.slice(i, s).trim());
+	return gf(e.slice(i, s).trim());
 }
-function ff(e) {
+function gf(e) {
 	return e.length > 300 ? `${e.slice(0, 300)}…` : e;
 }
-function pf(e) {
+function _f(e) {
 	let t = e.cls, n = t?.detail.file && !/\.test\./.test(t.detail.file) ? t.detail.file : e.fallbackFile ?? null, r = n ? e.files.find((e) => e.path === n) ?? null : null;
 	if (r && t) {
-		let e = lf(t.message, r.path);
+		let e = pf(t.message, r.path);
 		if (e != null) {
-			let t = uf(r.content, e);
-			if (t) return mf(`[${r.path}:${e}]\n${t}`, "position");
+			let t = mf(r.content, e);
+			if (t) return vf(`[${r.path}:${e}]\n${t}`, "position");
 		}
 	}
 	let i = t?.detail.symbol ?? e.symbol ?? null;
 	if (i) {
 		for (let t of r ? [r] : e.files) {
-			let e = df(t.content, i);
-			if (e) return mf(`[${t.path} · ${i}]\n${e}`, "symbol-span");
+			let e = hf(t.content, i);
+			if (e) return vf(`[${t.path} · ${i}]\n${e}`, "symbol-span");
 		}
-		return mf(`symbol "${i}" is provably absent from ${r?.path ?? e.files.map((e) => e.path).join(", ") ?? "(no artifact)"}`, "symbol-absent");
+		return vf(`symbol "${i}" is provably absent from ${r?.path ?? e.files.map((e) => e.path).join(", ") ?? "(no artifact)"}`, "symbol-absent");
 	}
 	return null;
 }
-function mf(e, t) {
+function vf(e, t) {
 	return {
-		text: `Page exhibit — ${cf}:\n${e}`,
-		hash: af(e),
+		text: `Page exhibit — ${ff}:\n${e}`,
+		hash: lf(e),
 		source: t
 	};
 }
-function hf(e) {
+function yf(e) {
 	return e === "assertion" || e === "throw-mismatch" || e === "catalog-drift";
 }
-function gf(e) {
+function bf(e) {
 	if (e.includes("(") || e.includes("`")) return !1;
 	let t = e.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"/g, "\"\"");
 	for (let e of t.matchAll(/[A-Za-z_$][\w$]*/g)) {
@@ -18346,7 +18500,7 @@ function gf(e) {
 	}
 	return !0;
 }
-function _f(e, t, n = 6) {
+function xf(e, t, n = 6) {
 	let r = [], i = /* @__PURE__ */ new Set();
 	for (let a of t) {
 		let t = a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), o = RegExp(`(?<![\\w$.])${t}\\s*\\(`, "g");
@@ -18358,7 +18512,7 @@ function _f(e, t, n = 6) {
 			}
 			if (o !== 0) continue;
 			let l = e.slice(s, c - 1).trim(), u = `${a}(${l})`;
-			if (!(i.has(u) || !gf(l)) && (i.add(u), r.push({
+			if (!(i.has(u) || !bf(l)) && (i.add(u), r.push({
 				symbol: a,
 				argsSrc: l
 			}), r.length >= n)) return r;
@@ -18366,8 +18520,8 @@ function _f(e, t, n = 6) {
 	}
 	return r;
 }
-var vf = "Page trace — observed values at the symbol boundary (deterministic replay of the failing case’s calls):";
-function yf(e) {
+var Sf = "Page trace — observed values at the symbol boundary (deterministic replay of the failing case’s calls):";
+function Cf(e) {
 	if (!e || !e.length) return null;
 	let t = "";
 	for (let n of e) {
@@ -18375,37 +18529,37 @@ function yf(e) {
 		if (e.length > 400) break;
 		t = e;
 	}
-	return t ? `${vf}\n${t}` : null;
+	return t ? `${Sf}\n${t}` : null;
 }
 //#endregion
 //#region src/tier1/grammar.ts
-var bf = (e) => `⟨${e}⟩`, xf = {
-	existence: `expect(typeof SYM(${bf("ARGS")})).toBe(${bf("EXPECT")});`,
-	determinism: `expect(SYM(${bf("ARGS")})).toEqual(SYM(${bf("ARGS")}));`,
-	idempotence: `expect(SYM(SYM(${bf("ARGS")}))).toEqual(SYM(${bf("ARGS")}));`,
-	boundary: `expect(SYM(${bf("ARGS")})).toEqual(${bf("EXPECT")});`,
-	rejection: `expect(() => SYM(${bf("ARGS")})).toThrow();`,
-	"error-contract": `expect(() => SYM(${bf("ARGS")})).toThrow(${bf("EXPECT")});`,
-	ordering: `expect(SYM(${bf("ARGS")})).toEqual(${bf("EXPECT")});`,
-	"referential-integrity": `const input = ${bf("ARGS")};\nexpect(SYM(input)).not.toBe(input);`,
-	"state-transition": `expect(SYM(${bf("ARGS")})).toEqual(${bf("EXPECT")});\nexpect(SYM(${bf("ARGS2")})).toEqual(${bf("EXPECT2")});`,
-	roundtrip: `expect(SYM(${bf("ARGS")})).toEqual(${bf("EXPECT")});`,
-	"uses-dep": `expect(SYM(${bf("ARGS")})).toEqual(${bf("EXPECT")});`,
+var wf = (e) => `⟨${e}⟩`, Tf = {
+	existence: `expect(typeof SYM(${wf("ARGS")})).toBe(${wf("EXPECT")});`,
+	determinism: `expect(SYM(${wf("ARGS")})).toEqual(SYM(${wf("ARGS")}));`,
+	idempotence: `expect(SYM(SYM(${wf("ARGS")}))).toEqual(SYM(${wf("ARGS")}));`,
+	boundary: `expect(SYM(${wf("ARGS")})).toEqual(${wf("EXPECT")});`,
+	rejection: `expect(() => SYM(${wf("ARGS")})).toThrow();`,
+	"error-contract": `expect(() => SYM(${wf("ARGS")})).toThrow(${wf("EXPECT")});`,
+	ordering: `expect(SYM(${wf("ARGS")})).toEqual(${wf("EXPECT")});`,
+	"referential-integrity": `const input = ${wf("ARGS")};\nexpect(SYM(input)).not.toBe(input);`,
+	"state-transition": `expect(SYM(${wf("ARGS")})).toEqual(${wf("EXPECT")});\nexpect(SYM(${wf("ARGS2")})).toEqual(${wf("EXPECT2")});`,
+	roundtrip: `expect(SYM(${wf("ARGS")})).toEqual(${wf("EXPECT")});`,
+	"uses-dep": `expect(SYM(${wf("ARGS")})).toEqual(${wf("EXPECT")});`,
 	"rate-window": [
 		"let now = 0;",
 		"const clock = () => now;",
-		`const limited = SYM(${bf("ARGS")}, clock);`,
-		`expect(limited(${bf("KEY")})).toEqual(${bf("EXPECT")});`,
-		`now += ${bf("ADVANCE")};`,
-		`expect(limited(${bf("KEY")})).toEqual(${bf("EXPECT2")});`
+		`const limited = SYM(${wf("ARGS")}, clock);`,
+		`expect(limited(${wf("KEY")})).toEqual(${wf("EXPECT")});`,
+		`now += ${wf("ADVANCE")};`,
+		`expect(limited(${wf("KEY")})).toEqual(${wf("EXPECT2")});`
 	].join("\n")
 };
-function Sf(e) {
+function Ef(e) {
 	let t = `${e.name} ${e.license ?? ""}`.toLowerCase(), n = [];
 	return /rate.?limit|sliding\s+window|throttl|per\s+(second|minute|hour|day)/.test(t) && n.push("rate-window"), /throw|invalid|reject|error|fail|refuse/.test(t) && n.push("rejection", "error-contract"), /idempotent|twice|re-appl|stable under/.test(t) && n.push("idempotence"), /sort|order|sequence|rank/.test(t) && n.push("ordering"), /determinis|same input|consistent|repeatab/.test(t) && n.push("determinism"), /clone|copy|mutat|immutab|reference/.test(t) && n.push("referential-integrity"), /round.?trip|encode.*decode|parse.*format/.test(t) && n.push("roundtrip"), /state|transition|then|after/.test(t) && /sequence|second|next/.test(t) && n.push("state-transition"), e.kind === "edge" && n.push("boundary"), n.push("boundary"), [...new Set(n)];
 }
-function Cf(e, t) {
-	let n = xf[e].replace(/SYM/g, t);
+function Df(e, t) {
+	let n = Tf[e].replace(/SYM/g, t);
 	return {
 		invariant: e,
 		symbol: t,
@@ -18413,17 +18567,17 @@ function Cf(e, t) {
 		holes: [...n.matchAll(/⟨([A-Z0-9]+)⟩/g)].map((e) => e[1])
 	};
 }
-function wf(e) {
+function Of(e) {
 	return [`Synthesis grammar — invariant "${e.invariant}". Emit EXACTLY this skeleton with each ⟨HOLE⟩ replaced by a literal value; every other character verbatim. No imports, no prose.`, e.body].join("\n");
 }
-function Tf(e, t) {
+function kf(e, t) {
 	let n = (e) => {
 		let n = t.body.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s*").replace(/(\\\(|\\\)|\\\.|;|,)/g, (e) => `\\s*${e}\\s*`).replace(/⟨([A-Z0-9]+)⟩/g, "([\\s\\S]{1,160}?)"), r = RegExp(`^${n}$`).exec(e.trim());
 		if (!r) return { miss: "shape-mismatch" };
 		let i = {};
 		for (let e = 0; e < t.holes.length; e++) {
 			let n = t.holes[e], a = (r[e + 1] ?? "").trim();
-			if (!a || !gf(a)) return { miss: "non-literal-fill" };
+			if (!a || !bf(a)) return { miss: "non-literal-fill" };
 			if (i[n] != null && i[n] !== a) return { miss: "inconsistent-fill" };
 			i[n] = a;
 		}
@@ -18453,12 +18607,12 @@ function Tf(e, t) {
 	}
 	return null;
 }
-function Ef(e, t) {
+function Af(e, t) {
 	return `grammar: case "${e}" conformed to ${t} skeleton (holes-only, reassembled)`;
 }
 //#endregion
 //#region src/tier1/shellLock.ts
-function Df(e) {
+function jf(e) {
 	let t = [];
 	for (let n of e.matchAll(/export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g)) {
 		let r = n.index, i = e.indexOf("{", r);
@@ -18482,8 +18636,8 @@ function Df(e) {
 	}
 	return t;
 }
-function Of(e) {
-	let t = Df(e.content);
+function Mf(e) {
+	let t = jf(e.content);
 	if (!t.length) return null;
 	let n = e.content;
 	for (let e of [...t].sort((e, t) => t.start - e.start)) n = n.slice(0, e.start) + n.slice(e.end);
@@ -18497,8 +18651,8 @@ function Of(e) {
 		}))
 	};
 }
-function kf(e, t) {
-	let n = Df(e).find((e) => e.symbol === t);
+function Nf(e, t) {
+	let n = jf(e).find((e) => e.symbol === t);
 	if (n) return n.body.trim();
 	let r = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), i = RegExp(`(?:export\\s+)?const\\s+${r}\\s*=[^=>{;\\n]*=>\\s*`).exec(e);
 	if (i) {
@@ -18514,17 +18668,17 @@ function kf(e, t) {
 	}
 	return null;
 }
-var Af = /^\s*import\s+(?:type\s+)?(?:[\w${},*\s]+\s+from\s+)?['"][^'"\n]+['"]\s*;?\s*$/;
-function jf(e) {
+var Pf = /^\s*import\s+(?:type\s+)?(?:[\w${},*\s]+\s+from\s+)?['"][^'"\n]+['"]\s*;?\s*$/;
+function Ff(e) {
 	let t = [], n = /* @__PURE__ */ new Set();
 	for (let r of e.split("\n")) {
-		if (!Af.test(r)) continue;
+		if (!Pf.test(r)) continue;
 		let e = r.trim();
 		n.has(e) || (n.add(e), t.push(e));
 	}
 	return t;
 }
-function Mf(e) {
+function If(e) {
 	let t = [], n = {
 		")": "(",
 		"]": "[",
@@ -18552,7 +18706,7 @@ function Mf(e) {
 	}
 	return t.length === 0 && r == null;
 }
-function Nf(e, t, n) {
+function Lf(e, t, n) {
 	let r = [], i = /* @__PURE__ */ new Set();
 	for (let a of e.matchAll(/^(?:export\s+)?(?:declare\s+)?(?:async\s+)?(function|class|const|let|var|type|interface|enum)\s+([A-Za-z_$][\w$]*)/gm)) {
 		let o = a[1], s = a[2];
@@ -18577,7 +18731,7 @@ function Nf(e, t, n) {
 		} else l = d >= 0 ? d + 1 : f >= 0 ? f : e.length;
 		let p = e.slice(c, l).trim();
 		if (p) {
-			if (!Mf(p)) {
+			if (!If(p)) {
 				n?.push(s);
 				continue;
 			}
@@ -18589,13 +18743,13 @@ function Nf(e, t, n) {
 	}
 	return r;
 }
-function Pf(e, t) {
-	let n = [], r = [], i = jf(t).filter((t) => !e.header.includes(t));
+function Rf(e, t) {
+	let n = [], r = [], i = Ff(t).filter((t) => !e.header.includes(t));
 	i.length && r.push(i.join("\n")), e.header && r.push(e.header);
-	let a = new Set(e.slots.map((e) => e.symbol)), o = [], s = Nf(t, a, o).filter((t) => !e.header.includes(t.text));
+	let a = new Set(e.slots.map((e) => e.symbol)), o = [], s = Lf(t, a, o).filter((t) => !e.header.includes(t.text));
 	for (let e of s) r.push(e.text);
 	for (let i of e.slots) {
-		let e = kf(t, i.symbol);
+		let e = Nf(t, i.symbol);
 		e ?? n.push(i.symbol);
 		let a = (e ?? i.stubBody).split("\n").map((e) => e.trim() ? `  ${e.replace(/^ {0,4}/, "")}` : e).join("\n");
 		r.push(`${i.head} {\n${a}\n}`);
@@ -18606,24 +18760,24 @@ function Pf(e, t) {
 		dropped: o
 	};
 }
-function Ff(e, t) {
+function zf(e, t) {
 	return `shell-lock: ${e} — parse poison PREVENTED at the frame: dropped unbalanced declaration(s) [${t.join(", ")}] (0 tok)`;
 }
-function If(e, t) {
+function Bf(e, t) {
 	return `shell-lock: ${e} re-emitted through deterministic frame (${t} slot${t === 1 ? "" : "s"}, draw bodies only)`;
 }
-function Lf(e, t) {
+function Vf(e, t) {
 	return `shell-lock: ${e} — draw missing bodies [${t.join(", ")}]; stub bodies kept for those slots`;
 }
 //#endregion
 //#region src/tier1/supergit.ts
-var Rf = "step,id,type,feature_id,parent_id,cause_id,edge_from,edge_to,artifact_path,bug_class,status,summary,ts";
-function zf(e) {
+var Hf = "step,id,type,feature_id,parent_id,cause_id,edge_from,edge_to,artifact_path,bug_class,status,summary,ts";
+function Uf(e) {
 	if (e == null) return "";
 	let t = String(e);
 	return /[",\n]/.test(t) ? `"${t.replace(/"/g, "\"\"")}"` : t;
 }
-function Bf(e) {
+function Wf(e) {
 	return [
 		e.step,
 		e.id,
@@ -18638,9 +18792,9 @@ function Bf(e) {
 		e.status,
 		e.summary,
 		e.ts
-	].map(zf).join(",");
+	].map(Uf).join(",");
 }
-var Vf = class {
+var Gf = class {
 	clock;
 	step = 0;
 	rows = [];
@@ -18720,7 +18874,7 @@ var Vf = class {
 		return this.rows.filter((t) => t.type === "edge" && t.edgeFrom === e).map((e) => e.edgeTo).filter((e) => e != null);
 	}
 	toCsv() {
-		return [Rf, ...this.rows.map(Bf)].join("\n") + "\n";
+		return [Hf, ...this.rows.map(Wf)].join("\n") + "\n";
 	}
 	toGraph() {
 		return {
@@ -18752,7 +18906,7 @@ var Vf = class {
 		return this.rows.length;
 	}
 };
-function Hf(e) {
+function Kf(e) {
 	let t = e.allRows(), n = /* @__PURE__ */ new Map();
 	for (let e of t) n.set(e.type, (n.get(e.type) ?? 0) + 1);
 	let r = [...n.entries()].sort((e, t) => e[0].localeCompare(t[0])).map(([e, t]) => `${e}:${t}`);
@@ -18760,8 +18914,8 @@ function Hf(e) {
 }
 //#endregion
 //#region src/tier1/nodeRepair.ts
-var Uf = 3e3;
-function Wf(e, t, n) {
+var qf = 3e3;
+function Jf(e, t, n) {
 	let r = [];
 	for (let t of e.stubs ?? []) {
 		for (let e of t.content.matchAll(/export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)(?:\s*:\s*([^{;]+))?/g)) r.push(`${e[1]}(${e[2]})${e[3] ? `: ${e[3].trim()}` : ""}`);
@@ -18778,7 +18932,7 @@ function Wf(e, t, n) {
 		path: e.files[0] ?? "(unknown)"
 	};
 }
-function Gf(e) {
+function Yf(e) {
 	let t = [`SCHEMA — the node at ${e.path} must satisfy ALL of the following.`];
 	if (e.signatures.length) {
 		t.push("Exported shape (signatures are FIXED — do not rename, do not change arity):");
@@ -18790,7 +18944,7 @@ function Gf(e) {
 	}
 	return e.dependencies.length && t.push(`Available dependencies: ${e.dependencies.join(", ")}.`), t.join("\n");
 }
-function Kf(e, t, n, r = Uf) {
+function Xf(e, t, n, r = qf) {
 	if (e.length <= r) return `NODE UNDER REPAIR — ${t} (complete current source):\n${e}`;
 	let i = [];
 	for (let t of n) {
@@ -18806,13 +18960,13 @@ function Kf(e, t, n, r = Uf) {
 	}
 	return `NODE UNDER REPAIR — ${t} (excerpted: the declarations under repair; the rest of the file is unchanged and must be preserved):\n${i.length ? i.join("\n\n") : e.slice(0, r)}`;
 }
-function qf(e) {
-	let t = Kf(e.source, e.schema.path, e.focusSymbols), n = t.includes("complete current source");
+function Zf(e) {
+	let t = Xf(e.source, e.schema.path, e.focusSymbols), n = t.includes("complete current source");
 	return {
 		text: [
 			"REPAIR THIS NODE SO THAT IT COMPLIES WITH THE SCHEMA.",
 			"You are editing an existing artifact, not writing a new one. Return the COMPLETE node — every export the schema names, with its signature unchanged. Preserve everything that already satisfies the schema; change only what the findings show to be wrong. Do not modify or restate the tests. Do not add exports the schema does not name.",
-			Gf(e.schema),
+			Yf(e.schema),
 			t,
 			e.findings ? `FINDINGS — what the frozen contract observed:\n${e.findings}` : "",
 			e.substrate ? `SUBSTRATE (deterministic analysis already performed):\n${e.substrate}` : "",
@@ -18822,13 +18976,13 @@ function qf(e) {
 		whole: n
 	};
 }
-function Jf(e, t, n) {
+function Qf(e, t, n) {
 	return `node-compliant repair: ${e} supplied ${t ? "in full" : `as ${n.length} declaration span(s)`} with schema + supergit + supercache + substrate — repair-in-place, not regeneration`;
 }
 //#endregion
 //#region src/tier1/watcher.ts
-var Yf = /^(L[1-4])\b/;
-function Xf(e) {
+var $f = /^(L[1-4])\b/;
+function ep(e) {
 	let { rows: t } = e, n = e.featureId ?? null, r = n ? t.filter((e) => e.featureId === n).slice(-8).reverse().map((e) => `${e.id} [${e.type}${e.bugClass ? " " + e.bugClass : ""}${e.status ? " " + e.status : ""}] ${e.summary}`) : [], i = t.filter((e) => e.type === "error"), a = t.filter((e) => e.type === "repair"), o = /* @__PURE__ */ new Map();
 	for (let e of i) e.bugClass && o.set(e.bugClass, (o.get(e.bugClass) ?? 0) + 1);
 	let s = [...o.entries()].map(([e, t]) => ({
@@ -18847,7 +19001,7 @@ function Xf(e) {
 		L4: 0
 	};
 	for (let e of a) {
-		let t = Yf.exec(e.summary);
+		let t = $f.exec(e.summary);
 		t && u[t[1]]++;
 	}
 	let d = /* @__PURE__ */ new Map();
@@ -18888,7 +19042,7 @@ function Xf(e) {
 		artifact: _
 	};
 }
-function Zf(e) {
+function tp(e) {
 	let t = [`Supergit state at "${e.epoch}"${e.featureId ? ` for ${e.featureId}` : ""} — ${e.nodes} ledger nodes.`];
 	e.nodeTrail.length && t.push("This node's trail (newest first):", ...e.nodeTrail.map((e) => `  ${e}`));
 	{
@@ -18902,16 +19056,16 @@ function Zf(e) {
 	if (e.recurringClasses.length && t.push("Failure classes seen, by number of separate sightings: " + e.recurringClasses.map((e) => `${e.classKey} (${e.count})`).join(", ") + "."), e.oscillating.length) for (let n of e.oscillating) t.push(`${n.classKey} was repaired ${n.heals} time${n.heals === 1 ? "" : "s"} but has been seen ${n.recurrences} times — the fix is not holding.`);
 	return e.hotDependencies.length && t.push("Blast radius: " + e.hotDependencies.map((e) => `changing ${e.featureId} affects ${e.downstream} dependent node${e.downstream === 1 ? "" : "s"}`).join("; ") + "."), e.unhealed.length && t.push("Still failing with no repair recorded: " + e.unhealed.map((e) => `${e.featureId} (${e.classKey})`).join(", ") + "."), e.artifact.length && t.push("Artifact as it stands: " + e.artifact.map((e) => `${e.path} is ${e.bytes} bytes and exports ${e.exports.length ? e.exports.join(", ") : "NOTHING"}`).join("; ") + "."), t.join("\n");
 }
-var Qf = [
+var np = [
 	"You are a static observer of a code-generation run. You do not repair, choose, or instruct.",
 	"From the deterministic digest, name the recurring IDIOMS (habits the generator repeats),",
 	"TROPES (failure shapes that keep reappearing), and SCHEMES (structural strategies that are working).",
 	"Every claim must cite evidence present in the digest. Say only what the digest supports.",
 	"Return JSON only."
 ].join(" ");
-function $f(e) {
+function rp(e) {
 	return [
-		Zf(e),
+		tp(e),
 		"",
 		"Report in EXACTLY this format, one item per line, no prose:",
 		"IDIOM: <habit> — <evidence from the digest>",
@@ -18920,7 +19074,7 @@ function $f(e) {
 		"UNION: <one-sentence state of the union>"
 	].join("\n");
 }
-function ep(e) {
+function ip(e) {
 	let t = (t) => e.split("\n").map((e) => e.trim()).filter((e) => e.toUpperCase().startsWith(`${t}:`)).map((e) => e.slice(t.length + 1).trim()).filter(Boolean).slice(0, 6), n = t("IDIOM"), r = t("TROPE"), i = t("SCHEME"), a = t("UNION")[0] ?? "";
 	return !n.length && !r.length && !i.length && !a ? null : {
 		idioms: n,
@@ -18929,7 +19083,7 @@ function ep(e) {
 		union: a
 	};
 }
-function tp(e, t) {
+function ap(e, t) {
 	let n = [];
 	t?.union && n.push(t.union);
 	for (let t of e.oscillating.slice(0, 2)) n.push(`${t.classKey}: repaired ${t.heals}× but seen ${t.recurrences}× — the fix is not holding.`);
@@ -18942,24 +19096,24 @@ function tp(e, t) {
 	}
 	return `Page union — observation only, not instruction:\n${n.join("\n")}`.slice(0, 340);
 }
-function np(e, t, n, r) {
+function op(e, t, n, r) {
 	let i = `${e.epoch}${e.featureId ? `/${e.featureId}` : ""}`;
 	return n === "read" && t ? `watcher synthesis @ ${i}: fresh reading — ${t.idioms.length} idioms, ${t.tropes.length} tropes, ${t.schemes.length} schemes over ${e.nodes} ledger nodes (advisory)` : n === "unreadable" ? `watcher synthesis @ ${i}: reading taken but unparseable — digest stands over ${e.nodes} ledger nodes` : n === "engine-failed" ? `watcher synthesis @ ${i}: reading engine threw — ${r ?? "unknown error"} — digest stands over ${e.nodes} ledger nodes` : `watcher synthesis @ ${i}: digest over ${e.nodes} ledger nodes (no reading engine on this client)`;
 }
 //#endregion
 //#region src/tier1/observatory.ts
-var rp = /(export\s+)?(?:async\s+)?(function|class|const|type|interface)\s+([A-Za-z_$][\w$]*)\s*(\(([^)]*)\))?/g, ip = /import\s+(?:\{([^}]*)\}|(\w+))\s+from\s+['"]([^'"]+)['"]/g;
-function ap(e) {
+var sp = /(export\s+)?(?:async\s+)?(function|class|const|type|interface)\s+([A-Za-z_$][\w$]*)\s*(\(([^)]*)\))?/g, cp = /import\s+(?:\{([^}]*)\}|(\w+))\s+from\s+['"]([^'"]+)['"]/g;
+function lp(e) {
 	let t = [], n = [], r = /* @__PURE__ */ new Map();
 	for (let r of e) {
-		for (let e of r.content.matchAll(rp)) t.push({
+		for (let e of r.content.matchAll(sp)) t.push({
 			path: r.path,
 			kind: e[2],
 			symbol: e[3],
 			params: (e[5] ?? "").trim(),
 			exported: !!e[1]
 		});
-		for (let e of r.content.matchAll(ip)) {
+		for (let e of r.content.matchAll(cp)) {
 			let t = (e[1] ?? e[2] ?? "").split(",").map((e) => e.trim()).filter(Boolean);
 			n.push({
 				from: r.path,
@@ -18986,7 +19140,7 @@ function ap(e) {
 		})).sort((e, t) => t.callers.length - e.callers.length || e.callee.localeCompare(t.callee))
 	};
 }
-function op(e, t = 900) {
+function up(e, t = 900) {
 	let n = ["AST facts (extracted from the artifact; cite these):"], r = /* @__PURE__ */ new Map();
 	for (let t of e.declarations) {
 		let e = r.get(t.path) ?? [];
@@ -18997,16 +19151,16 @@ function op(e, t = 900) {
 	for (let t of e.callEdges.slice(0, 8)) n.push(`${t.callee} is called from ${t.callers.join(", ")}`);
 	return n.join("\n").slice(0, t);
 }
-function sp(e, t, n) {
+function dp(e, t, n) {
 	return `${e} ${t.toLowerCase().trim()} ${n.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 120)}`;
 }
-var cp = class {
+var fp = class {
 	byKey = /* @__PURE__ */ new Map();
 	constructor(e = []) {
-		for (let t of e) this.byKey.set(sp(t.kind, t.subject, t.claim), { ...t });
+		for (let t of e) this.byKey.set(dp(t.kind, t.subject, t.claim), { ...t });
 	}
 	append(e, t, n, r, i) {
-		let a = sp(e, t, n), o = this.byKey.get(a);
+		let a = dp(e, t, n), o = this.byKey.get(a);
 		if (o) {
 			o.timesSeen += 1, o.lastSeenAt = i;
 			for (let e of r) !o.evidence.includes(e) && o.evidence.length < 6 && o.evidence.push(e);
@@ -19031,7 +19185,7 @@ var cp = class {
 	get size() {
 		return this.byKey.size;
 	}
-}, lp = [
+}, pp = [
 	{
 		kind: "idiom",
 		question: "Identify any IDIOMS: constructions this code repeats across files.",
@@ -19053,7 +19207,7 @@ var cp = class {
 		system: "You name structural strategies that are working. One question only. Cite a symbol or path from the AST facts for each. Return JSON only."
 	}
 ];
-function up(e, t, n) {
+function mp(e, t, n) {
 	return [
 		t,
 		n ? `Observed failures:\n${n}` : "",
@@ -19063,7 +19217,7 @@ function up(e, t, n) {
 		"ITEM: <subject from the facts> — <one-line claim>"
 	].filter(Boolean).join("\n");
 }
-function dp(e) {
+function hp(e) {
 	return e.split("\n").map((e) => e.trim()).filter((e) => /^ITEM:/i.test(e)).map((e) => e.slice(5).trim()).map((e) => {
 		let t = /^(.+?)\s+[—-]\s+(.+)$/.exec(e);
 		return t ? {
@@ -19072,7 +19226,7 @@ function dp(e) {
 		} : null;
 	}).filter((e) => !!e && !!e.subject && !!e.claim).slice(0, 4);
 }
-function fp(e) {
+function gp(e) {
 	let t = e.all();
 	if (!t.length) return null;
 	let n = ["Page observatory — accumulated observations (evidence, not instruction):"];
@@ -19082,34 +19236,34 @@ function fp(e) {
 	}
 	return n.join("\n").slice(0, 420);
 }
-function pp(e, t, n, r, i) {
+function _p(e, t, n, r, i) {
 	return `observatory: ${e} decoupled poll(s) → ${t} new observation(s), ${n} corroborated — ${r} accumulated (append-only)` + (i ? ` · poll engine threw — ${i}` : "");
 }
 //#endregion
 //#region src/tier1/agentHealth.ts
-function mp() {
+function vp() {
 	return {
 		consecutiveFailures: 0,
 		lastError: null,
 		totalFailures: 0
 	};
 }
-function hp(e) {
+function yp(e) {
 	return (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim().slice(0, 200) || "unknown error";
 }
-function gp(e, t) {
-	return e.consecutiveFailures += 1, e.totalFailures += 1, e.lastError = hp(t), e.lastError;
+function bp(e, t) {
+	return e.consecutiveFailures += 1, e.totalFailures += 1, e.lastError = yp(t), e.lastError;
 }
-function _p(e) {
+function xp(e) {
 	e.consecutiveFailures = 0;
 }
-function vp(e) {
+function Sp(e) {
 	let t = e.lastError ?? "unknown error";
 	return e.consecutiveFailures > 1 ? `${t} (${e.consecutiveFailures} consecutive)` : t;
 }
 //#endregion
 //#region src/tier1/judgment.ts
-function yp(e) {
+function Cp(e) {
 	return e.toLowerCase().split(/[^a-z0-9]+/).filter((e) => e.length >= 4 && ![
 		"this",
 		"that",
@@ -19125,7 +19279,7 @@ function yp(e) {
 		"null"
 	].includes(e));
 }
-function bp(e) {
+function wp(e) {
 	let t = [
 		...e.feature.edgeCases ?? [],
 		e.feature.description ?? "",
@@ -19137,7 +19291,7 @@ function bp(e) {
 		searched: `expected literal "${r}" found in intent chain`
 	};
 	i && n.push(`expected literal "${r}"`);
-	let a = yp(e.caseName), o = a.filter((e) => t.includes(e)), s = a.length > 0 ? o.length === a.length : t.includes(e.caseName.toLowerCase().trim());
+	let a = Cp(e.caseName), o = a.filter((e) => t.includes(e)), s = a.length > 0 ? o.length === a.length : t.includes(e.caseName.toLowerCase().trim());
 	n.push(a.length ? `case tokens [${a.join(", ")}] → ${o.length}/${a.length} in chain` : `case name "${e.caseName}" → ${s ? "found" : "absent"} in chain`);
 	let c = s && !i;
 	return {
@@ -19145,7 +19299,7 @@ function bp(e) {
 		searched: `license search (case → edge/export → description → prompt): ${n.join("; ")} — ${c ? "chain found" : "NO licensing chain"}`
 	};
 }
-function xp(e) {
+function Tp(e) {
 	return [
 		"JUDGMENT GATE — the following expectation has no licensing chain to the prompt, and honest implementations keep failing it. This is a spec decision, not a bug.",
 		`feature: ${e.featureId}`,
@@ -19161,7 +19315,7 @@ function xp(e) {
 		"INTENT: <one line — required for direct: the missing intent that licenses the expectation; otherwise leave empty>"
 	].filter(Boolean).join("\n\n");
 }
-function Sp(e) {
+function Ep(e) {
 	let t = /^\s*ACTION:\s*(amend|direct|drop)\s*$/im.exec(e);
 	if (!t) return null;
 	let n = t[1].toLowerCase(), r = /^\s*INTENT:\s*(.*)$/im.exec(e)?.[1]?.trim() || void 0;
@@ -19170,26 +19324,26 @@ function Sp(e) {
 		intentText: n === "direct" ? r : void 0
 	};
 }
-function Cp(e, t) {
+function Dp(e, t) {
 	return e === "operator" ? `operator decision @ ${t}` : `llm ruling @ ${t} (provisional)`;
 }
-function wp(e, t) {
+function Op(e, t) {
 	let n = e.action === "amend" ? "amend case to accept implementation behavior" : e.action === "direct" ? `direct repair — licensed intent addendum: "${e.intentText ?? ""}"` : "drop case (coverage reduced, honest)";
-	return `judgment: case "${e.caseName}" — ${n} [${Cp(e.source, t)}]`;
+	return `judgment: case "${e.caseName}" — ${n} [${Dp(e.source, t)}]`;
 }
 //#endregion
 //#region src/tier1/suiteScaffoldWire.ts
-var Tp = /* @__PURE__ */ new Set(/* @__PURE__ */ "break.case.catch.class.const.continue.debugger.default.delete.do.else.enum.export.extends.false.finally.for.function.if.import.in.instanceof.let.new.null.return.super.switch.this.throw.true.try.typeof.undefined.var.void.while.with.yield.await.async.of.as.from.type.interface.implements.private.public.protected.readonly.static.get.set.describe.it.test.expect.beforeEach.afterEach.vi.jest.spyOn.fn".split("."));
-function Ep(e) {
+var kp = /* @__PURE__ */ new Set(/* @__PURE__ */ "break.case.catch.class.const.continue.debugger.default.delete.do.else.enum.export.extends.false.finally.for.function.if.import.in.instanceof.let.new.null.return.super.switch.this.throw.true.try.typeof.undefined.var.void.while.with.yield.await.async.of.as.from.type.interface.implements.private.public.protected.readonly.static.get.set.describe.it.test.expect.beforeEach.afterEach.vi.jest.spyOn.fn".split("."));
+function Ap(e) {
 	return e.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\.(ts|tsx|js|jsx)$/, "");
 }
-function Dp(e, t) {
-	let n = Ep(e), r = Ep(t), i = n.split("/").slice(0, -1), a = r.split("/").slice(0, -1);
+function jp(e, t) {
+	let n = Ap(e), r = Ap(t), i = n.split("/").slice(0, -1), a = r.split("/").slice(0, -1);
 	if (i.join("/") === a.join("/")) return `./${r.split("/").pop()}`;
 	let o = i.length;
 	return `${"../".repeat(o)}${r}`;
 }
-function Op(e) {
+function Mp(e) {
 	let t = /* @__PURE__ */ new Map();
 	for (let n of e.features) for (let e of n.exports ?? []) e.symbol && e.file && !t.has(e.symbol) && t.set(e.symbol, e.file);
 	let n = (e) => RegExp(`export\\s+(?:default\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|type|interface|enum)\\s+${e}\\b`);
@@ -19199,10 +19353,10 @@ function Op(e) {
 	}
 	return t;
 }
-function kp(e, t) {
-	return Op(e).has(t);
+function Np(e, t) {
+	return Mp(e).has(t);
 }
-function Ap(e) {
+function Pp(e) {
 	let t = "", n = 0;
 	for (; n < e.length;) {
 		let r = e[n];
@@ -19231,26 +19385,26 @@ function Ap(e) {
 	}
 	return t;
 }
-function jp(e, t) {
+function Fp(e, t) {
 	let n = RegExp(`import\\s*(?:type\\s*)?\\{[^}]*\\b${t}\\b[^}]*\\}\\s*from\\s*['"][^'"]+['"]`), r = RegExp(`import\\s+${t}\\b\\s*from\\s*['"][^'"]+['"]`);
 	return n.test(e) || r.test(e);
 }
-function Mp(e) {
-	let t = Ap(e), n = /* @__PURE__ */ new Set();
+function Ip(e) {
+	let t = Pp(e), n = /* @__PURE__ */ new Set();
 	for (let e of t.matchAll(/\b([A-Za-z_$][\w$]*)\b/g)) {
 		let t = e[1];
-		Tp.has(t) || n.add(t);
+		kp.has(t) || n.add(t);
 	}
 	return n;
 }
-function Np(e, t, n) {
-	let r = Op(n);
+function Lp(e, t, n) {
+	let r = Mp(n);
 	if (!r.size) return {
 		content: e,
 		injected: []
 	};
-	let i = Mp(e), a = [];
-	for (let [t, n] of [...r.entries()].sort((e, t) => e[0].localeCompare(t[0]))) i.has(t) && (jp(e, t) || a.push({
+	let i = Ip(e), a = [];
+	for (let [t, n] of [...r.entries()].sort((e, t) => e[0].localeCompare(t[0]))) i.has(t) && (Fp(e, t) || a.push({
 		symbol: t,
 		file: n
 	}));
@@ -19265,7 +19419,7 @@ function Np(e, t, n) {
 	}
 	let s = [], c = [];
 	for (let e of [...o.keys()].sort((e, t) => e.localeCompare(t))) {
-		let n = o.get(e).slice().sort((e, t) => e.localeCompare(t)), r = Dp(t, e);
+		let n = o.get(e).slice().sort((e, t) => e.localeCompare(t)), r = jp(t, e);
 		s.push(`import { ${n.join(", ")} } from '${r}';`);
 		for (let e of n) c.push({
 			symbol: e,
@@ -19278,163 +19432,9 @@ function Np(e, t, n) {
 	};
 }
 //#endregion
-//#region src/tier1/caseBodyConformance.ts
-function Pp(e) {
-	let t = [], n = 0, r = e.length;
-	for (; n < r;) {
-		let i = e[n];
-		if (i === "/" && e[n + 1] === "/") {
-			let i = n;
-			for (; n < r && e[n] !== "\n";) n++;
-			t.push(" ".repeat(n - i));
-			continue;
-		}
-		if (i === "/" && e[n + 1] === "*") {
-			let i = n;
-			for (n += 2; n < r && !(e[n] === "*" && e[n + 1] === "/");) n++;
-			n < r && (n += 2), t.push(e.slice(i, n).replace(/[^\n]/g, " "));
-			continue;
-		}
-		if (i === "\"" || i === "'" || i === "`") {
-			let a = i, o = n;
-			for (n++; n < r;) {
-				let t = e[n];
-				if (t === "\\") {
-					n += 2;
-					continue;
-				}
-				if (t === a) {
-					n++;
-					break;
-				}
-				if (a === "`" && t === "$" && e[n + 1] === "{") {
-					n += 2;
-					let t = 1;
-					for (; n < r && t > 0;) {
-						let r = e[n];
-						r === "{" ? t++ : r === "}" && t--, n++;
-					}
-					continue;
-				}
-				n++;
-			}
-			t.push(e.slice(o, n).replace(/[^\n]/g, " "));
-			continue;
-		}
-		t.push(i), n++;
-	}
-	return t.join("");
-}
-function Fp(e) {
-	let t = Pp(e);
-	return /(^|[^A-Za-z0-9_$.])(it|test|describe)\s*\(/.test(t);
-}
-function Ip(e, t) {
-	let n = e.trim().replace(/;\s*$/, ""), r = RegExp(`^${t}\\s*\\(\\s*(['"\`])`).exec(n);
-	if (!r) return null;
-	let i = r[1], a = r[0].length;
-	for (; a < n.length;) {
-		let e = n[a];
-		if (e === "\\") {
-			a += 2;
-			continue;
-		}
-		if (e === i) {
-			a++;
-			break;
-		}
-		a++;
-	}
-	let o = n.slice(a), s = /^\s*,\s*(async\s+)?(\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\{/.exec(o), c = /^\s*,\s*(async\s+)?function\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{/.exec(o), l = s || c;
-	if (!l) return null;
-	let u = a + l[0].length - 1, d = 0, f = null;
-	for (let e = u; e < n.length; e++) {
-		let t = n[e];
-		if (f) {
-			if (t === "\\") {
-				e++;
-				continue;
-			}
-			t === f && (f = null);
-			continue;
-		}
-		if (t === "\"" || t === "'" || t === "`") {
-			f = t;
-			continue;
-		}
-		if (t === "{") d++;
-		else if (t === "}" && (d--, d === 0)) {
-			let t = n.slice(e + 1).trim();
-			if (t !== "" && !/^\)\s*;?\s*$/.test(t)) return null;
-			let r = n.slice(u + 1, e).trim();
-			return {
-				innerBody: r,
-				strippedInner: Pp(r)
-			};
-		}
-	}
-	return null;
-}
-function Lp(e) {
-	let t = (e ?? "").trim();
-	if (!t) return {
-		disposition: "rejected-empty",
-		body: e,
-		unwrapped: "none",
-		reason: "empty case body"
-	};
-	let n = "none", r = e, i = Ip(t, "it"), a = i ? null : Ip(t, "test"), o = i || a ? null : Ip(t, "describe");
-	if (i) r = i.innerBody, n = "outer-it";
-	else if (a) r = a.innerBody, n = "outer-test";
-	else if (o) {
-		let e = o.innerBody.trim(), t = Ip(e, "it"), i = t ? null : Ip(e, "test");
-		if (t) r = t.innerBody, n = "outer-describe-it";
-		else if (i) r = i.innerBody, n = "outer-describe-it";
-		else return {
-			disposition: "rejected-registration",
-			body: r,
-			unwrapped: "none",
-			reason: "describe(...) body is not exactly one canonical it/test — nested registration"
-		};
-	}
-	if (Fp(r)) return {
-		disposition: "rejected-registration",
-		body: r,
-		unwrapped: n,
-		reason: "case body contains a nested it/test/describe registration call"
-	};
-	let s = Od(r);
-	if (s) return {
-		disposition: "rejected-dynamic-eval",
-		body: r,
-		unwrapped: n,
-		reason: s
-	};
-	let c = jd([{
-		name: "_",
-		body: r
-	}])[0];
-	return c ? {
-		disposition: "rejected-syntax",
-		body: r,
-		unwrapped: n,
-		reason: c.error
-	} : /\bexpect\s*\(/.test(Pp(r)) ? {
-		disposition: "ok",
-		body: r,
-		unwrapped: n,
-		reason: ""
-	} : {
-		disposition: "rejected-empty",
-		body: r,
-		unwrapped: n,
-		reason: "case body has no expect(...) assertion"
-	};
-}
-//#endregion
 //#region src/tier1/caseCertification.ts
 function Rp(e) {
-	let t = Pp(e), n = (t.match(/\bexpect\s*\(/g) ?? []).length, r = zp(t, /\brejects\s*\.\s*(toThrow|toThrowError)\s*\(/);
+	let t = au(e), n = (t.match(/\bexpect\s*\(/g) ?? []).length, r = zp(t, /\brejects\s*\.\s*(toThrow|toThrowError)\s*\(/);
 	if (r) return {
 		hasThrowAssertion: !0,
 		negated: !1,
@@ -19510,11 +19510,11 @@ function Up(e, t, n) {
 	return r.has(i);
 }
 function Wp(e, t) {
-	let n = Pp(e);
+	let n = au(e);
 	return RegExp(`(?<![\\w$])${Kp(t)}(?![\\w$])`).test(n);
 }
 function Gp(e, t) {
-	let n = Pp(e);
+	let n = au(e);
 	if (n.includes(t.name)) return !0;
 	for (let e of t.exports) if (RegExp(`(?<![\\w$])${Kp(e.symbol)}(?![\\w$])`).test(n)) return !0;
 	return !1;
@@ -19529,7 +19529,7 @@ async function qp(e) {
 		attributedToCase: !1,
 		provisional: !1,
 		reason: ""
-	}, l = Lp(a.body);
+	}, l = cu(a.body);
 	if (l.disposition === "rejected-registration") return {
 		...c,
 		disposition: "rejected-registration",
@@ -19553,13 +19553,13 @@ async function qp(e) {
 	let u = l.body, d = {
 		...a,
 		body: u
-	}, f = Np(O(n, i, [d]), n.testFile, t).content, p = Ad(f);
+	}, f = Lp(O(n, i, [d]), n.testFile, t).content, p = Pd(f);
 	if (p) return {
 		...c,
 		disposition: "rejected-syntax",
 		reason: p.split("\n")[0].slice(0, 160)
 	};
-	let m = Sd(s, {
+	let m = Ed(s, {
 		path: n.testFile,
 		content: f
 	});
@@ -19633,7 +19633,7 @@ async function qp(e) {
 			reason: `expected literal "${_.expectedLiteral}" derives from stub sentinel text`,
 			throwAnalysis: _
 		};
-		let e = bp({
+		let e = wp({
 			caseName: d.name,
 			expected: _.expectedLiteral,
 			feature: n,
@@ -21802,7 +21802,7 @@ function nh(e, t) {
 		message: t,
 		detail: {}
 	};
-	let r = cd(t);
+	let r = fd(t);
 	if (r) {
 		let n = t.split("\n").filter((e) => !/^\s*at\s/.test(e) && !/^crash while executing /.test(e) && !/^crash while loading /.test(e)).join("\n").trim(), i = n ? th(e, n) : null, a = r.localLine == null ? r.caseName ? r.module.endsWith(".test") || /tests?\//.test(r.module) ? r.module.endsWith(".ts") ? r.module : `${r.module}.ts` : void 0 : r.module !== "(unknown)" && r.module !== "(suite)" ? r.module.endsWith(".ts") ? r.module : `${r.module}.ts` : void 0 : r.module.endsWith(".ts") || r.module.endsWith(".js") ? r.module : `${r.module}.ts`;
 		return i && i.kind !== "runtime" && i.kind !== "crash" ? {
@@ -22057,7 +22057,7 @@ function lh(e, t) {
 		reason: "ambiguous literal occurrence"
 	};
 	let o = a[0], s = sh(i, o.form), c = o.content.slice(0, o.index) + s + o.content.slice(o.index + o.form.length);
-	return c === o.content ? null : Ad(c) == null ? {
+	return c === o.content ? null : Pd(c) == null ? {
 		status: "fixed",
 		fix: {
 			path: o.path,
@@ -22335,7 +22335,7 @@ function wh(e, t, n) {
 	let i = `catalog-drift|missing-new|${r}`, a = RegExp(`(?:^|\\n)[ \\t]*export\\s+(?:default\\s+)?class\\s+${r}\\b`), o = t.filter((e) => a.test(e.content));
 	if (o.length === 1) {
 		let e = Sh(n.content, r);
-		if (e && e !== n.content && Ad(e) == null) return {
+		if (e && e !== n.content && Pd(e) == null) return {
 			status: "fixed",
 			fix: {
 				path: n.path,
@@ -22370,7 +22370,7 @@ function wh(e, t, n) {
 		fix: null,
 		status: "refused",
 		reason: "const/arrow → constructor rewrite failed"
-	} : Ad(u) == null ? {
+	} : Pd(u) == null ? {
 		status: "fixed",
 		fix: {
 			path: l.path,
@@ -22593,7 +22593,7 @@ function Eh(e, t, n, r) {
 			candidateSites: a
 		};
 		let l = rh(c, (e) => ({
-			parseClean: Ad(e.fix.content) == null,
+			parseClean: Pd(e.fix.content) == null,
 			filesTouched: 1,
 			pathOrderKey: dh(e.fix.path)
 		}));
@@ -22610,8 +22610,8 @@ function Eh(e, t, n, r) {
 	if (e.kind === "undefined-symbol" && e.detail.symbol) {
 		let a = e.detail.symbol;
 		if (a === "jest") {
-			let t = kd(n.content);
-			return t && Ad(t) == null && !Od(t) && (((e) => e.replace(/\bjest\b/g, "vi"))(n.content) === t || t.includes("vi.")) ? {
+			let t = Nd(n.content);
+			return t && Pd(t) == null && !Md(t) && (((e) => e.replace(/\bjest\b/g, "vi"))(n.content) === t || t.includes("vi.")) ? {
 				status: "fixed",
 				fix: {
 					path: n.path,
@@ -22666,7 +22666,7 @@ function Eh(e, t, n, r) {
 			candidateSites: u.map((e) => e.fix.path)
 		};
 		let d = rh(u, (e) => ({
-			parseClean: Ad(e.fix.content) == null,
+			parseClean: Pd(e.fix.content) == null,
 			filesTouched: 1,
 			pathOrderKey: dh(e.fix.path)
 		}));
@@ -22705,7 +22705,7 @@ function Eh(e, t, n, r) {
 			reason: "regex offender file not attributed"
 		};
 		let n = kh(t.content);
-		if (n && Ad(n) == null) return {
+		if (n && Pd(n) == null) return {
 			status: "fixed",
 			fix: {
 				path: t.path,
@@ -22821,7 +22821,7 @@ function kh(e) {
 	return n ? r.join("\n") : null;
 }
 function Ah(e) {
-	return !e.includes("expect(") || Od(e) ? !1 : jd([{
+	return !e.includes("expect(") || Md(e) ? !1 : Fd([{
 		name: "_",
 		body: e
 	}]).length === 0;
@@ -23048,7 +23048,7 @@ function Vh(e, t, n = 3) {
 				body: t.next,
 				token: t.token
 			};
-			let n = jd([{
+			let n = Fd([{
 				name: "_",
 				body: t.next
 			}])[0]?.error;
@@ -23068,7 +23068,7 @@ function Hh(e, t) {
 		token: n.token,
 		via: "mechanical"
 	};
-	let r = t ?? jd([{
+	let r = t ?? Fd([{
 		name: "_",
 		body: e
 	}])[0]?.error;
@@ -23081,7 +23081,7 @@ function Hh(e, t) {
 	} : null;
 }
 function Uh(e) {
-	return Ad(e) == null;
+	return Pd(e) == null;
 }
 function Wh(e, t) {
 	let n = /(?:expected ["']([^"']+)["'][^\(]*)?\((\d+):(\d+)\)/i.exec(e);
@@ -23110,7 +23110,7 @@ function Gh(e, t, n = 3) {
 		content: r,
 		token: "mechanical-prepass"
 	};
-	let a = Ad(r) ?? t, o = [{
+	let a = Pd(r) ?? t, o = [{
 		content: r,
 		depth: 0,
 		lastErr: a
@@ -23175,7 +23175,7 @@ function Gh(e, t, n = 3) {
 				content: t.next,
 				token: t.token
 			};
-			let n = Ad(t.next);
+			let n = Pd(t.next);
 			n && o.push({
 				content: t.next,
 				depth: e.depth + 1,
@@ -23188,7 +23188,7 @@ function Gh(e, t, n = 3) {
 function Kh(e, t, n) {
 	let r = /\.test\.(ts|js)$/.test(e) ? n : n.replace(/^transpile [^:]+:\s*/, ""), i = Yh(t, r), a = i?.content ?? t, o = Gh(a, r), s = o && o.token !== "already-clean", c = s ? o.content : a, l = s ? i ? `delimiter+guided:${o.token}` : o.token : i ? `delimiter:${i.classKey}` : "";
 	if (c === t && !i && !s) return null;
-	let u = Ad(c);
+	let u = Pd(c);
 	if (u != null) {
 		let e = Yh(c, u);
 		e && e.content !== c && (c = e.content, l = l ? `${l}+delimiter:${e.classKey}` : `delimiter:${e.classKey}`);
@@ -23434,7 +23434,7 @@ function mg(e) {
 				unwrapped: !1
 			};
 			let i = t.slice(l + 1, n).trim();
-			return jd([{
+			return Fd([{
 				name: "_",
 				body: i
 			}]).length ? {
@@ -23521,10 +23521,10 @@ function xg(e) {
 //#endregion
 //#region src/tier1/frozenSuiteGateway.ts
 async function Sg(e) {
-	let { spec: t, feature: n, prompt: r, parts: i, runSuite: a, stubs: o, overrideContent: s, bypassCaseCertification: c } = e, l = s ?? Np(O(n, i.imports, i.cases), n.testFile, t).content, u = C(l), d = Ad(l), f = Sd(o, {
+	let { spec: t, feature: n, prompt: r, parts: i, runSuite: a, stubs: o, overrideContent: s, bypassCaseCertification: c } = e, l = s ?? Lp(O(n, i.imports, i.cases), n.testFile, t).content, u = C(l), d = Pd(l), f = Ed(o, {
 		path: n.testFile,
 		content: l
-	}), p = f === pd, m = p ? null : f, h = [];
+	}), p = f === _d, m = p ? null : f, h = [];
 	if (!c) for (let e of i.cases) {
 		let s = await qp({
 			spec: t,
@@ -23638,7 +23638,7 @@ async function Eg(e) {
 		if (!f) continue;
 		let p = i.irPartsByFeature.get(c.id);
 		if (p) {
-			Np(O(c, p.imports, p.cases), c.testFile, t).content !== f && (l.push(c.id), o.push(`${c.id}: frozen suite bytes disagree with canonical IRParts reassembly`));
+			Lp(O(c, p.imports, p.cases), c.testFile, t).content !== f && (l.push(c.id), o.push(`${c.id}: frozen suite bytes disagree with canonical IRParts reassembly`));
 			let e = new Set(c.exports.map((e) => e.symbol)), n = new Set(c.deps.map((e) => t.features.find((t) => t.id === e)?.name).filter((e) => !!e));
 			for (let t of p.cases) {
 				if (/expect\s*\(\s*\(\s*\)\s*=>/.test(t.body) && /\.not\.toThrow\s*\(\s*\)/.test(t.body) && !/\.toBe\b|\.toEqual\b|\.toThrow\s*\(\s*['"`/]/.test(t.body)) {
@@ -23649,7 +23649,7 @@ async function Eg(e) {
 				(r || a) && (u.push(`${c.id}:${t.name}`), o.push(`${c.id}: case "${t.name}" is provisional (${r ? "class-anchor" : "dep-seam"})`));
 			}
 		} else o.push(`${c.id}: frozen bytes without canonical IRParts`);
-		let m = Ad(f);
+		let m = Pd(f);
 		if (m) {
 			o.push(`${c.id}: suite syntax: ${m.split("\n")[0].slice(0, 160)}`);
 			let e = jm({
@@ -23673,7 +23673,7 @@ async function Eg(e) {
 				})
 			});
 		}
-		let h = Sd(r, {
+		let h = Ed(r, {
 			path: c.testFile,
 			content: f
 		});
@@ -24512,7 +24512,7 @@ function Xg(e) {
 	return t > 0 ? e + "}".repeat(t) : null;
 }
 function Zg(e, t) {
-	return Ad(e) == null ? t && /Invalid regular expression/i.test(t) && (e.split("\n").some(Gg) || /\/\[[^\]]*$/m.test(e)) ? 1 : 0 : 2;
+	return Pd(e) == null ? t && /Invalid regular expression/i.test(t) && (e.split("\n").some(Gg) || /\/\[[^\]]*$/m.test(e)) ? 1 : 0 : 2;
 }
 function Qg(e, t) {
 	let n = [], r = (t, r) => {
@@ -24522,7 +24522,7 @@ function Qg(e, t) {
 		});
 	};
 	r(Kg(e), "regex-literal"), r(kh(e), "regex-literal"), r(Yg(e), "quote"), r(Jg(e), "block-comment"), r(Nh(e), "balance"), r(Xg(e), "brace");
-	let i = Ad(e);
+	let i = Pd(e);
 	if (i) {
 		let t = Gh(e, i, 1);
 		if (t && t.content !== e) {
@@ -24559,12 +24559,12 @@ Jh($g);
 //#endregion
 //#region src/tier1/assembleContext.ts
 function e_(e) {
-	let t = Xf({
+	let t = ep({
 		epoch: e.stage,
 		rows: e.ledgerRows,
 		artifact: e.artifact,
 		featureId: e.featureId
-	}), n = tp(t, e.cachedReading ?? null), r = Dl({
+	}), n = ap(t, e.cachedReading ?? null), r = Dl({
 		spec: e.spec,
 		feature: e.feature,
 		parts: e.parts,
@@ -24590,7 +24590,7 @@ function e_(e) {
 		superbufferText: Ol(r),
 		digestPreamble: [
 			"The pipeline ledger records this activity so far:",
-			Zf(t).slice(0, 800),
+			tp(t).slice(0, 800),
 			"",
 			"Note the recurring patterns above before writing your response."
 		].join("\n")
@@ -24614,7 +24614,7 @@ function r_(e) {
 	return t !== "model-schema" && t !== "uses-dep" ? null : sl.find((e) => e.family === t) ?? null;
 }
 function i_(e) {
-	let t = e.cladeFamily ?? (e.kind === "edge" ? ou(e.license) : void 0);
+	let t = e.cladeFamily ?? (e.kind === "edge" ? uu(e.license) : void 0);
 	if (!t || t === "model-schema" || t === "uses-dep") return null;
 	let n = sl.filter((e) => e.family === t);
 	if (!n.length) return null;
@@ -24698,7 +24698,7 @@ async function u_(e) {
 		let u = {
 			...r,
 			body: i
-		}, d = Np(O(n, s, [u]), n.testFile, t).content;
+		}, d = Lp(O(n, s, [u]), n.testFile, t).content;
 		try {
 			let t = await o(a, {
 				path: n.testFile,
@@ -24714,7 +24714,7 @@ async function u_(e) {
 			mechanism: e,
 			...l ? { templateId: l } : {}
 		};
-	}, u = i ? Uu(i) : null, d = await l("matchConsumableTemplate", u && r.symbol ? u.body.replace(/SYM/g, r.symbol) : null, u?.id);
+	}, u = i ? qu(i) : null, d = await l("matchConsumableTemplate", u && r.symbol ? u.body.replace(/SYM/g, r.symbol) : null, u?.id);
 	if (d) return d;
 	let f = Yl({
 		...r,
@@ -25399,7 +25399,7 @@ async function Pv(e) {
 			}), ne.set(n, i);
 		}
 	}, j = pv(), re = /* @__PURE__ */ new Map(), ie = [...new Set(e.priorDroppedCaseNames ?? [])].filter(Boolean);
-	ie.length && w.push(qu(ie.length));
+	ie.length && w.push(Zu(ie.length));
 	let ae = {
 		cases: 0,
 		filled: 0
@@ -25471,9 +25471,9 @@ async function Pv(e) {
 			passesPerFeature: { ...i.passesPerFeature },
 			elapsedMs: Date.now() - n
 		}));
-	}, R = (e, t, n, r) => (L(e, t, n.logLine), i.superbufferDraws++, r === "test-rha" && i.testRhaSuperbufferAssemblies++, Ol(n)), z = new Vf(), B = /* @__PURE__ */ new Map(), V = /* @__PURE__ */ new Map(), pe = {
+	}, R = (e, t, n, r) => (L(e, t, n.logLine), i.superbufferDraws++, r === "test-rha" && i.testRhaSuperbufferAssemblies++, Ol(n)), z = new Gf(), B = /* @__PURE__ */ new Map(), V = /* @__PURE__ */ new Map(), pe = {
 		reading: null,
-		health: mp(),
+		health: vp(),
 		cache: /* @__PURE__ */ new Map(),
 		lastSyntheticStep: 0
 	}, me = (e, t, n) => {
@@ -25490,15 +25490,15 @@ async function Pv(e) {
 		if (a.length <= 1) return null;
 		if (pe.lastSyntheticStep > 0 && !H(a, pe.lastSyntheticStep)) {
 			i.watcherSyntheses++, i.watcherWorldStaleSkips++;
-			let e = Xf({
+			let e = ep({
 				epoch: t,
 				rows: a,
 				artifact: r,
 				featureId: n
 			});
-			return L(t, n, `watcher synthesis @ ${t}${n ? `/${n}` : ""}: skipped — no world advancement since node ${pe.lastSyntheticStep} (deterministic corpse cache carries failure evidence)`), tp(e, pe.reading);
+			return L(t, n, `watcher synthesis @ ${t}${n ? `/${n}` : ""}: skipped — no world advancement since node ${pe.lastSyntheticStep} (deterministic corpse cache carries failure evidence)`), ap(e, pe.reading);
 		}
-		let o = Xf({
+		let o = ep({
 			epoch: t,
 			rows: a,
 			artifact: r,
@@ -25506,41 +25506,41 @@ async function Pv(e) {
 		});
 		i.watcherSyntheses++;
 		let s = me(t, n, o), c = pe.cache.get(s);
-		if (c !== void 0) return i.watcherCacheHits++, pe.lastSyntheticStep = a[a.length - 1]?.step ?? pe.lastSyntheticStep, L(t, n, `watcher synthesis @ ${t}${n ? `/${n}` : ""}: digest unchanged since node ${o.nodes} — reading reused (advisory)`), tp(o, c);
+		if (c !== void 0) return i.watcherCacheHits++, pe.lastSyntheticStep = a[a.length - 1]?.step ?? pe.lastSyntheticStep, L(t, n, `watcher synthesis @ ${t}${n ? `/${n}` : ""}: digest unchanged since node ${o.nodes} — reading reused (advisory)`), ap(o, c);
 		i.watcherCacheMisses++;
 		let l = e.llm.watchEpoch?.bind(e.llm), u = "no-engine", d;
 		if (typeof l == "function") try {
-			let e = ep(await l($f(o)));
-			i.watcherReadings++, _p(pe.health), e ? (pe.reading = e, pe.cache.set(s, e), pe.lastSyntheticStep = a[a.length - 1]?.step ?? pe.lastSyntheticStep, i.watcherObservations += e.idioms.length + e.tropes.length + e.schemes.length, u = "read", z.recordNode({
+			let e = ip(await l(rp(o)));
+			i.watcherReadings++, xp(pe.health), e ? (pe.reading = e, pe.cache.set(s, e), pe.lastSyntheticStep = a[a.length - 1]?.step ?? pe.lastSyntheticStep, i.watcherObservations += e.idioms.length + e.tropes.length + e.schemes.length, u = "read", z.recordNode({
 				type: "lesson",
 				status: "info",
 				summary: `watcher @ ${t}${n ? `/${n}` : ""} (advisory): ${e.union || `${e.idioms.length} idioms, ${e.tropes.length} tropes`}`
 			})) : u = "unreadable";
 		} catch (e) {
-			gp(pe.health, e), d = vp(pe.health), i.watcherEngineFailures++, u = "engine-failed", z.recordNode({
+			bp(pe.health, e), d = Sp(pe.health), i.watcherEngineFailures++, u = "engine-failed", z.recordNode({
 				type: "lesson",
 				status: "fail",
 				summary: `watcher engine threw @ ${t}${n ? `/${n}` : ""}: ${d}`
 			});
 		}
-		return L(t, n, np(o, pe.reading, u, d)), tp(o, pe.reading);
-	}, W = new cp(e.observations ?? []), G = mp(), _e = 0, ve = async (t, n) => {
+		return L(t, n, op(o, pe.reading, u, d)), ap(o, pe.reading);
+	}, W = new fp(e.observations ?? []), G = vp(), _e = 0, ve = async (t, n) => {
 		let r = e.llm.observe?.bind(e.llm);
-		if (typeof r != "function" || !t.length) return fp(W);
+		if (typeof r != "function" || !t.length) return gp(W);
 		let a = z.allRows();
-		if (_e > 0 && !H(a, _e)) return i.observatoryPollsSkipped++, L("rha", null, `observatory: polls skipped — world unchanged since node ${_e}`), fp(W);
-		let o = ap(t), s = op(o), c = (/* @__PURE__ */ new Date()).toISOString(), l = 0, u = 0, d = 0, f;
-		for (let e of lp) {
+		if (_e > 0 && !H(a, _e)) return i.observatoryPollsSkipped++, L("rha", null, `observatory: polls skipped — world unchanged since node ${_e}`), gp(W);
+		let o = lp(t), s = up(o), c = (/* @__PURE__ */ new Date()).toISOString(), l = 0, u = 0, d = 0, f;
+		for (let e of pp) {
 			le();
 			try {
-				let t = await r(up(e, s, n), e.system);
-				d++, i.observationPolls++, _p(G);
-				for (let n of dp(t)) {
+				let t = await r(mp(e, s, n), e.system);
+				d++, i.observationPolls++, xp(G);
+				for (let n of hp(t)) {
 					let t = o.declarations.filter((e) => e.symbol === n.subject || e.path === n.subject).slice(0, 2).map((e) => `${e.path}: ${e.kind} ${e.symbol}`);
 					W.append(e.kind, n.subject, n.claim, t, c) ? (l++, i.observationsNew++) : (u++, i.observationsCorroborated++);
 				}
 			} catch (t) {
-				gp(G, t), f = vp(G), i.observatoryEngineFailures++, z.recordNode({
+				bp(G, t), f = Sp(G), i.observatoryEngineFailures++, z.recordNode({
 					type: "lesson",
 					status: "fail",
 					summary: `observatory poll "${e.kind}" threw: ${f}`
@@ -25552,10 +25552,10 @@ async function Pv(e) {
 				let e = z.allRows();
 				_e = e[e.length - 1]?.step ?? _e;
 			}
-			L("rha", null, pp(d, l, u, W.size, f));
+			L("rha", null, _p(d, l, u, W.size, f));
 			for (let t of W.all().slice(0, 3)) e.onObservation?.(t);
 		}
-		return fp(W);
+		return gp(W);
 	}, ye = [], be = /* @__PURE__ */ new Set(), xe = new Set(e.metaSb?.corpseHashes ?? []), Se = /* @__PURE__ */ new Map(), Ce = (e, t, n) => {
 		i.corpseRejections++;
 		let r = (Se.get(n) ?? 0) + 1;
@@ -25638,8 +25638,8 @@ async function Pv(e) {
 	}
 	L("gate", null, J.length ? `spec gate exhausted with ${J.length} unresolved problems` : "spec gate clean");
 	{
-		let t = await Lu(Iu(q));
-		De("encode", null, [Ru(t, zu(t, e.priorSpecHashes))]);
+		let t = await Vu(Bu(q));
+		De("encode", null, [Hu(t, Uu(t, e.priorSpecHashes))]);
 	}
 	let je = h(q.features);
 	i.featuresTotal = je.length;
@@ -25722,7 +25722,7 @@ async function Pv(e) {
 		onLesson: Be
 	};
 	let Ve = async (n, r) => {
-		let o = null, s, l = /* @__PURE__ */ new Map(), u = /* @__PURE__ */ new Map(), d = /* @__PURE__ */ new Map(), f = uu(q, n), m = du(f, n);
+		let o = null, s, l = /* @__PURE__ */ new Map(), u = /* @__PURE__ */ new Map(), d = /* @__PURE__ */ new Map(), f = mu(q, n), m = hu(f, n);
 		f = m.plan, m.injected && L("ir", n.id, `plan: injected class-anchor case "${m.injected.name}" (from owned stub)`);
 		let h = [];
 		for (let e of f.cases) {
@@ -25755,10 +25755,10 @@ async function Pv(e) {
 		let _ = s_(f, n.edgeCases);
 		i.templatedCases += _.templated, L("ir", n.id, `plan: ${f.cases.length} cases (${_.templated} substrate-templated, ${_.holes.length} model draws)`);
 		for (let e of _.events) L("ir", n.id, e);
-		if (Wu(_.holes, n.edgeCases) >= 1) {
+		if (Ju(_.holes, n.edgeCases) >= 1) {
 			let e = [], t = [];
 			for (let r of _.holes) {
-				let a = r.symbol ? Uu(r) : null, o = a && r.symbol ? a.body.replace(/SYM/g, r.symbol) : "";
+				let a = r.symbol ? qu(r) : null, o = a && r.symbol ? a.body.replace(/SYM/g, r.symbol) : "";
 				a && r.symbol && Ah(o) ? (e.push({
 					name: r.name,
 					kind: r.kind,
@@ -25776,8 +25776,8 @@ async function Pv(e) {
 				templated: _.templated + e.length,
 				holes: t
 			});
-			let r = Wu(t, n.edgeCases);
-			r >= 1 && De("ir", n.id, [Vu(r)]);
+			let r = Ju(t, n.edgeCases);
+			r >= 1 && De("ir", n.id, [Gu(r)]);
 		}
 		for (let t of f.cases) p.push({
 			caseName: t.name,
@@ -25794,14 +25794,14 @@ async function Pv(e) {
 				symbols: [...e.symbols]
 			})),
 			cases: _.cases.map((e) => ({ ...e }))
-		}, b = pu(f, n), x = J_(n, je), S = 0;
+		}, b = _u(f, n), x = J_(n, je), S = 0;
 		for (; S < x;) {
 			if (S++, S > 1) {
-				let e = du(uu(q, n), n), t = e.plan.cases.filter((t) => h.some((e) => e.name === t.name) || t.name === e.injected?.name), r = {
+				let e = hu(mu(q, n), n), t = e.plan.cases.filter((t) => h.some((e) => e.name === t.name) || t.name === e.injected?.name), r = {
 					...e.plan,
 					cases: t
 				}, a = s_(r, n.edgeCases), o = Math.max(0, a.templated - _.templated);
-				i.templatedCases += o, f = r, _ = a, b = pu(f, n);
+				i.templatedCases += o, f = r, _ = a, b = _u(f, n);
 				for (let e of a.cases) v.cases.some((t) => pg(t.name, e.name)) || v.cases.push({ ...e });
 				L("ir", n.id, X_(r.cases.length, a.templated));
 			}
@@ -25880,7 +25880,7 @@ async function Pv(e) {
 				let f = null;
 				if (t.grammarEnabled) {
 					let e = o[0], t = e?.symbol ?? n.exports[0]?.symbol;
-					e && t && (f = Cf(Sf({
+					e && t && (f = Df(Ef({
 						name: e.name,
 						kind: e.kind,
 						license: e.license
@@ -25894,7 +25894,7 @@ async function Pv(e) {
 						e.symbol ? `Symbol under test: ${e.symbol}` : "",
 						e.signature ? `Signature: ${e.signature.name}(${e.signature.params.map((e) => `${e.name}: ${e.type}`).join(", ")}): ${e.signature.returnType}` : "",
 						e.source === "edge" ? `Edge text (license): ${e.license}` : "",
-						f ? wf(f) : "",
+						f ? Of(f) : "",
 						s ? [
 							I_,
 							"The frame already exists — do not repeat it:",
@@ -25949,10 +25949,10 @@ async function Pv(e) {
 							}
 							let d = !1;
 							if (f) {
-								let e = Tf(u, f);
+								let e = kf(u, f);
 								e && (u = e.body, d = !0);
 							}
-							let p = jd([{
+							let p = Fd([{
 								name: l.name,
 								body: u
 							}])[0];
@@ -25960,7 +25960,7 @@ async function Pv(e) {
 								let t = Hh(u, p.error);
 								t && (u = t.body, i.mechanicalFixes++, e.onLesson?.(yg(`ir-syntax|${t.token}`, p.error, `${t.via} repair of case body (${t.token})`)), L("ir", n.id, `case "${l.name}" healed via ${t.via} (${t.token}, 0 tok)`));
 							}
-							let m = fu(u, b), h = Ah(u);
+							let m = gu(u, b), h = Ah(u);
 							if (m.length || !h) {
 								y++;
 								let e = m.length ? `surface-conformance: ${m[0].slice(0, 80)}` : "accept-body: predicate rejected body";
@@ -25986,11 +25986,11 @@ async function Pv(e) {
 							label: `${_}/${o.length} passing`
 						});
 						{
-							let e = g.cases.map((e) => e.body ?? "").join("\n"), t = rf(o.map((e, t) => ({
+							let e = g.cases.map((e) => e.body ?? "").join("\n"), t = cf(o.map((e, t) => ({
 								path: `${n.testFile}#${e.name}`,
 								content: g.cases[t]?.body ?? ""
-							}))), r = of(t, be, xe);
-							r && (Ce("ir", n.id, o[0]?.name ?? n.id), L("ir", n.id, sf(`fill|${o[0]?.name ?? n.id}`, r))), be.add(t), K({
+							}))), r = uf(t, be, xe);
+							r && (Ce("ir", n.id, o[0]?.name ?? n.id), L("ir", n.id, df(`fill|${o[0]?.name ?? n.id}`, r))), be.add(t), K({
 								classKey: `fill|${o[0]?.kind ?? "behavior"}`,
 								layer: "fill",
 								temp: u,
@@ -26024,7 +26024,7 @@ async function Pv(e) {
 							}
 						}
 						if (L("ir", n.id, uv(t)), t.picked.score > 0) {
-							for (let e of t.picked.value) v.cases.some((t) => pg(t.name, e.name)) || (v.cases.push(e), L("ir", n.id, `case "${e.name}" filled by model`), f && a.has(e.body) && (i.grammarConformant++, L("ir", n.id, Ef(e.name, f.invariant))));
+							for (let e of t.picked.value) v.cases.some((t) => pg(t.name, e.name)) || (v.cases.push(e), L("ir", n.id, `case "${e.name}" filled by model`), f && a.has(e.body) && (i.grammarConformant++, L("ir", n.id, Af(e.name, f.invariant))));
 							{
 								let e = r.filter((e) => e !== t.picked).sort((e, t) => t.score - e.score || e.temp - t.temp);
 								for (let t of o) if (!v.cases.some((e) => pg(e.name, t.name))) for (let r of e) {
@@ -26047,7 +26047,7 @@ async function Pv(e) {
 										body: ""
 									}, e.symbol)
 								});
-								if (t && Ah(t) && !fu(t, b).length) {
+								if (t && Ah(t) && !gu(t, b).length) {
 									v.cases.push({
 										name: e.name,
 										kind: e.kind,
@@ -26123,11 +26123,11 @@ async function Pv(e) {
 						if (!t) continue;
 						let r = e.body, a = mg(r);
 						if (a.unwrapped && (r = a.body, i.mechanicalFixes++), !Ah(r)) {
-							let e = Od(r);
+							let e = Md(r);
 							e && (J.push(`${n.id}: case "${t.name}" dropped — ${e} (coverage reduced)`), L("ir", n.id, `case "${t.name}" dropped — ${e} (coverage reduced)`), w.add(t.name));
 							continue;
 						}
-						fu(r, b).length || w.has(t.name) || (v.cases.push({
+						gu(r, b).length || w.has(t.name) || (v.cases.push({
 							...e,
 							name: t.name,
 							kind: t.kind,
@@ -26135,7 +26135,7 @@ async function Pv(e) {
 						}), w.add(t.name));
 					}
 					if (r.parts.imports.length && (v.imports = f.imports), !f.cases.some((e) => !w.has(e.name))) break;
-				} else if (r.content && !C(r.content).length && !Ad(r.content)) {
+				} else if (r.content && !C(r.content).length && !Pd(r.content)) {
 					E = r.content;
 					break;
 				}
@@ -26153,7 +26153,7 @@ async function Pv(e) {
 					reason: "born-red vacuous suite"
 				};
 			}
-			let t = Np(E, n.testFile, q);
+			let t = Lp(E, n.testFile, q);
 			E = t.content, t.injected.length && (L("ir", n.id, `suite scaffold-wire: injected ${t.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += t.injected.length, i.deterministicEditsOutsideSubstrate += t.injected.length);
 			let r = await Le(n, E, "fixture-fallback");
 			if (r.status === "rejected") {
@@ -26165,7 +26165,7 @@ async function Pv(e) {
 			}
 			return e.runSuite ? L("ir", n.id, "fixture-fallback freeze accepted (case-cert bypassed — no canonical IRParts)") : L("ir", n.id, "fixture-fallback freeze uncertified: no runSuite host (case cert skipped, parse gate ran)"), (He.get(n.id) ?? 1) <= 1 && !c.has(n.id) && i.featuresFrozenWithoutRedraw++, L("ir", n.id, `frozen suite ${n.testFile} (fixture fallback; ${f.cases.length} planned)`), { status: "frozen" };
 		}
-		let ee = jd(v.cases);
+		let ee = Fd(v.cases);
 		if (ee.length) {
 			L("ir", n.id, `syntax — ${ee.length} broken case(s) pinpointed`);
 			for (let t of ee) {
@@ -26177,13 +26177,13 @@ async function Pv(e) {
 					body: a.body
 				}, i.mechanicalFixes++, e.onLesson?.(yg(`ir-syntax|${a.token}`, t.error, `${a.via} repair of case body (${a.token})`)), L("ir", n.id, `case "${t.name}" healed via ${a.via} (${a.token}, 0 tok)`));
 			}
-			if (ee = jd(v.cases), ee.length) {
+			if (ee = Fd(v.cases), ee.length) {
 				for (let e of ee) {
 					let t = v.cases.find((t) => pg(t.name, e.name))?.body ?? "";
 					if (Qm(e.error) || !t.trim()) {
 						if (Gl(e.name)) {
 							let t = Kl(e.name), r = v.cases.findIndex((t) => pg(t.name, e.name));
-							if (r >= 0 && Ah(t) && !fu(t, b).length) {
+							if (r >= 0 && Ah(t) && !gu(t, b).length) {
 								v.cases[r] = {
 									...v.cases[r],
 									body: t,
@@ -26209,7 +26209,7 @@ async function Pv(e) {
 					});
 					if (j = a.state, a.pushed) L("ir", n.id, `case "${e.name}" deferred to failure stack (instance ${a.pushed.instance}/3)`);
 					else {
-						let r = Fu(e.error, t);
+						let r = zu(e.error, t);
 						J.push(`${n.id}: case "${e.name}" ${r} (coverage reduced)`), L("ir", n.id, `case "${e.name}" ${r} (coverage reduced)`);
 					}
 				}
@@ -26269,7 +26269,7 @@ async function Pv(e) {
 						let d = u.cases[0]?.body ?? "", f = jv(s, d, i, a.caseName, (e) => L("ir", n.id, e));
 						if (f.rejected) continue;
 						d = f.body;
-						let p = jd([{
+						let p = Fd([{
 							name: o.name,
 							body: d
 						}])[0];
@@ -26278,10 +26278,10 @@ async function Pv(e) {
 							e && (d = e.body, i.mechanicalFixes++);
 						}
 						let m = v.cases.findIndex((e) => pg(e.name, a.caseName));
-						if (m >= 0 && Ah(d) && !jd([{
+						if (m >= 0 && Ah(d) && !Fd([{
 							name: o.name,
 							body: d
-						}]).length && !fu(d, b).length) v.cases[m] = {
+						}]).length && !gu(d, b).length) v.cases[m] = {
 							...v.cases[m],
 							body: d
 						}, L("ir", n.id, `case "${a.caseName}" warm-repaired from failure stack`);
@@ -26306,7 +26306,7 @@ async function Pv(e) {
 						};
 					}
 				}
-				if (ee = jd(v.cases), ee.length) {
+				if (ee = Fd(v.cases), ee.length) {
 					let e = new Set(ee.map((e) => e.name));
 					v = {
 						...v,
@@ -26338,23 +26338,23 @@ async function Pv(e) {
 				reason: `fill exhaustion (cycles=${S}, floor=${x}, metaloop=${r})`
 			};
 		}
-		let te = O(n, v.imports, v.cases), ne = C(te), D = ne.length ? null : Ad(te);
+		let te = O(n, v.imports, v.cases), ne = C(te), D = ne.length ? null : Pd(te);
 		if (!ne.length && !D) {
-			let e = v.cases.filter((e) => Od(e.body));
+			let e = v.cases.filter((e) => Md(e.body));
 			if (e.length) {
 				for (let t of e) {
-					let e = Od(t.body);
+					let e = Md(t.body);
 					J.push(`${n.id}: case "${t.name}" dropped — ${e} (coverage reduced)`), L("ir", n.id, `case "${t.name}" dropped — ${e} (coverage reduced)`);
 				}
 				v = {
 					imports: v.imports,
-					cases: v.cases.filter((e) => !Od(e.body))
+					cases: v.cases.filter((e) => !Md(e.body))
 				}, te = O(n, v.imports, v.cases), v.cases.length || (D = "dynamic-eval: all cases rejected (runtime code synthesis)");
 			}
 		}
 		if (!ne.length && D) {
 			let e = $g(te, D);
-			e && !Ad(e.content) && (te = e.content, D = null, i.mechanicalFixes++, L("ir", n.id, `pre-freeze delimiter oracle heal (${e.classKey}, ${e.edits} edit${e.edits === 1 ? "" : "s"}, 0 tok)`));
+			e && !Pd(e.content) && (te = e.content, D = null, i.mechanicalFixes++, L("ir", n.id, `pre-freeze delimiter oracle heal (${e.classKey}, ${e.edits} edit${e.edits === 1 ? "" : "s"}, 0 tok)`));
 		}
 		if (ne.length || D) {
 			let e = K_({
@@ -26378,7 +26378,7 @@ async function Pv(e) {
 			}))
 		};
 		{
-			let e = Np(o, n.testFile, q);
+			let e = Lp(o, n.testFile, q);
 			e.injected.length && (o = e.content, L("ir", n.id, `suite scaffold-wire: injected ${e.injected.map((e) => e.symbol).join(", ")} (0 tok)`), i.mechanicalFixes += e.injected.length, i.deterministicEditsOutsideSubstrate += e.injected.length);
 		}
 		if (e.runSuite && s.cases.length > 0) {
@@ -26400,7 +26400,7 @@ async function Pv(e) {
 						status: "deferred",
 						reason: "all cases stub-derived-throw dropped at born-red"
 					};
-					o = Np(O(n, s.imports, s.cases), n.testFile, q).content, a = await e.runSuite(r, {
+					o = Lp(O(n, s.imports, s.cases), n.testFile, q).content, a = await e.runSuite(r, {
 						path: n.testFile,
 						content: o
 					}), c = Yp(a);
@@ -26446,7 +26446,7 @@ async function Pv(e) {
 						t && (s = {
 							imports: s.imports,
 							cases: l
-						}, o = Np(O(n, s.imports, s.cases), n.testFile, q).content, te = o, a = await e.runSuite(r, {
+						}, o = Lp(O(n, s.imports, s.cases), n.testFile, q).content, te = o, a = await e.runSuite(r, {
 							path: n.testFile,
 							content: o
 						}), c = Yp(a));
@@ -26515,14 +26515,14 @@ async function Pv(e) {
 									clade: e.clade
 								} : e;
 							}), m = O(n, s.imports, u);
-							if (C(m).length || Ad(m)) {
+							if (C(m).length || Pd(m)) {
 								L("ir", n.id, `born-red surgery try ${l + 1}/${iv.length}: invalid suite — discarded`);
 								continue;
 							}
 							s = {
 								imports: s.imports,
 								cases: u
-							}, o = Np(m, n.testFile, q).content, te = o, i.irSurgeries++, a = await e.runSuite(r, {
+							}, o = Lp(m, n.testFile, q).content, te = o, i.irSurgeries++, a = await e.runSuite(r, {
 								path: n.testFile,
 								content: o
 							}), c = Yp(a), !Xp(a) && l < iv.length - 1 && L("ir", n.id, `born-red surgery try ${l + 1}/${iv.length}: still vacuous — retrying hotter`);
@@ -26538,8 +26538,8 @@ async function Pv(e) {
 					let u = s.cases.filter((e) => Qp(e.body)), d = {
 						imports: s.imports,
 						cases: [l, ...u]
-					}, f = Np(O(n, d.imports, d.cases), n.testFile, q).content;
-					if (!C(f).length && !Ad(f)) {
+					}, f = Lp(O(n, d.imports, d.cases), n.testFile, q).content;
+					if (!C(f).length && !Pd(f)) {
 						let p = await e.runSuite(r, {
 							path: n.testFile,
 							content: f
@@ -26678,7 +26678,7 @@ async function Pv(e) {
 									...e,
 									body: S
 								} : e)
-							}, o = Np(O(n, s.imports, s.cases), n.testFile, q).content, L("ir", n.id, `test-rha: draft accepted (${_})`), a = await e.runSuite(r, {
+							}, o = Lp(O(n, s.imports, s.cases), n.testFile, q).content, L("ir", n.id, `test-rha: draft accepted (${_})`), a = await e.runSuite(r, {
 								path: n.testFile,
 								content: o
 							}), c = Yp(a), d = u(), !d.some((e) => f(e.caseName)?.name === h.name)) {
@@ -26709,7 +26709,7 @@ async function Pv(e) {
 						status: "deferred",
 						reason: "all cases sick-red at freeze"
 					};
-					o = Np(O(n, s.imports, s.cases), n.testFile, q).content, a = await e.runSuite(r, {
+					o = Lp(O(n, s.imports, s.cases), n.testFile, q).content, a = await e.runSuite(r, {
 						path: n.testFile,
 						content: o
 					}), c = Yp(a);
@@ -26760,7 +26760,7 @@ async function Pv(e) {
 					status: "deferred",
 					reason: "all cases rejected-vacuous — no observable contract"
 				};
-				o = Np(O(n, s.imports, s.cases), n.testFile, q).content;
+				o = Lp(O(n, s.imports, s.cases), n.testFile, q).content;
 			}
 			if (!t || t.status === "rejected") {
 				let e = (t?.report.rejectionReasons ?? ["unknown rejection"])[0] ?? "commitFrozenSuite refused freeze";
@@ -26941,34 +26941,34 @@ async function Pv(e) {
 			t.shellLock && (l = l.map((t) => {
 				let r = n.stubs.find((e) => e.path === t.path);
 				if (!r) return t;
-				let a = Of(r);
+				let a = Mf(r);
 				if (!a) return t;
-				let o = Pf(a, t.content);
-				return o.missing.length ? (i.shellLockFallbacks++, L("build", n.id, Lf(t.path, o.missing))) : (i.shellLockApplied++, L("build", n.id, If(t.path, a.slots.length))), o.dropped.length && (i.mechanicalFixes += o.dropped.length, i.deterministicEditsOutsideSubstrate += o.dropped.length, L("build", n.id, Ff(t.path, o.dropped)), e.onLesson?.(yg("shell-lock|unbalanced-decl", `unbalanced top-level declaration(s): ${o.dropped.join(", ")}`, "shell-lock frame excluded the declaration before it could poison the program"))), {
+				let o = Rf(a, t.content);
+				return o.missing.length ? (i.shellLockFallbacks++, L("build", n.id, Vf(t.path, o.missing))) : (i.shellLockApplied++, L("build", n.id, Bf(t.path, a.slots.length))), o.dropped.length && (i.mechanicalFixes += o.dropped.length, i.deterministicEditsOutsideSubstrate += o.dropped.length, L("build", n.id, zf(t.path, o.dropped)), e.onLesson?.(yg("shell-lock|unbalanced-decl", `unbalanced top-level declaration(s): ${o.dropped.join(", ")}`, "shell-lock frame excluded the declaration before it could poison the program"))), {
 					...t,
 					content: o.content
 				};
 			}));
 			let f = _(l, n);
 			f.length && L("build", n.id, `boundary violations dropped: ${f.join("; ")}`);
-			let p = l.filter((e) => n.files.includes(e.path)), m = Xe.files(), h = await dd(p, m, "build");
+			let p = l.filter((e) => n.files.includes(e.path)), m = Xe.files(), h = await hd(p, m, "build");
 			h.gateUnavailable && Ee("build", n.id);
 			for (let e of h.rejected) L("build", n.id, `build draw rejected: ${e.reason} in ${e.path}`);
 			let g = 0;
 			for (let t of h.ok) {
-				let r = t, a = [...m.filter((e) => e.path !== r.path), r], o = await Ed(r, a);
+				let r = t, a = [...m.filter((e) => e.path !== r.path), r], o = await Ad(r, a);
 				if (o.ok && o.gateUnavailable && we("build", n.id), !o.ok && /Invalid regular expression/i.test(o.message)) {
 					let e = $g(r.content, o.message);
 					if (e) {
 						let t = {
 							...r,
 							content: e.content
-						}, a = await Ed(t, [...m.filter((e) => e.path !== t.path), t]);
+						}, a = await Ad(t, [...m.filter((e) => e.path !== t.path), t]);
 						a.ok && (L("build", n.id, `program-parse healed via delimiterOracle (${e.classKey}, 0 tok)`), i.regexLiteralGateHeals++, i.mechanicalFixes++, r = t, o = a, o.gateUnavailable && we("build", n.id));
 					}
 				}
 				if (!o.ok) {
-					i.parsePoisonIncidents++, L("build", n.id, o.event), e.onLesson?.(yg(Dd(r.path, o.message), o.message, "program-parse rejection — incumbent kept"));
+					i.parsePoisonIncidents++, L("build", n.id, o.event), e.onLesson?.(yg(jd(r.path, o.message), o.message, "program-parse rejection — incumbent kept"));
 					continue;
 				}
 				Xe.commitWrites({
@@ -27036,9 +27036,9 @@ async function Pv(e) {
 			i.classifyAttempts++, a.stratum !== "catalog-drift" && i.classifyCataloged++;
 			let o = "crash" in t && !!t.crash;
 			if (o && !a.detail.file) {
-				let i = ud(at());
+				let i = md(at());
 				i.length === 1 && (a.detail.file = i[0].path, a.kind = "transpile", a.classKey = `transpile|${i[0].path}`);
-				let o = Kd(at(), {
+				let o = Xd(at(), {
 					path: e.testFile,
 					content: n
 				}, t.message);
@@ -27047,8 +27047,8 @@ async function Pv(e) {
 					let i = {
 						path: e.testFile,
 						content: n
-					}, s = at(), c = ju(s, i), l = !Mu(t.message), u = l ? [] : Zd(s, i), d = !l && r.has(c) ? c : void 0;
-					!l && !d && r.add(c), De("rha", e.id, Nu({
+					}, s = at(), c = Fu(s, i), l = !Iu(t.message), u = l ? [] : tf(s, i), d = !l && r.has(c) ? c : void 0;
+					!l && !d && r.add(c), De("rha", e.id, Lu({
 						miss: o.miss,
 						crashMessage: t.message,
 						seams: d ? [] : u,
@@ -27056,7 +27056,7 @@ async function Pv(e) {
 						suppressSeams: l,
 						seamRefHash: d
 					}));
-					let f = Xd(s, i, t.message, null);
+					let f = ef(s, i, t.message, null);
 					f && (L("rha", e.id, f.event), f.pair && (a.detail.file = f.pair[0]));
 				}
 			}
@@ -27100,7 +27100,7 @@ async function Pv(e) {
 			let a = {
 				path: n,
 				content: r
-			}, o = Xd(at(), a, i, $g);
+			}, o = ef(at(), a, i, $g);
 			if (!o || (L("rha", t, o.event), !o.fixes || !o.fixes.length)) return !1;
 			let s = `boundary-fault|${o.pair ? o.pair.join("⨝") : ""}`;
 			return await u(o.fixes.map((e) => ({
@@ -27141,7 +27141,7 @@ async function Pv(e) {
 			if (!c.crashed) return !1;
 			let l = th("__suite__", c.crashed);
 			if (!l.detail.file) {
-				let e = Kd(at(), {
+				let e = Xd(at(), {
 					path: o.testFile,
 					content: s
 				}, c.crashed);
@@ -27150,8 +27150,8 @@ async function Pv(e) {
 					let n = {
 						path: o.testFile,
 						content: s
-					}, i = at(), a = ju(i, n), l = !Mu(c.crashed), u = l ? [] : Zd(i, n), f = !l && r.has(a) ? a : void 0;
-					if (!l && !f && r.add(a), De("rha", null, Nu({
+					}, i = at(), a = Fu(i, n), l = !Iu(c.crashed), u = l ? [] : tf(i, n), f = !l && r.has(a) ? a : void 0;
+					if (!l && !f && r.add(a), De("rha", null, Lu({
 						miss: e.miss,
 						crashMessage: c.crashed,
 						seams: f ? [] : u,
@@ -27216,13 +27216,13 @@ async function Pv(e) {
 				}]);
 				let t = !1;
 				if (l.kind === "duplicate-decl") {
-					let n = Wd(e);
+					let n = Jd(e);
 					n && /has already been declared/i.test(n) && (t = !0);
-					for (let n of g) if (n.path !== o.testFile && Id(Pd(e, n.path))) {
+					for (let n of g) if (n.path !== o.testFile && Bd(Rd(e, n.path))) {
 						t = !0;
 						break;
 					}
-				} else for (let n of g) if (n.path !== o.testFile && Id(Pd(e, n.path))) {
+				} else for (let n of g) if (n.path !== o.testFile && Bd(Rd(e, n.path))) {
 					t = !0;
 					break;
 				}
@@ -27295,9 +27295,9 @@ async function Pv(e) {
 											path: e.path,
 											content: n.content
 										} : e;
-									}), r = Wd(e);
+									}), r = Jd(e);
 									r && /has already been declared/i.test(r) && (n = !1);
-									for (let r of t) if (Id(Pd(e, r.path))) {
+									for (let r of t) if (Bd(Rd(e, r.path))) {
 										n = !1;
 										break;
 									}
@@ -27449,14 +27449,14 @@ async function Pv(e) {
 				let a = _(t, r);
 				a.length && L("rha", r.id, `boundary violations dropped: ${a.join("; ")}`);
 				let o = t.filter((e) => r.files.includes(e.path)), s = async (t, n) => {
-					let a = t, o = [...n.filter((e) => e.path !== a.path), a], s = await Ed(a, o);
+					let a = t, o = [...n.filter((e) => e.path !== a.path), a], s = await Ad(a, o);
 					if (s.ok && s.gateUnavailable && we("rha", r.id), !s.ok && /Invalid regular expression/i.test(s.message)) {
 						let e = $g(a.content, s.message);
 						if (e) {
 							let t = {
 								...a,
 								content: e.content
-							}, o = await Ed(t, [...n.filter((e) => e.path !== t.path), t]);
+							}, o = await Ad(t, [...n.filter((e) => e.path !== t.path), t]);
 							o.ok && (L("rha", r.id, `program-parse healed via delimiterOracle (${e.classKey}, 0 tok)`), i.regexLiteralGateHeals++, i.mechanicalFixes++, a = t, s = o, s.gateUnavailable && we("rha", r.id));
 						}
 					}
@@ -27465,7 +27465,7 @@ async function Pv(e) {
 						phase: "rha",
 						target: r.id,
 						kind: "rha-write"
-					}), $e([a.path]), a) : (i.parsePoisonIncidents++, L("rha", r.id, s.event), e.onLesson?.(yg(Dd(a.path, s.message), s.message, "program-parse rejection — incumbent kept")), null);
+					}), $e([a.path]), a) : (i.parsePoisonIncidents++, L("rha", r.id, s.event), e.onLesson?.(yg(jd(a.path, s.message), s.message, "program-parse rejection — incumbent kept")), null);
 				};
 				if (n?.vet) {
 					let e = at().filter((e) => !o.some((t) => t.path === e.path)), t = Tm(o, r.stubs), a = /* @__PURE__ */ new Set();
@@ -27473,7 +27473,7 @@ async function Pv(e) {
 						let t = `${e.path}\0${e.note}`;
 						a.has(t) || (a.add(t), L("rha", r.id, `export-conformance: ${e.note} (0 tok)`), i.mechanicalFixes++, i.deterministicEditsOutsideSubstrate++);
 					}
-					let c = t.files, { ok: l, rejected: u, gateUnavailable: d } = await dd(c, e);
+					let c = t.files, { ok: l, rejected: u, gateUnavailable: d } = await hd(c, e);
 					d && Ee("rha", r.id);
 					for (let e of u) L("rha", r.id, `${n.label ?? "draw"} rejected: ${e.reason} in ${e.path}`);
 					let f = u.length === 0, p = [];
@@ -27513,9 +27513,9 @@ async function Pv(e) {
 					let i = {
 						path: r.testFile,
 						content: h
-					}, a = ef(at(), i, t);
+					}, a = af(at(), i, t);
 					if (a && (L("rha", r.id, a.event), De("rha", r.id, [a.event]), a.set.length)) {
-						let o = tf([...at(), i], a.set, $g, t);
+						let o = of([...at(), i], a.set, $g, t);
 						if (o.length) return await u(o.map((e) => ({
 							...e,
 							classKey: `ddmin|${a.set.join("⨝")}`
@@ -27553,7 +27553,7 @@ async function Pv(e) {
 							}
 							if (Hm(t.kind)) {
 								if (!t.detail.file) {
-									let e = qd(at(), u, t.message);
+									let e = Zd(at(), u, t.message);
 									e && (t.detail.file = e);
 								}
 								if (!Gm(t, at(), u)) {
@@ -27583,13 +27583,13 @@ async function Pv(e) {
 							}]);
 							let n = !1;
 							if (t.kind === "duplicate-decl") {
-								let t = Wd(e);
+								let t = Jd(e);
 								t && /has already been declared/i.test(t) && (n = !0);
-								for (let t of a) if (Id(Pd(e, t.path))) {
+								for (let t of a) if (Bd(Rd(e, t.path))) {
 									n = !0;
 									break;
 								}
-							} else for (let t of a) if (Id(Pd(e, t.path))) {
+							} else for (let t of a) if (Bd(Rd(e, t.path))) {
 								n = !0;
 								break;
 							}
@@ -27642,7 +27642,7 @@ async function Pv(e) {
 					let _ = n[0]?.cls, b = (!!_?.detail.file && (_.detail.file === r.testFile || _.detail.file.replace(/\.(ts|js)$/, "") === r.testFile.replace(/\.(ts|js)$/, "")) || !!_?.detail.caseName) && (_.kind === "transpile" || _.kind === "regex-literal" || _.kind === "crash" || !!n[0]?.crash);
 					if (g && E < 2 && b) {
 						E++;
-						let a = jd(g.cases).map((e) => {
+						let a = Fd(g.cases).map((e) => {
 							let t = g.cases.find((t) => t.name === e.name);
 							return {
 								name: t.name,
@@ -27658,10 +27658,10 @@ async function Pv(e) {
 								errors: [n[0]?.message ?? "execution-position crash"]
 							}]);
 						}
-						if (a.length || (a = g.cases.filter((e) => Od(e.body)).map((e) => ({
+						if (a.length || (a = g.cases.filter((e) => Md(e.body)).map((e) => ({
 							name: e.name,
 							kind: e.kind,
-							errors: [Od(e.body)]
+							errors: [Md(e.body)]
 						}))), a.length) {
 							L("rha", r.id, `substrate: pinpointed ${a.length} unparseable case(s) — IR-side regeneration (impl untouched)`);
 							try {
@@ -27673,7 +27673,7 @@ async function Pv(e) {
 										body: t,
 										clade: e.clade ?? Yl(e)
 									}) : e;
-								}), o = a.filter((e) => jd(n.filter((t) => t.name === e.name)).length > 0);
+								}), o = a.filter((e) => Fd(n.filter((t) => t.name === e.name)).length > 0);
 								if (o.length) {
 									let a = Dv(o), s = o.length === 1 ? kv(t, r, o[0].name, o[0].kind) : null, c = s ? a.map((e) => ({
 										...e,
@@ -27724,7 +27724,7 @@ async function Pv(e) {
 												name: o[t].name,
 												kind: o[t].kind
 											} : e;
-										}), f = O(r, g.imports, d), p = !!Ad(f) || !!C(f).length, m = jd(d.filter((e) => o.some((t) => pg(t.name, e.name)))).length;
+										}), f = O(r, g.imports, d), p = !!Pd(f) || !!C(f).length, m = Fd(d.filter((e) => o.some((t) => pg(t.name, e.name)))).length;
 										l.push({
 											value: d,
 											temp: a,
@@ -27743,7 +27743,7 @@ async function Pv(e) {
 									cases: n
 								};
 								let s = O(r, g.imports, g.cases);
-								if (!C(s).length && !Ad(s)) {
+								if (!C(s).length && !Pd(s)) {
 									let e = await Ie(r, s, g, "ir-surgery: case-regen (parse)");
 									if (e && e.status === "rejected") L("rha", r.id, `IR-side case regeneration rejected by gateway: ${e.report.rejectionReasons[0] ?? "no reason"} — discarded`);
 									else {
@@ -27827,7 +27827,7 @@ async function Pv(e) {
 												kind: s[t].kind,
 												clade: e.clade
 											} : e;
-										}), f = O(r, g.imports, d), p = !!C(f).length || !!Ad(f);
+										}), f = O(r, g.imports, d), p = !!C(f).length || !!Pd(f);
 										l.push({
 											value: d,
 											temp: n,
@@ -27845,7 +27845,7 @@ async function Pv(e) {
 									imports: g.imports,
 									cases: o
 								};
-								let c = Np(O(r, g.imports, g.cases), r.testFile, q).content;
+								let c = Lp(O(r, g.imports, g.cases), r.testFile, q).content;
 								if (C(c).length) L("rha", r.id, "case surgery produced an invalid suite — discarded");
 								else {
 									let e = await Ie(r, c, g, "ir-surgery: broken-cases");
@@ -27899,17 +27899,17 @@ async function Pv(e) {
 						}
 					}
 					I && I === N && oe >= 2 && !ae.escalated && (ae = sv(ae), L("rha", r.id, cv(o, "spread widened")));
-					let we = pf({
+					let we = _f({
 						cls: D[0] ?? _ ?? null,
 						files: at(),
 						symbol: r.exports[0]?.symbol ?? null,
 						fallbackFile: r.files[0] ?? null
 					}), Te = null;
-					if (D[0] && hf(D[0].kind) && g) {
+					if (D[0] && yf(D[0].kind) && g) {
 						let e = g.cases.find((e) => j.some((t) => t.name === e.name || t.name.endsWith(`> ${e.name}`) || t.name.endsWith(`: ${e.name}`))), t = r.exports[0]?.file ?? r.files[0];
 						if (e && t) {
-							let n = _f(e.body, r.exports.map((e) => e.symbol));
-							Te = yf(await Vd(at(), t, n));
+							let n = xf(e.body, r.exports.map((e) => e.symbol));
+							Te = Cf(await Gd(at(), t, n));
 						}
 					}
 					let Ee = await U("rha", r.id, at());
@@ -27957,8 +27957,8 @@ async function Pv(e) {
 						ce.set(I, Oe + 1);
 						let t = Nv[Oe], s = Math.max(0, ne - n.length), l = j.map((e) => `${e.name}|${e.message.split("\n")[0] ?? ""}`).sort().join("~"), u = r.files.map((e) => Xe.get(e)).find((e) => e != null), d = Oe === 0 && !!u, f = null;
 						if (d && u) {
-							let e = Wf(r, g, ot(r)), t = [.../* @__PURE__ */ new Set([...j.map((e) => e.cls?.detail.symbol).filter((e) => !!e), ...r.exports.map((e) => e.symbol)])];
-							f = qf({
+							let e = Jf(r, g, ot(r)), t = [.../* @__PURE__ */ new Set([...j.map((e) => e.cls?.detail.symbol).filter((e) => !!e), ...r.exports.map((e) => e.symbol)])];
+							f = Zf({
 								schema: e,
 								source: u.content,
 								focusSymbols: t,
@@ -27977,7 +27977,7 @@ async function Pv(e) {
 									...j.map((e) => e.message.split("\n")[0] ?? ""),
 									...de.map((e) => `licensed intent addendum: ${e}`)
 								].filter(Boolean).join("\n")
-							}), i.nodeRepairDraws++, L("rha", r.id, Jf(u.path, f.whole, t));
+							}), i.nodeRepairDraws++, L("rha", r.id, Qf(u.path, f.whole, t));
 						}
 						let p = f ? f.text : [
 							"L2 procedure dossier — schema-guided interpretation. Execute the playbook below against the finding; do not ideate beyond it.",
@@ -28036,9 +28036,9 @@ async function Pv(e) {
 									attemptLabel: "pass",
 									purpose: `L2 procedure: ${I}`
 								})
-							}), u = rf(n.filter((e) => r.files.includes(e.path))), f = of(u, be, xe);
+							}), u = cf(n.filter((e) => r.files.includes(e.path))), f = uf(u, be, xe);
 							if (f) {
-								Ce("rha", r.id, I), i.fixesUnsuccessful++, L("rha", r.id, sf(I, f) + (Oe + 1 >= Nv.length ? " (L2 exhausted → L3 permutation next)" : "")), ae.escalated || (ae = sv(ae));
+								Ce("rha", r.id, I), i.fixesUnsuccessful++, L("rha", r.id, df(I, f) + (Oe + 1 >= Nv.length ? " (L2 exhausted → L3 permutation next)" : "")), ae.escalated || (ae = sv(ae));
 								return;
 							}
 							be.add(u), await me(n);
@@ -28106,7 +28106,7 @@ async function Pv(e) {
 							for (let t of g.cases) {
 								let i = j.find((e) => n(e.name, t.name));
 								if (!i || ue.has(t.name)) continue;
-								let a = bp({
+								let a = wp({
 									caseName: t.name,
 									expected: i.cls?.detail.expected ?? D[0].detail.expected,
 									feature: r,
@@ -28165,11 +28165,11 @@ async function Pv(e) {
 								}
 								if (d) {
 									let a = (/* @__PURE__ */ new Date()).toISOString();
-									d.source === "operator" ? i.judgmentOperator++ : i.judgmentLlm++, L("rha", r.id, wp(d, a));
+									d.source === "operator" ? i.judgmentOperator++ : i.judgmentLlm++, L("rha", r.id, Op(d, a));
 									let o = p.find((e) => e.featureId === r.id && e.caseName === n.name);
-									o && (o.license = `${o.license} → ${Cp(d.source, a)}`);
+									o && (o.license = `${o.license} → ${Dp(d.source, a)}`);
 									let s = async (e) => {
-										let t = Np(O(r, g.imports, e), r.testFile, q).content;
+										let t = Lp(O(r, g.imports, e), r.testFile, q).content;
 										if (C(t).length) return !1;
 										let n = {
 											imports: g.imports,
@@ -28221,7 +28221,7 @@ async function Pv(e) {
 													continue;
 												}
 												let f = d.body;
-												if (!f || !Ah(f) || jd([{
+												if (!f || !Ah(f) || Fd([{
 													name: n.name,
 													body: f
 												}]).length) {
@@ -28231,7 +28231,7 @@ async function Pv(e) {
 												let p = g.cases.map((e) => e.name === n.name ? {
 													...e,
 													body: f
-												} : e), m = Np(O(r, g.imports, p), r.testFile, q).content, h = await e.runSuite(Jp(q), {
+												} : e), m = Lp(O(r, g.imports, p), r.testFile, q).content, h = await e.runSuite(Jp(q), {
 													path: r.testFile,
 													content: m
 												});
@@ -28246,7 +28246,7 @@ async function Pv(e) {
 										}
 										if (L("rha", r.id, "judgment amend exhausted — dropping instead"), await l()) return;
 									} else if (d.action === "direct" && d.intentText) {
-										de.push(`${d.intentText} [${Cp(d.source, a)}]`), ce.set(I, Nv.length - 1), L("rha", r.id, "judgment: repair now carries the licensed intent addendum — ladder continues directed");
+										de.push(`${d.intentText} [${Dp(d.source, a)}]`), ce.set(I, Nv.length - 1), L("rha", r.id, "judgment: repair now carries the licensed intent addendum — ladder continues directed");
 										return;
 									}
 								}
@@ -28302,9 +28302,9 @@ async function Pv(e) {
 									attemptLabel: "pass",
 									purpose: I || "all"
 								})
-							}), c = s, l = rf(c.filter((e) => r.files.includes(e.path))), u = of(l, be, xe);
+							}), c = s, l = cf(c.filter((e) => r.files.includes(e.path))), u = uf(l, be, xe);
 							if (u) {
-								Ce("rha", r.id, I), i.fixesUnsuccessful++, L("rha", r.id, sf(I, u)), ae.escalated || (ae = sv(ae));
+								Ce("rha", r.id, I), i.fixesUnsuccessful++, L("rha", r.id, df(I, u)), ae.escalated || (ae = sv(ae));
 								continue;
 							}
 							be.add(l), await me(c);
@@ -28315,7 +28315,7 @@ async function Pv(e) {
 							if (d.crashed && /transpile |Invalid or unexpected token|Unexpected token|Invalid regular expression/i.test(d.crashed)) {
 								let t = !1;
 								c = c.map((e) => {
-									let n = Ad(e.content), r = n ?? d.crashed;
+									let n = Pd(e.content), r = n ?? d.crashed;
 									if (!n && !/Invalid|Unexpected/i.test(d.crashed)) return e;
 									let i = Kh(e.path, e.content, r);
 									return i ? (t = !0, {
@@ -28452,9 +28452,9 @@ async function Pv(e) {
 									continue;
 								}
 							}
-							let f = rf(d.filter((e) => r.files.includes(e.path))), p = of(f, be, xe);
+							let f = cf(d.filter((e) => r.files.includes(e.path))), p = uf(f, be, xe);
 							if (p) {
-								Ce("rha", r.id, n[0]?.cls?.classKey ?? "entropy-reset"), i.fixesUnsuccessful++, L("rha", r.id, sf(n[0]?.cls?.classKey ?? "entropy-reset", p) + (l < c.length - 1 ? ` — reset retry ${l + 2}/${c.length} (t=${c[l + 1]})` : ""));
+								Ce("rha", r.id, n[0]?.cls?.classKey ?? "entropy-reset"), i.fixesUnsuccessful++, L("rha", r.id, df(n[0]?.cls?.classKey ?? "entropy-reset", p) + (l < c.length - 1 ? ` — reset retry ${l + 2}/${c.length} (t=${c[l + 1]})` : ""));
 								continue;
 							}
 							be.add(f), K({
@@ -28467,7 +28467,7 @@ async function Pv(e) {
 								hash: f,
 								body: d.filter((e) => r.files.includes(e.path)).map((e) => e.content).join("\n").slice(0, 400)
 							});
-							let m = d.filter((e) => r.files.includes(e.path)), { rejected: g, gateUnavailable: _ } = await dd(m, at().filter((e) => !m.some((t) => t.path === e.path)));
+							let m = d.filter((e) => r.files.includes(e.path)), { rejected: g, gateUnavailable: _ } = await hd(m, at().filter((e) => !m.some((t) => t.path === e.path)));
 							if (_ && Ee("rha", r.id), g.length) {
 								let e = g[0];
 								L("rha", r.id, `reset draw rejected: ${e.reason} in ${e.path}`), L("rha", r.id, `entropy reset rejected @ pass ${o}: ${e.reason} in ${e.path}` + (l < c.length - 1 ? ` — reset retry ${l + 2}/${c.length}` : ""));
@@ -28697,7 +28697,7 @@ async function Pv(e) {
 						}, l = {
 							imports: o.imports,
 							cases: [...o.cases, t]
-						}, u = Np(O(a, l.imports, l.cases), a.testFile, q).content, d = await e.runSuite(at(), {
+						}, u = Lp(O(a, l.imports, l.cases), a.testFile, q).content, d = await e.runSuite(at(), {
 							path: a.testFile,
 							content: u
 						});
@@ -28759,7 +28759,7 @@ async function Pv(e) {
 								})
 							})).cases[0]?.body ?? "", l = jv(f, s, i, r.name, (e) => L("rha", a.id, e));
 							if (l.rejected || (s = l.body, !s.trim())) continue;
-							let u = jd([{
+							let u = Fd([{
 								name: r.name,
 								body: s
 							}])[0];
@@ -28780,8 +28780,8 @@ async function Pv(e) {
 							}, m = {
 								imports: o.imports,
 								cases: [...o.cases, p]
-							}, h = Np(O(a, m.imports, m.cases), a.testFile, q).content;
-							if (C(h).length || Ad(h)) continue;
+							}, h = Lp(O(a, m.imports, m.cases), a.testFile, q).content;
+							if (C(h).length || Pd(h)) continue;
 							let g = await e.runSuite(Jp(q), {
 								path: a.testFile,
 								content: h
@@ -28821,7 +28821,7 @@ async function Pv(e) {
 	let st = at();
 	i.elapsedMs = Date.now() - n, i.fixesL1 = i.substrateFixes, s(), i.artifactFaults = F.size, i.artifactFaultsRemaining = I.size, i.artifactFaultsAffectedFeatures = [...F.values()].reduce((e, t) => e + t.size, 0);
 	let ct = [...I].reduce((e, t) => e + (F.get(t)?.size ?? 0), 0), lt = i.artifactFaultsRemaining > 0 ? `, ${i.artifactFaultsRemaining} artifact fault${i.artifactFaultsRemaining === 1 ? "" : "s"} affecting ${ct} feature${ct === 1 ? "" : "s"}` : "", ut = Ye.length > 0 ? `, ${nv(Ye.length)}` : "";
-	ae.cases + oe.cases > 0 && De("done", null, [Bu(ae, oe)]), se.withPage.cases + se.withoutPage.cases > 0 && De("done", null, [Vg(se.withPage, se.withoutPage)]), i.deferredPermanent = g.length + Ye.length, L("done", null, `${Xe.files().length} files built, ${Me.length} suites frozen, ${J.length} problems — ${i.passesTotal} cycles, ${i.bugsPatched}/${i.bugsObserved} bugs patched${lt}${ut}, ${Math.round(i.elapsedMs / 1e3)}s`);
+	ae.cases + oe.cases > 0 && De("done", null, [Wu(ae, oe)]), se.withPage.cases + se.withoutPage.cases > 0 && De("done", null, [Vg(se.withPage, se.withoutPage)]), i.deferredPermanent = g.length + Ye.length, L("done", null, `${Xe.files().length} files built, ${Me.length} suites frozen, ${J.length} problems — ${i.passesTotal} cycles, ${i.bugsPatched}/${i.bugsObserved} bugs patched${lt}${ut}, ${Math.round(i.elapsedMs / 1e3)}s`);
 	let dt = i.substrateFillHits + i.substrateFillEscalations;
 	L("done", null, `substrate fill hit-rate: ${i.substrateFillHits} of ${dt} cases filled at 0 tokens via substrate — approximately ${i.substrateFillHits * 3} LLM draws avoided`);
 	for (let e of Lg(T)) {
@@ -28842,19 +28842,19 @@ async function Pv(e) {
 		};
 	});
 	De("done", null, [
-		Ju(i.parsePoisonIncidents, e.priorParsePoisonIncidents ?? 0),
-		...Zu(await Qu().catch(() => void 0)),
-		Yu({
+		Qu(i.parsePoisonIncidents, e.priorParsePoisonIncidents ?? 0),
+		...td(await nd().catch(() => void 0)),
+		$u({
 			attempts: i.substrateAttempts,
 			fixes: i.substrateFixes,
 			refusals: i.substrateRefusals,
 			noHandler: i.substrateNoHandler
 		}),
-		...Xu(ft)
+		...ed(ft)
 	]);
 	let pt = g.filter((e) => !e.behavioralSplit);
 	if (pt.length) {
-		for (let e of pt) J.push(Gu(e.capability));
+		for (let e of pt) J.push(Yu(e.capability));
 		let e = [...new Set(pt.map((e) => e.capability))].sort().join(", ");
 		J.push(`${pt.length} prompt items excluded (capabilities: ${e}) — see TRACEABILITY.md`);
 	}
@@ -28864,7 +28864,7 @@ async function Pv(e) {
 		let e = Me.length, t = J.filter((e) => /crash\|unattributed/.test(e)).length;
 		L("done", null, `funnel: ${i.featuresTotal} feature(s) planned → ${e} froze a contract → ${i.nodesBuilt} built all owned files → ${i.nodesTotal} entered the repair ladder → ${i.nodesHealed} converged.` + (i.nodesTotal === 0 ? " The repair ladder never ran, so the substrate had nothing to attempt —" + (e === 0 ? " no feature froze a contract." : t > 0 ? ` ${t} feature(s) parked on unattributed crashes before repair.` : " every frozen feature was skipped (build-failed or parked).") : ""));
 	}
-	L("done", null, Hf(z));
+	L("done", null, Kf(z));
 	let ht;
 	if (e.isCancelled?.() && a.cancelPending("run cancelled"), e.runSuite && Me.length > 0) {
 		let t = a.startAction({
@@ -40063,7 +40063,7 @@ function uO(e) {
 		"Unlicensed cases (if any) appear as problems on the run record.",
 		""
 	];
-	e.contractVersion && t.push(`Harness contract version: \`${e.contractVersion}\``, ""), t.push(...Ku(e.deferred ?? []));
+	e.contractVersion && t.push(`Harness contract version: \`${e.contractVersion}\``, ""), t.push(...Xu(e.deferred ?? []));
 	let n = /* @__PURE__ */ new Map();
 	for (let t of e.provenance ?? []) n.has(t.featureId) || n.set(t.featureId, []), n.get(t.featureId).push(t);
 	if (!n.size) return t.push("_No provenance recorded for this run._", ""), t.join("\n");
@@ -40477,7 +40477,7 @@ async function GO(e, t, n, r) {
 				signal: c.signal
 			});
 			if (clearTimeout(u), r?.removeEventListener("abort", l), d.status >= 502 && d.status <= 504 && s < BO) i = `HTTP ${d.status}`;
-			else return o != null && n?.(Cu(Date.now() - o)), {
+			else return o != null && n?.(Du(Date.now() - o)), {
 				res: d,
 				retries: a
 			};
@@ -40485,7 +40485,7 @@ async function GO(e, t, n, r) {
 			if (clearTimeout(u), r?.removeEventListener("abort", l), r?.aborted) throw Error("local LLM call aborted (desync reissue)");
 			if (i = e instanceof Error ? e.name === "AbortError" ? `timeout after ${zO}ms` : e.message : String(e), s >= BO) break;
 		}
-		a += 1, o ??= Date.now(), n?.(Su(s, BO));
+		a += 1, o ??= Date.now(), n?.(Eu(s, BO));
 		let d = Math.min(8e3, 500 * 2 ** s);
 		console.warn(`[localLlm] ${e} attempt ${s}/${BO} failed (${i}); retrying in ${d}ms`), await WO(d);
 	}
@@ -40507,14 +40507,14 @@ var KO = class {
 	quietProbeOverride;
 	stageDurations = /* @__PURE__ */ new Map();
 	lastOp = null;
-	degradation = _u();
+	degradation = xu();
 	ceiling;
 	providerProblems = [];
 	constructor(e, t, n) {
 		this.onUsage = e, this.onDebug = t;
 		let r = typeof process < "u" ? process.env : {};
 		if (this.baseURL = (n?.baseURL || r.LOCAL_LLM_URL || "http://localhost:1234/v1").replace(/\/$/, ""), this.apiKey = n?.apiKey ?? r.LLM_API_KEY ?? "", this.modelOverride = n?.model ?? r.LOCAL_LLM_MODEL ?? "", this.modelPromise = this.resolveModel(), this.onProviderEvent = n?.onProviderEvent, this.isCancelled = n?.isCancelled, this.isPaused = n?.isPaused, this.onPause = n?.onPause, this.awaitResume = n?.awaitResume, this.probeHost = n?.probeHost ?? (() => LO(this.baseURL, this.apiKey || void 0)), n?.quietProbeMs == null ? VO != null && VO !== "" ? this.quietProbeOverride = Number(VO) || null : this.quietProbeOverride = null : this.quietProbeOverride = n.quietProbeMs, n?.seedStageDurations) for (let [e, t] of Object.entries(n.seedStageDurations)) t?.length && this.stageDurations.set(e, t.slice(-32));
-		this.ceiling = yu({
+		this.ceiling = Cu({
 			multiplier: n?.tokenCeilingMultiplier,
 			estimate: n?.tokenHighWaterEstimate
 		});
@@ -40522,11 +40522,11 @@ var KO = class {
 	quietProbeMsFor(e) {
 		if (this.quietProbeOverride != null) return this.quietProbeOverride;
 		let t = this.stageDurations.get(e) ?? [];
-		return Du(e, t.length ? mu(t) : null);
+		return ju(e, t.length ? vu(t) : null);
 	}
 	stageMedianMs(e) {
 		let t = this.stageDurations.get(e) ?? [];
-		return t.length < 3 ? null : mu(t);
+		return t.length < 3 ? null : vu(t);
 	}
 	recordStageDuration(e, t) {
 		if (!Number.isFinite(t) || t <= 0) return;
@@ -40538,7 +40538,7 @@ var KO = class {
 	}
 	maybeEmitHang(e, t, n, r) {
 		let i = this.stageMedianMs(e);
-		i == null || i <= 0 || n <= 3 * i || this.emit(Ou(e, t, n, r));
+		i == null || i <= 0 || n <= 3 * i || this.emit(Mu(e, t, n, r));
 	}
 	authHeaders() {
 		return this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {};
@@ -40570,7 +40570,7 @@ var KO = class {
 				} catch {
 					t = "unreachable";
 				}
-				let s = xu(t, e);
+				let s = Tu(t, e);
 				s !== a && (a = s, this.emit(s)), t === "idle" && (o = !0, r.abort());
 			})();
 		}, c = setTimeout(s, n), l = setInterval(s, Math.min(3e4, Math.max(500, n))), u = () => {
@@ -40633,7 +40633,7 @@ var KO = class {
 					g = e.res, m += e.retries;
 					break;
 				}
-				if (h += 1, h > HO) throw Error(`provider desync persisted after ${HO} reissues (${gu(e.quietMs)})`);
+				if (h += 1, h > HO) throw Error(`provider desync persisted after ${HO} reissues (${bu(e.quietMs)})`);
 			}
 			if (!g.ok) {
 				let e = await g.text().catch(() => "");
@@ -40643,9 +40643,9 @@ var KO = class {
 			if (!a) throw Error("Local LLM returned empty content");
 			let _ = Date.now() - f, v = h > 0 ? "reissue" : "completed";
 			this.maybeEmitHang(e, l, _, v), h === 0 && this.recordStageDuration(e, _);
-			let y = i.usage?.prompt_tokens ?? 0, b = i.usage?.completion_tokens ?? 0, x = hu(y, b, _), S = vu(this.degradation, x);
+			let y = i.usage?.prompt_tokens ?? 0, b = i.usage?.completion_tokens ?? 0, x = yu(y, b, _), S = Su(this.degradation, x);
 			S && (this.emit(S), S.startsWith("provider degraded:") && this.providerProblems.push(S));
-			let C = bu(this.ceiling, y + b);
+			let C = wu(this.ceiling, y + b);
 			C.message && this.emit(C.message), C.pause && this.onPause?.();
 			let w = hO({
 				stage: e,
@@ -40758,7 +40758,7 @@ var KO = class {
 		return `ACTION: ${r.action ?? ""}\nINTENT: ${r.intent ?? ""}`;
 	}
 	async watchEpoch(e, t) {
-		let n = await this.call("watch", null, Qf, e, tk, "state of the union", {
+		let n = await this.call("watch", null, np, e, tk, "state of the union", {
 			...t,
 			temperature: t?.temperature ?? .2,
 			bypassStageSpacing: !0
@@ -41399,7 +41399,7 @@ function xk(e) {
 	}
 	let c = 0;
 	for (let e of n.features) try {
-		let r = uu(n, e), i = e.edgeCases?.length ? e.edgeCases : t.split(/\n/).map((e) => e.trim()).filter(Boolean).slice(0, 8);
+		let r = mu(n, e), i = e.edgeCases?.length ? e.edgeCases : t.split(/\n/).map((e) => e.trim()).filter(Boolean).slice(0, 8);
 		c += s_(r, i).templated;
 	} catch {}
 	let l = `substrate would have: classified ${o}/${a.length}, mechanically fixed ${s}, template-prevented ${c}`;
@@ -41565,4 +41565,4 @@ function Mk(e, t) {
 var Nk = globalThis;
 Nk.Buffer === void 0 && (Nk.Buffer = p.Buffer);
 //#endregion
-export { fk as COST_FAMILIES, Fv as DEFAULT_CORPUS_BASE, Bl as FORMAT_STRING_CLADE, pd as GATE_UNAVAILABLE, P_ as HARNESS_CONTRACT_SYSTEM, KO as LocalLlmClient, Vl as PAGINATION_CLADE, cl as REPAIR_ORACLE, zl as RESPONSE_SHAPE_CLADE, Ck as RUN_RECORD_MISSING, Ov as TIER1_DEFAULT_GATES, Dl as assembleSuperbuffer, Eh as attemptMechanicalFix, lh as attemptSpecConstantConformance, qd as attributeEvalCrash, jk as buildMinimalFallbackRecord, dO as buildRepo, pO as buildRepoZip, _k as buildRunCostSnapshot, od as buildTestProgram, tu as caseFamily, th as classifyFailure, Dk as cloneSafeForPersist, hk as comparativeCosts, F_ as composeEncodePrompt, Tm as conformExportsToStubs, xk as counterfactualSubstrate, Gm as crashRepairPrecondition, vm as diffExportsVsStubs, jl as draftCladePromotion, Ok as emptyPipelineLogLabel, dk as estimateCost, eu as extractDroppedCaseNames, yl as extractSpecConstants, Lv as fetchCorpus, lg as findPromptLineNumber, Tk as formatCheckpointHeader, Ml as formatCladeCandidateMessage, Xu as formatClassKeyCoverageRule, xp as formatJudgmentPrompt, wk as formatPersistFailed, Mk as formatPersistStep, ul as formatRepairOracleHint, Yu as formatSubstrateHitRate, gk as formatUsd, kl as freeformPatternKey, tg as hasAssertableStructure, Ek as isCheckpointedUnfinalized, Hm as isCrashClass, ck as isPrivateHost, kp as isScaffoldOwnedSymbol, ll as lookupRepairOracle, Md as makeEvalSuiteRunner, uk as matchPricing, gg as mergeLessons, Ak as mergePersistRecord, bl as nameTokenOverlap, Wm as normalizeCrashSignature, lk as normalizeModelId, yh as ownerFileForSymbol, pm as parseExportedFunctions, Sp as parseLlmRuling, kk as parsePersistAck, Gh as parserGuidedImplRepair, mk as pickFamilyRefs, Kh as polishParseCrashContent, Id as probeErrOrNull, Pd as probeModuleEval, Fd as probeModuleEvalAsync, Wd as probeWholeArtifactEval, Cd as programParseErrorAsync, Lg as promoteLessonsToHandlerCandidates, dg as promptHasVerifiableResidue, Xm as refusesImplRedrawForOwnedSymbol, qm as refusesModelDraw, fO as repoToZip, Pv as runTier1Job, Sk as runVanillaJob, Op as scaffoldOwnershipMap, ug as scanCapabilities, iu as scanRecurringFailures, vh as scanTopLevelDeclarations, rh as selectMechanicalCandidate, bd as setModuleEvalProbe, vd as setProgramParseProbe, Al as shouldProposeCladePromotion, xl as signatureSimilarity, bk as specFromVanilla, bh as stripTopLevelDecl, dd as vetArtifactWritesAsync, Ed as vetProgramParseAfterWriteAsync, Np as wireSuiteScaffoldImports };
+export { fk as COST_FAMILIES, Fv as DEFAULT_CORPUS_BASE, Bl as FORMAT_STRING_CLADE, _d as GATE_UNAVAILABLE, P_ as HARNESS_CONTRACT_SYSTEM, KO as LocalLlmClient, Vl as PAGINATION_CLADE, cl as REPAIR_ORACLE, zl as RESPONSE_SHAPE_CLADE, Ck as RUN_RECORD_MISSING, Ov as TIER1_DEFAULT_GATES, Dl as assembleSuperbuffer, Eh as attemptMechanicalFix, lh as attemptSpecConstantConformance, Zd as attributeEvalCrash, jk as buildMinimalFallbackRecord, dO as buildRepo, pO as buildRepoZip, _k as buildRunCostSnapshot, ud as buildTestProgram, tu as caseFamily, th as classifyFailure, Dk as cloneSafeForPersist, hk as comparativeCosts, F_ as composeEncodePrompt, Tm as conformExportsToStubs, xk as counterfactualSubstrate, Gm as crashRepairPrecondition, vm as diffExportsVsStubs, jl as draftCladePromotion, Ok as emptyPipelineLogLabel, dk as estimateCost, eu as extractDroppedCaseNames, yl as extractSpecConstants, Lv as fetchCorpus, lg as findPromptLineNumber, Tk as formatCheckpointHeader, Ml as formatCladeCandidateMessage, ed as formatClassKeyCoverageRule, Tp as formatJudgmentPrompt, wk as formatPersistFailed, Mk as formatPersistStep, ul as formatRepairOracleHint, $u as formatSubstrateHitRate, gk as formatUsd, kl as freeformPatternKey, tg as hasAssertableStructure, Ek as isCheckpointedUnfinalized, Hm as isCrashClass, ck as isPrivateHost, Np as isScaffoldOwnedSymbol, ll as lookupRepairOracle, Id as makeEvalSuiteRunner, uk as matchPricing, gg as mergeLessons, Ak as mergePersistRecord, bl as nameTokenOverlap, Wm as normalizeCrashSignature, lk as normalizeModelId, yh as ownerFileForSymbol, pm as parseExportedFunctions, Ep as parseLlmRuling, kk as parsePersistAck, Gh as parserGuidedImplRepair, mk as pickFamilyRefs, Kh as polishParseCrashContent, Bd as probeErrOrNull, Rd as probeModuleEval, zd as probeModuleEvalAsync, Jd as probeWholeArtifactEval, Dd as programParseErrorAsync, Lg as promoteLessonsToHandlerCandidates, dg as promptHasVerifiableResidue, Xm as refusesImplRedrawForOwnedSymbol, qm as refusesModelDraw, fO as repoToZip, Pv as runTier1Job, Sk as runVanillaJob, Mp as scaffoldOwnershipMap, ug as scanCapabilities, iu as scanRecurringFailures, vh as scanTopLevelDeclarations, rh as selectMechanicalCandidate, wd as setModuleEvalProbe, Sd as setProgramParseProbe, Al as shouldProposeCladePromotion, xl as signatureSimilarity, bk as specFromVanilla, bh as stripTopLevelDecl, hd as vetArtifactWritesAsync, Ad as vetProgramParseAfterWriteAsync, Lp as wireSuiteScaffoldImports };
