@@ -212,6 +212,7 @@ import {
   shouldProposeCladePromotion,
 } from './superbuffer';
 import type { CladePromotionProposal } from './superbuffer';
+import { assembleContext } from './assembleContext';
 import {
   allowedSymbols,
   injectClassAnchor,
@@ -1749,17 +1750,20 @@ export async function runTier1Job(opts: {
         const freeHole = batch.find(h => !h.signature || h.kind === 'edge') ?? batch[0];
         if (freeHole) {
           // SET 76 — trigger: context is about to be submitted for this node.
-          const unionFill = await synthesizeForDraw('ir', feature.id, stubArtifact(spec));
-          const assembly = assembleSuperbuffer({
+          await synthesizeForDraw('ir', feature.id, stubArtifact(spec));
+          const context = assembleContext({
+            stage: 'ir',
+            featureId: feature.id,
             spec, feature, parts: trialParts,
             stubs: feature.stubs,
             lessons: opts.lessons ?? [],
             siblingParts: irPartsByFeature,
             target: freeHole.name,
-            stage: 'fill',
-            unionText: unionFill,
             conceptText: conceptByFeature.get(feature.id) ?? null,
             substrateHandoff: substrateHandoffFor(feature.id),
+            ledgerRows: supergit.allRows(),
+            artifact: stubArtifact(spec),
+            cachedReading: watch.reading,
             signature: freeHole.signature
               ? {
                 name: freeHole.signature.name,
@@ -1768,8 +1772,8 @@ export async function runTier1Job(opts: {
               }
               : null,
           });
-          irSuperbuffer = emitSuperbufferAssembly('ir', feature.id, assembly, 'fill');
-          irSbHadTemplates = assembly.templates.length > 0;
+          irSuperbuffer = emitSuperbufferAssembly('ir', feature.id, context.assembly, 'fill');
+          irSbHadTemplates = context.assembly.templates.length > 0;
         }
       }
       // SET 65 — synthesis grammar (flagged): deterministic invariant gate
@@ -2028,22 +2032,25 @@ export async function runTier1Job(opts: {
       // carries the salient node — this feature's encoded spec, stub contract,
       // substrate handoff, concept, and the sibling cases already filled this
       // cycle — and walks the full 3-rung ladder like every other call.
-      const unionFallback = await synthesizeForDraw('ir', feature.id, stubArtifact(spec));
-      const fbSb = assembleSuperbuffer({
+      await synthesizeForDraw('ir', feature.id, stubArtifact(spec));
+      const fbContext = assembleContext({
+        stage: 'ir',
+        featureId: feature.id,
         spec, feature, parts: trialParts,
         stubs: feature.stubs,
         lessons: opts.lessons ?? [],
         siblingParts: irPartsByFeature,
         target: missing.map(p => p.name).join(' | ') || feature.id,
-        stage: 'fill',
-        unionText: unionFallback,
         conceptText: conceptByFeature.get(feature.id) ?? null,
         substrateHandoff: substrateHandoffFor(feature.id),
+        ledgerRows: supergit.allRows(),
+        artifact: stubArtifact(spec),
+        cachedReading: watch.reading,
         signature: feature.exports[0]
           ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
           : null,
       });
-      const fbBuffer = emitSuperbufferAssembly('ir', feature.id, fbSb, 'fill');
+      const fbBuffer = emitSuperbufferAssembly('ir', feature.id, fbContext.assembly, 'fill');
       const fbTries = Math.max(gates.irAttempts, PERMUTATION_TEMPS.length);
       for (let attempt = 0; attempt < fbTries; attempt++) {
         bail();
@@ -2488,17 +2495,22 @@ export async function runTier1Job(opts: {
           // SET 87 — born-red surgery drew NAKED: no spec page, no contract
           // page, no substrate. It is asking for a behavioral assertion with
           // none of the material that says what the behavior IS.
-          const surgerySb = assembleSuperbuffer({
+          // SET 96a — CPU merge only; reuse any prior watcher reading (no new LLM).
+          const surgeryContext = assembleContext({
+            stage: 'ir',
+            featureId: feature.id,
             spec, feature, parts,
             stubs: feature.stubs,
             lessons: opts.lessons ?? [],
             siblingParts: irPartsByFeature,
             target: `born-red|${feature.id}`,
-            stage: 'fill',
             conceptText: conceptByFeature.get(feature.id) ?? null,
             substrateHandoff: substrateHandoffFor(feature.id),
+            ledgerRows: supergit.allRows(),
+            artifact: stubArtifact(spec),
+            cachedReading: watch.reading,
           });
-          const surgeryBuffer = emitSuperbufferAssembly('ir', feature.id, surgerySb, 'born-red');
+          const surgeryBuffer = emitSuperbufferAssembly('ir', feature.id, surgeryContext.assembly, 'born-red');
           for (let attempt = 0; attempt < PERMUTATION_TEMPS.length && !hasRedCase(brRun); attempt++) {
             const stillVacuous = parts.cases
               .filter(c => !brRun.failures.some(f => f.name.includes(c.name)))
@@ -2704,16 +2716,21 @@ export async function runTier1Job(opts: {
               metrics.testRhaDraws++;
               const temp = PERMUTATION_TEMPS[attempt]!;
               const label = `try ${attempt + 1}/${PERMUTATION_TEMPS.length}, t=${temp}`;
-              const trSb = assembleSuperbuffer({
+              // SET 96a — CPU merge only; reuse any prior watcher reading (no new LLM).
+              const trContext = assembleContext({
+                stage: 'ir',
+                featureId: feature.id,
                 spec, feature, parts: parts ?? null,
                 stubs: feature.stubs,
                 lessons: opts.lessons ?? [],
                 siblingParts: irPartsByFeature,
                 target: target.cls.classKey,
-                stage: 'fill',
                 substrateHandoff: substrateHandoffFor(feature.id),
+                ledgerRows: supergit.allRows(),
+                artifact: stubArtifact(spec),
+                cachedReading: watch.reading,
               });
-              const trBuffer = emitSuperbufferAssembly('ir', feature.id, trSb, 'test-rha');
+              const trBuffer = emitSuperbufferAssembly('ir', feature.id, trContext.assembly, 'test-rha');
               let fixed: Awaited<ReturnType<typeof opts.llm.fixTestCases>>;
               try {
                 fixed = await runLlmAction({
@@ -5829,19 +5846,24 @@ await opts.onPhaseGate?.('ir-contract');
             `case-relay: refilling "${entry.name}" against the warm world (K=${PERMUTATION_TEMPS.length}, ${entry.reason})`);
           // SET 87 — and it drew NAKED. The warm world is precisely what this
           // stage exists to exploit; give it the buffer.
-          const relaySb = assembleSuperbuffer({
+          const relayArtifact = artifactFiles();
+          await synthesizeForDraw('ir', feature.id, relayArtifact);
+          const relayContext = assembleContext({
+            stage: 'ir',
+            featureId: feature.id,
             spec, feature, parts: featParts,
             stubs: feature.stubs,
             lessons: opts.lessons ?? [],
             siblingParts: irPartsByFeature,
-            siblingImpls: artifactFiles().filter(f => !feature.files.includes(f.path)),
+            siblingImpls: relayArtifact.filter(f => !feature.files.includes(f.path)),
             target: entry.name,
-            stage: 'fill',
             conceptText: conceptByFeature.get(feature.id) ?? null,
             substrateHandoff: substrateHandoffFor(feature.id),
-            unionText: await synthesizeForDraw('ir', feature.id, artifactFiles()),
+            ledgerRows: supergit.allRows(),
+            artifact: relayArtifact,
+            cachedReading: watch.reading,
           });
-          const relayBuffer = emitSuperbufferAssembly('ir', feature.id, relaySb, 'case-relay');
+          const relayBuffer = emitSuperbufferAssembly('ir', feature.id, relayContext.assembly, 'case-relay');
           try {
             for (let ci = 0; ci < PERMUTATION_TEMPS.length && !adopted; ci++) {
               const temp = PERMUTATION_TEMPS[ci]!;
