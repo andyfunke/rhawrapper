@@ -47,7 +47,6 @@ import {
 } from './prompts';
 import { CONCEPT_DRAW_TEMP, sanitizeConceptPage } from '../tier1/superbuffer';
 import { WATCH_SYSTEM } from '../tier1/watcher';
-import { META_WATCH_SYSTEM } from '../tier1/metaWatcher';
 import { STUB_WIRE_SCHEMA, assembleSpecStubs } from './stubScaffold';
 import type { WireFeature } from './stubScaffold';
 import { assembleTestFile } from './irScaffold';
@@ -405,7 +404,7 @@ export class LocalLlmClient implements LlmClient {
     if (this.isCancelled?.()) throw new Error('cancelled by user');
 
     // SET 40h — inter-call spacing at phase transitions (finalize-race probe).
-    if (this.lastOp != null && this.lastOp !== op) {
+    if (this.lastOp != null && this.lastOp !== op && !opts?.bypassStageSpacing) {
       this.emit(`stage-transition spacing applied (${this.lastOp}→${op})`);
       await sleep(STAGE_TRANSITION_SPACING_MS);
     }
@@ -744,7 +743,7 @@ export class LocalLlmClient implements LlmClient {
       digestPrompt,
       WATCH_SCHEMA,
       'state of the union',
-      { ...opts, temperature: opts?.temperature ?? 0.2 },
+      { ...opts, temperature: opts?.temperature ?? 0.2, bypassStageSpacing: true },
     );
     return [
       ...(out.idioms ?? []).map(x => `IDIOM: ${x}`),
@@ -772,26 +771,6 @@ export class LocalLlmClient implements LlmClient {
       .filter(i => i?.subject && i?.claim)
       .map(i => `ITEM: ${i.subject} — ${i.claim}`)
       .join('\n');
-  }
-
-  /**
-   * SET 76 — meta-watcher engine: one summary of the cross-run search space.
-   */
-  async summarizeMeta(digestPrompt: string, opts?: DrawOpts): Promise<string> {
-    const out = await this.call<{ exhausted?: string[]; productive?: string[]; summary?: string }>(
-      'watch',
-      null,
-      META_WATCH_SYSTEM,
-      digestPrompt,
-      META_SCHEMA,
-      'metasupercache summary',
-      { ...opts, temperature: opts?.temperature ?? 0.2 },
-    );
-    return [
-      ...(out.exhausted ?? []).map(x => `EXHAUSTED: ${x}`),
-      ...(out.productive ?? []).map(x => `PRODUCTIVE: ${x}`),
-      out.summary ? `SUMMARY: ${out.summary}` : '',
-    ].filter(Boolean).join('\n');
   }
 
   /**
@@ -1000,18 +979,6 @@ const OBSERVE_SCHEMA = {
         properties: { subject: { type: 'string' }, claim: { type: 'string' } },
       },
     },
-  },
-};
-
-/** SET 76 — cross-run search-space summary. */
-const META_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['exhausted', 'productive', 'summary'],
-  properties: {
-    exhausted: { type: 'array', items: { type: 'string' } },
-    productive: { type: 'array', items: { type: 'string' } },
-    summary: { type: 'string' },
   },
 };
 

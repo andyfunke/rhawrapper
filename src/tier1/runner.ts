@@ -8,7 +8,7 @@
  * sweeps) are deliberately absent; the artifact carries its frozen suites so
  * any Node environment can run them after export.
  */
-import type { FeatureSpec, Finding, GeneratedFile, LlmClient, RepairInput } from '../core/types';
+import type { FeatureSpec, Finding, GeneratedFile, LedgerRow, LlmClient, RepairInput } from '../core/types';
 import {
   boundaryViolations,
   offendingFeatureIds,
@@ -92,20 +92,12 @@ import {
 } from './observatory';
 import type { Observation } from './observatory';
 import {
-  buildMetaDigest,
-  formatMetaPage,
-  formatMetaWatchEvent,
-  metaWatchPrompt,
-  parseMetaReport,
-} from './metaWatcher';
-import {
   createAgentHealth,
   failureDetail,
   noteFailure,
   noteSuccess,
 } from './agentHealth';
 import type { AgentHealth } from './agentHealth';
-import type { LedgerRow } from '../core/types';
 import {
   formatJudgmentEvent,
   formatRulingStamp,
@@ -461,9 +453,12 @@ export interface Tier1Metrics {
   watcherSyntheses: number;
   watcherReadings: number;
   watcherObservations: number;
-  /** SET 76 — the meta-watcher over the cross-run candidate cache. */
-  metaWatcherSyntheses: number;
-  metaWatcherReadings: number;
+  /** SET 94 — watcher cache and deterministic stale-world dispositions. */
+  watcherCacheHits: number;
+  watcherCacheMisses: number;
+  watcherWorldStaleSkips: number;
+  /** SET 94 — bad candidates beyond the six-slot per-case draw budget. */
+  corpseRejectionCeilingBreaches: number;
   /**
    * SET 88 — agent-engine failures, per agent. A run with readings==0 and
    * failures==0 had no engine; readings==0 with failures>0 had one that threw,
@@ -471,7 +466,6 @@ export interface Tier1Metrics {
    */
   watcherEngineFailures: number;
   observatoryEngineFailures: number;
-  metaWatcherEngineFailures: number;
   /** SET 80 — repairs that saw the actual node + its schema (repair-in-place). */
   nodeRepairDraws: number;
   nodeRepairWins: number;
@@ -751,8 +745,9 @@ export async function runTier1Job(opts: {
     shellLockApplied: 0, shellLockFallbacks: 0,
     judgmentGates: 0, judgmentOperator: 0, judgmentLlm: 0, judgmentDropped: 0,
     watcherSyntheses: 0, watcherReadings: 0, watcherObservations: 0,
-    metaWatcherSyntheses: 0, metaWatcherReadings: 0,
-    watcherEngineFailures: 0, observatoryEngineFailures: 0, metaWatcherEngineFailures: 0,
+    watcherCacheHits: 0, watcherCacheMisses: 0, watcherWorldStaleSkips: 0,
+    corpseRejectionCeilingBreaches: 0,
+    watcherEngineFailures: 0, observatoryEngineFailures: 0,
     nodeRepairDraws: 0, nodeRepairWins: 0,
     observationPolls: 0, observationsNew: 0, observationsCorroborated: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
@@ -1110,7 +1105,24 @@ export async function runTier1Job(opts: {
   const watch: {
     reading: ReturnType<typeof parseWatchReport>;
     health: AgentHealth;
-  } = { reading: null, health: createAgentHealth() };
+    cache: Map<string, ReturnType<typeof parseWatchReport>>;
+    lastSyntheticStep: number;
+  } = {
+    reading: null, health: createAgentHealth(), cache: new Map(), lastSyntheticStep: 0,
+  };
+  const digestCacheKey = (stage: string, featureId: string | null, digest: object): string => {
+    const json = JSON.stringify(digest);
+    let h = 5381 >>> 0;
+    for (let i = 0; i < json.length; i++) h = ((h << 5) + h + json.charCodeAt(i)) >>> 0;
+    return `${stage}|${featureId ?? '_'}|${h.toString(36)}|${json.length}`;
+  };
+  // A successful watcher reading records a lesson node; that self-authored
+  // evidence must not itself re-trigger another synthesis.
+  const ADVANCING_TYPES = new Set<LedgerRow['type']>(['test', 'code', 'resolution', 'spec']);
+  const ADVANCING_STATUSES = new Set(['pass', 'healed']);
+  const hasWorldAdvancedSince = (rows: readonly LedgerRow[], step: number): boolean =>
+    rows.some(row => row.step > step
+      && (ADVANCING_TYPES.has(row.type) || (row.status != null && ADVANCING_STATUSES.has(row.status))));
 
   /**
    * Fires on every need-to-submit-context trigger. Returns the union page for
@@ -1124,8 +1136,26 @@ export async function runTier1Job(opts: {
     const rows = supergit.allRows();
     // Nothing has happened yet — no context to submit.
     if (rows.length <= 1) return null;
+    if (watch.lastSyntheticStep > 0 && !hasWorldAdvancedSince(rows, watch.lastSyntheticStep)) {
+      metrics.watcherSyntheses++;
+      metrics.watcherWorldStaleSkips++;
+      const digest = buildEpochDigest({ epoch: stage, rows, artifact, featureId });
+      emit(stage, featureId,
+        `watcher synthesis @ ${stage}${featureId ? `/${featureId}` : ''}: skipped — no world advancement since node ${watch.lastSyntheticStep} (deterministic corpse cache carries failure evidence)`);
+      return formatUnionPage(digest, watch.reading);
+    }
     const digest = buildEpochDigest({ epoch: stage, rows, artifact, featureId });
     metrics.watcherSyntheses++;
+    const cacheKey = digestCacheKey(stage, featureId, digest);
+    const cached = watch.cache.get(cacheKey);
+    if (cached !== undefined) {
+      metrics.watcherCacheHits++;
+      watch.lastSyntheticStep = rows[rows.length - 1]?.step ?? watch.lastSyntheticStep;
+      emit(stage, featureId,
+        `watcher synthesis @ ${stage}${featureId ? `/${featureId}` : ''}: digest unchanged since node ${digest.nodes} — reading reused (advisory)`);
+      return formatUnionPage(digest, cached);
+    }
+    metrics.watcherCacheMisses++;
 
     // SET 88e — BIND THE RECEIVER. Extracting the method and calling it bare
     // left `this` undefined, so the real client's `this.call(...)` threw
@@ -1149,6 +1179,8 @@ export async function runTier1Job(opts: {
           noteSuccess(watch.health);
           if (fresh) {
             watch.reading = fresh;
+            watch.cache.set(cacheKey, fresh);
+            watch.lastSyntheticStep = rows[rows.length - 1]?.step ?? watch.lastSyntheticStep;
             metrics.watcherObservations += fresh.idioms.length + fresh.tropes.length + fresh.schemes.length;
             disposition = 'read';
             supergit.recordNode({
@@ -1238,55 +1270,27 @@ export async function runTier1Job(opts: {
     return formatObservatoryPage(observations);
   };
 
-  // SET 76 — THE META-WATCHER: the second passive agent, pointed at the
-  // metasupercache instead of the ledger. Same contract — deterministic
-  // trigger/evidence/digest/shape/disposition, LLM as the engine. It reports
-  // the search space already covered across runs so a draw does not re-walk
-  // ground that is known dead.
-  /** SET 76 — this run's candidate records: the meta-watcher's evidence,
-   * alongside whatever prior epochs the host loaded. */
   const metaRecords: MetaCandidateRecord[] = [];
-  const metaWatch: {
-    reading: ReturnType<typeof parseMetaReport>;
-    health: AgentHealth;
-  } = { reading: null, health: createAgentHealth() };
-
-  const synthesizeMeta = async (): Promise<string | null> => {
-    if (!metaRecords.length) return null;
-    const digest = buildMetaDigest(metaRecords);
-    metrics.metaWatcherSyntheses++;
-    // SET 88e — bound receiver; see the watcher site.
-    const engine = (opts.llm as { summarizeMeta?: (p: string) => Promise<string> })
-      .summarizeMeta?.bind(opts.llm);
-    let read = false;
-    let detail: string | undefined;
-    if (typeof engine === 'function') {
-      {
-        // SET 78 + SET 88f — every trigger, no threshold, no ladder.
-        try {
-          const fresh = parseMetaReport(await engine(metaWatchPrompt(digest)));
-          metrics.metaWatcherReadings++;
-          noteSuccess(metaWatch.health);
-          if (fresh) { metaWatch.reading = fresh; read = true; }
-        } catch (err) {
-          noteFailure(metaWatch.health, err);
-          detail = failureDetail(metaWatch.health);
-          metrics.metaWatcherEngineFailures++;
-          supergit.recordNode({
-            type: 'lesson', status: 'fail',
-            summary: `meta-watcher engine threw: ${detail}`,
-          });
-        }
-      }
-    }
-    emit('rha', null, formatMetaWatchEvent(digest, metaWatch.reading, read, detail));
-    return formatMetaPage(digest, metaWatch.reading);
-  };
 
   // SET 64 — corpse detection state (per-run + cross-run caches) and the
   // metasupercache candidate sink (host persists under metaSb:<runId>).
   const runDrawHashes = new Set<string>();
   const metaCorpseHashes = new Set<string>(opts.metaSb?.corpseHashes ?? []);
+  const perCaseCorpseCount = new Map<string, number>();
+  const noteCorpseRejection = (
+    stage: Tier1Event['phase'],
+    featureId: string | null,
+    caseName: string,
+  ): void => {
+    metrics.corpseRejections++;
+    const count = (perCaseCorpseCount.get(caseName) ?? 0) + 1;
+    perCaseCorpseCount.set(caseName, count);
+    if (count > 5) {
+      metrics.corpseRejectionCeilingBreaches++;
+      emit(stage, featureId,
+        `corpse-ceiling exceeded: case "${caseName}" hit ${count} rejections in one run — upstream is re-issuing this class more aggressively than the ladder-shape justifies`);
+    }
+  };
   const noteMetaCandidate = (rec: MetaCandidateRecord): void => {
     metaRecords.push(rec);
     try { opts.onMetaCandidate?.(rec); } catch { /* host sink must never kill the run */ }
@@ -1876,7 +1880,7 @@ export async function runTier1Job(opts: {
               batch.map((h, i) => ({ path: `${feature.testFile}#${h.name}`, content: bound.cases[i]?.body ?? '' })));
             const fillCorpse = corpseCheck(fillHash, runDrawHashes, metaCorpseHashes);
             if (fillCorpse) {
-              metrics.corpseRejections++;
+              noteCorpseRejection('ir', feature.id, batch[0]?.name ?? feature.id);
               emit('ir', feature.id, formatCorpseEvent(`fill|${batch[0]?.name ?? feature.id}`, fillCorpse));
             }
             runDrawHashes.add(fillHash);
@@ -4679,12 +4683,9 @@ await opts.onPhaseGate?.('ir-contract');
           // SET 37e — repair-stage pages on every model repair draw.
           // SET 64 — crash-focus draws get the buffer too (bare-draw gap closed).
           const unionRepair = await synthesizeForDraw('rha', feature.id, artifactFiles());
-          // SET 76 — the second agent fires on the same trigger: what has the
-          // search space already covered across runs?
-          const metaRepair = await synthesizeMeta();
           // SET 85 — the accumulated observatory: what is EXTANT in this
           // artifact, at the AST level, corroborated across polls.
-          const observatoryPage = await runObservatory(
+          await runObservatory(
             artifactFiles(),
             focusErrs.map(e => `${e.name}: ${e.message.split('\n')[0] ?? ''}`).join('\n'),
           );
@@ -4722,7 +4723,6 @@ await opts.onPhaseGate?.('ir-contract');
                 ].filter(Boolean).join('\n');
               })(),
               unionText: unionRepair,
-              metaText: [metaRepair, observatoryPage].filter(Boolean).join('\n\n') || null,
               signature: feature.exports[0]
                 ? {
                   name: feature.exports[0].symbol,
@@ -4785,7 +4785,7 @@ await opts.onPhaseGate?.('ir-contract');
                   const anchorNode = errorNodeByFeature.get(feature.id) ?? supergit.lastNodeFor(feature.id);
                   return anchorNode ? supergit.lineage(anchorNode, 6).join('\n') : '';
                 })(),
-                supercache: [superbufferBlock, metaRepair ?? ''].filter(Boolean).join('\n\n'),
+                supercache: superbufferBlock,
                 findings: [
                   ...assertionDiffs,
                   ...focusErrs.map(e => e.message.split('\n')[0] ?? ''),
@@ -4874,7 +4874,7 @@ await opts.onPhaseGate?.('ir-contract');
               const h = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
               const corpse = corpseCheck(h, runDrawHashes, metaCorpseHashes);
               if (corpse) {
-                metrics.corpseRejections++;
+                noteCorpseRejection('rha', feature.id, focusKey);
                 metrics.fixesUnsuccessful++;
                 emit('rha', feature.id, formatCorpseEvent(focusKey, corpse)
                   + (l2Used + 1 >= L2_TEMPS.length ? ' (L2 exhausted → L3 permutation next)' : ''));
@@ -5271,7 +5271,7 @@ await opts.onPhaseGate?.('ir-contract');
               const l3Hash = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
               const l3Corpse = corpseCheck(l3Hash, runDrawHashes, metaCorpseHashes);
               if (l3Corpse) {
-                metrics.corpseRejections++;
+                noteCorpseRejection('rha', feature.id, focusKey);
                 emit('rha', feature.id, formatCorpseEvent(focusKey, l3Corpse));
                 if (!batchParams.escalated) batchParams = escalateBatchParams(batchParams);
                 continue;
@@ -5487,7 +5487,7 @@ await opts.onPhaseGate?.('ir-contract');
               const resetHash = drawHashForFiles(fresh.filter(f => feature.files.includes(f.path)));
               const resetCorpse = corpseCheck(resetHash, runDrawHashes, metaCorpseHashes);
               if (resetCorpse) {
-                metrics.corpseRejections++;
+                noteCorpseRejection('rha', feature.id, errs[0]?.cls?.classKey ?? 'entropy-reset');
                 emit('rha', feature.id, formatCorpseEvent(errs[0]?.cls?.classKey ?? 'entropy-reset', resetCorpse)
                   + (resetTry < RESET_TRY_TEMPS.length - 1 ? ` — reset retry ${resetTry + 2}/${RESET_TRY_TEMPS.length} (t=${RESET_TRY_TEMPS[resetTry + 1]})` : ''));
                 continue;

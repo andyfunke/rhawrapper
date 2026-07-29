@@ -9,18 +9,10 @@
  *  b. "stop looping once something is accepted. we don't need to accumulate
  *     the bodies" — the fill ladder authenticates each draw and breaks.
  *  c. "they aren't informing the metasupercache" — fill bodies are recorded.
- *  d. "another passive agent to summarize the metasupercache" — the
- *     meta-watcher, same dumb-agent contract, its own engine.
+ *  d. Candidate records persist for deterministic corpse detection.
  */
 import { describe, expect, it } from 'vitest';
 import type { FeatureSpec, LlmClient, RepairInput } from '../src/core/types';
-import {
-  buildMetaDigest,
-  formatMetaPage,
-  META_PAGE_CAP,
-  metaWatchPrompt,
-  parseMetaReport,
-} from '../src/tier1/metaWatcher';
 import type { MetaCandidateRecord } from '../src/tier1/metaSb';
 import { Tier1Supergit } from '../src/tier1/supergit';
 import { runTier1Job } from '../src/tier1/runner';
@@ -43,7 +35,7 @@ function makeSpec(): FeatureSpec {
 }
 
 describe('SET 76a — the agent is resident, not scheduled', () => {
-  it('SET 78 — there is NO staleness threshold: synthesis is complete every trigger', async () => {
+  it('synthesis reuses an unchanged world deterministically', async () => {
     // Andy, 2026-07-27: "Did you make an arbitrary threshold as to how much
     // was substantial enough to matter? It needs to be every single time."
     const prompts: string[] = [];
@@ -63,11 +55,11 @@ describe('SET 76a — the agent is resident, not scheduled', () => {
       },
     } as unknown as LlmClient;
     const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
-    // Every synthesis took a reading — no world-unchanged shortcut anywhere.
-    expect(res.metrics.watcherReadings).toBe(res.metrics.watcherSyntheses);
-    expect(prompts.length).toBe(res.metrics.watcherSyntheses);
+    expect(res.metrics.watcherReadings).toBe(prompts.length);
+    expect(res.metrics.watcherWorldStaleSkips).toBeGreaterThan(0);
+    expect(res.metrics.watcherReadings).toBeLessThan(res.metrics.watcherSyntheses);
     expect(res.log.some(e => /reading reused/.test(e.message))).toBe(false);
-    expect(res.log.some(e => /world unchanged/.test(e.message))).toBe(false);
+    expect(res.log.some(e => /no world advancement since node/.test(e.message))).toBe(true);
   });
 
   it('synthesis fires per draw and is node-scoped', async () => {
@@ -91,8 +83,8 @@ describe('SET 76a — the agent is resident, not scheduled', () => {
     const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
     // Fired on multiple triggers…
     expect(res.metrics.watcherSyntheses).toBeGreaterThanOrEqual(3);
-    // SET 78 — asked once per trigger, always.
-    expect(res.metrics.watcherReadings).toBe(res.metrics.watcherSyntheses);
+    // Readings occur only after deterministic world advancement.
+    expect(res.metrics.watcherReadings).toBeLessThan(res.metrics.watcherSyntheses);
     expect(res.metrics.watcherReadings).toBe(prompts.length);
     // Every reading was scoped to the node whose draw was pending.
     expect(prompts.every(p => /^Supergit state at "\w+" for F1/.test(p))).toBe(true);
@@ -154,98 +146,3 @@ describe('SET 76b/c — fill authenticates, stops, and feeds the cache', () => {
   });
 });
 
-describe('SET 76d — the meta-watcher', () => {
-  const records: MetaCandidateRecord[] = [
-    { classKey: 'assertion|toBe', layer: 'L3', temp: 0.3, score: 0, findings: 2, parseStatus: 'parsed', hash: 'h1' },
-    { classKey: 'assertion|toBe', layer: 'L3', temp: 0.7, score: 0, findings: 2, parseStatus: 'parsed', hash: 'h2' },
-    { classKey: 'assertion|toBe', layer: 'L3', temp: 1.0, score: 0, findings: 1, parseStatus: 'parsed', hash: 'h3' },
-    { classKey: 'fill|behavior', layer: 'fill', temp: 0.3, score: 1, findings: 0, parseStatus: 'parsed', hash: 'h4' },
-    { classKey: 'fill|behavior', layer: 'fill', temp: 0.3, score: 1, findings: 0, parseStatus: 'parsed', hash: 'h4' },
-  ];
-
-  it('digests the cross-run search space: never-won classes, layer + temp yield', () => {
-    const d = buildMetaDigest(records);
-    expect(d.records).toBe(5);
-    expect(d.corpses).toBe(4); // h4 repeated
-    expect(d.intractable).toEqual(['assertion|toBe']);
-    const fill = d.classes.find(c => c.classKey === 'fill|behavior')!;
-    expect(fill.everWon).toBe(true);
-    expect(fill.bestTemp).toBe(0.3);
-    expect(d.layers.find(l => l.layer === 'fill')!.draws).toBe(2);
-    expect(d.temps.find(t => t.temp === 0.3)!.draws).toBe(3);
-  });
-
-  it('page is advisory and names exhausted ground; parse is deterministic', () => {
-    const d = buildMetaDigest(records);
-    expect(metaWatchPrompt(d)).toContain('EXHAUSTED:');
-    const r = parseMetaReport('EXHAUSTED: temp ladder on assertion|toBe — 3 draws, never won\nSUMMARY: assertions are the wall.');
-    expect(r!.exhausted).toHaveLength(1);
-    expect(r!.summary).toBe('assertions are the wall.');
-    expect(parseMetaReport('nothing structured here')).toBeNull();
-    const page = formatMetaPage(d, r);
-    // Observation, never instruction.
-    expect(page).toContain('do not reproduce shapes already tried');
-    expect(page).not.toMatch(/you must|apply this/i);
-    expect(page).toContain('assertions are the wall');
-    // SET 82 — bounded for a small model; the SHAPES and the verdict survive
-    // truncation, the tallies are what gets cut.
-    expect(page.length).toBeLessThanOrEqual(META_PAGE_CAP);
-    // No engine at all → the page still names the never-solved ground.
-    expect(formatMetaPage(d, null)).toContain('Never solved across runs');
-  });
-
-  it('runs as a second resident agent with its own engine; failure is contained', async () => {
-    const metaPrompts: string[] = [];
-    const dossiers: string[] = [];
-    const llm = {
-      async encodeFeatures() { return makeSpec(); },
-      async generateTests() { return { content: '', parts: { imports: [], cases: [] } }; },
-      async fixTestCases(_s: unknown, _f: unknown, req: { name: string }[]) {
-        const n = req[0]!.name;
-        return { cases: [{ name: n, kind: (n === 'zero' ? 'edge' : 'behavior') as 'edge' | 'behavior',
-          body: n === 'zero' ? 'expect(add(7, 0)).toBe(7);' : 'expect(add(2, 3)).toBe(5);' }] };
-      },
-      async generateImplementation() { return [{ path: 'src/adder.ts', content: WRONG }]; },
-      async repair(i: RepairInput) {
-        dossiers.push(i.failureOutput ?? '');
-        return [{ path: 'src/adder.ts', content: RIGHT }];
-      },
-      async summarizeMeta(p: string) {
-        metaPrompts.push(p);
-        return 'EXHAUSTED: subtraction shapes — never won\nSUMMARY: the arithmetic direction is the open question.';
-      },
-    } as unknown as LlmClient;
-
-    const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
-    expect(res.metrics.metaWatcherSyntheses).toBeGreaterThanOrEqual(1);
-    expect(metaPrompts[0]).toContain('Metasupercache —');
-    // Its page reached the repair dossier as advisory search-space evidence.
-    expect(dossiers.some(d => /Page meta — do not reproduce shapes already tried/.test(d))).toBe(true);
-    expect(res.problems).toEqual([]);
-  });
-
-  it('a throwing meta engine is contained — run unaffected, digest still used', async () => {
-    const llm = {
-      async encodeFeatures() { return makeSpec(); },
-      async generateTests() { return { content: '', parts: { imports: [], cases: [] } }; },
-      async fixTestCases(_s: unknown, _f: unknown, req: { name: string }[]) {
-        const n = req[0]!.name;
-        return { cases: [{ name: n, kind: (n === 'zero' ? 'edge' : 'behavior') as 'edge' | 'behavior',
-          body: n === 'zero' ? 'expect(add(7, 0)).toBe(7);' : 'expect(add(2, 3)).toBe(5);' }] };
-      },
-      async generateImplementation() { return [{ path: 'src/adder.ts', content: WRONG }]; },
-      async repair(_i: RepairInput) { return [{ path: 'src/adder.ts', content: RIGHT }]; },
-      async summarizeMeta() { throw new Error('meta engine exploded'); },
-    } as unknown as LlmClient;
-    const res = await runTier1Job({ prompt: 'adder', llm, runSuite: makeEvalSuiteRunner() });
-    expect(res.metrics.metaWatcherSyntheses).toBeGreaterThanOrEqual(1);
-    expect(res.metrics.metaWatcherReadings).toBe(0);
-    // SET 88 — containment is no longer silent. The digest still stands, and
-    // the line now NAMES what threw instead of quietly reporting a digest.
-    expect(res.log.some(e =>
-      /^meta-watcher: summary engine unavailable \(.*meta engine exploded/.test(e.message)
-      && /deterministic digest over \d+ cross-run draws/.test(e.message))).toBe(true);
-    expect(res.metrics.metaWatcherEngineFailures).toBeGreaterThan(0);
-    expect(res.problems).toEqual([]);
-  });
-});

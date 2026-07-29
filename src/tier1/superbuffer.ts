@@ -41,7 +41,6 @@ export type SuperbufferPageName =
   | 'trace'
   | 'ledger'
   | 'union'
-  | 'meta'
   | 'lessons';
 
 export type SuperbufferStage = 'fill' | 'build' | 'repair';
@@ -62,7 +61,7 @@ export const STAGE_PAGE_POLICY: Record<SuperbufferStage, SuperbufferPageName[]> 
   fill: ['substrate', 'spec', 'contract', 'corpus', 'siblings', 'union'],
   build: ['spec', 'contract', 'constants', 'frozen', 'concept', 'corpus', 'union'],
   // SET 64c/64d — exhibit + trace pack early: small, position-bearing evidence.
-  repair: ['substrate', 'finding-evidence', 'exhibit', 'trace', 'contract', 'constants', 'ledger', 'meta', 'union', 'frozen', 'lessons', 'concept'],
+  repair: ['substrate', 'finding-evidence', 'exhibit', 'trace', 'contract', 'constants', 'ledger', 'union', 'frozen', 'lessons', 'concept'],
 };
 
 /** Re-export handoff types for Integration / tests. */
@@ -153,8 +152,6 @@ export interface SuperbufferContext {
   ledgerText?: string | null;
   /** SET 75 — watcher state-of-the-union page (already headed), advisory. */
   unionText?: string | null;
-  /** SET 76 — meta-watcher page: cross-run search space already covered. */
-  metaText?: string | null;
 }
 
 export interface SuperbufferAssembly {
@@ -520,7 +517,6 @@ export function assembleSuperbuffer(ctx: SuperbufferContext): SuperbufferAssembl
     trace: (ctx.traceText ?? '').trim(),
     ledger: (ctx.ledgerText ?? '').trim(),
     union: (ctx.unionText ?? '').trim(),
-    meta: (ctx.metaText ?? '').trim(),
     lessons: lessonsOnlyText,
   };
 

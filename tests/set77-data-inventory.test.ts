@@ -14,52 +14,21 @@
  * handler-candidate `fixtures` (assembled, never read).
  */
 import { describe, expect, it } from 'vitest';
-import { buildMetaDigest, formatMetaDigest, formatMetaPage } from '../src/tier1/metaWatcher';
 import { buildEpochDigest, formatDigest } from '../src/tier1/watcher';
 import { promoteLessonsToHandlerCandidates } from '../src/tier1/handlerCandidate';
 import { Tier1Supergit } from '../src/tier1/supergit';
-import type { MetaCandidateRecord } from '../src/tier1/metaSb';
+import { corpseCheck } from '../src/tier1/metaSb';
 
 const DEAD_BODY = 'export function add(a: number, b: number): number { return a - b; }';
 const LIVE_BODY = 'export function add(a: number, b: number): number { return a + b; }';
 
 describe('SET 77 rule 1 — nothing captured is write-only', () => {
-  it('draw BODIES are read back and rendered verbatim, with a verdict', () => {
-    const records: MetaCandidateRecord[] = [
-      { classKey: 'assertion|toBe', layer: 'L3', temp: 0.3, score: 0, findings: 2,
-        parseStatus: 'parsed', hash: 'h1', body: DEAD_BODY },
-      { classKey: 'assertion|toBe', layer: 'L3', temp: 1.0, score: 2, findings: 0,
-        parseStatus: 'parsed', hash: 'h2', body: LIVE_BODY },
-    ];
-    const d = buildMetaDigest(records);
-    // The shapes come back out — not just their scores.
-    expect(d.deadShapes[0]!.body).toContain('return a - b');
-    expect(d.deadShapes[0]!.why).toBe('left 2 findings unfixed');
-    expect(d.winningShapes[0]!.body).toContain('return a + b');
-    const text = formatMetaDigest(d);
-    expect(text).toContain('Shapes already tried and DEAD (do not reproduce these)');
-    expect(text).toContain('return a - b');
-    expect(text).toContain('Shapes that WORKED');
-    expect(text).toContain('return a + b');
-  });
-
-  it('unparseable and crashed bodies say WHY they died, in words', () => {
-    const d = buildMetaDigest([
-      { classKey: 'x', layer: 'L3', temp: 0.3, score: 0, findings: 1, parseStatus: 'unparseable', hash: 'a', body: 'const x = )(' },
-      { classKey: 'y', layer: 'L3', temp: 0.3, score: 0, findings: 1, parseStatus: 'crashed', hash: 'b', body: 'throw new Error()' },
-    ]);
-    expect(d.deadShapes.map(s => s.why).sort()).toEqual(['did not parse', 'did not run']);
-  });
-
-  it('exhibitHash is read: repeated failures on ONE node are named as such', () => {
-    const same = 'exhibit-abc';
-    const d = buildMetaDigest([
-      { classKey: 'assertion|toBe', layer: 'L3', temp: 0.3, score: 0, findings: 1, parseStatus: 'parsed', hash: 'a', exhibitHash: same },
-      { classKey: 'assertion|toBe', layer: 'L3', temp: 0.7, score: 0, findings: 1, parseStatus: 'parsed', hash: 'b', exhibitHash: same },
-      { classKey: 'assertion|toBe', layer: 'L3', temp: 1.0, score: 0, findings: 1, parseStatus: 'parsed', hash: 'c', exhibitHash: same },
-    ]);
-    expect(d.stuckNodes[0]).toMatchObject({ exhibitHash: same, failedDraws: 3 });
-    expect(formatMetaDigest(d)).toContain('the node itself is the obstacle, not the draws');
+  it('corpse hashes are read as deterministic candidate rejections', () => {
+    const run = new Set<string>();
+    const persisted = new Set(['dead-shape']);
+    expect(corpseCheck('dead-shape', run, persisted)).toBe('meta');
+    run.add('fresh-shape');
+    expect(corpseCheck('fresh-shape', run, persisted)).toBe('run');
   });
 
   it('handler-candidate fixtures exist and carry a real before→after pair', () => {
@@ -108,26 +77,6 @@ describe('SET 77 rule 2 — output is decipherable', () => {
     expect(text).not.toMatch(/×\d+(,|$)/);
   });
 
-  it('meta page explains never-solved rather than printing a bare tally', () => {
-    const d = buildMetaDigest([
-      { classKey: 'assertion|toBe', layer: 'L3', temp: 0.3, score: 0, findings: 1, parseStatus: 'parsed', hash: 'a' },
-      { classKey: 'assertion|toBe', layer: 'L3', temp: 0.7, score: 0, findings: 1, parseStatus: 'parsed', hash: 'b' },
-      { classKey: 'assertion|toBe', layer: 'L3', temp: 1.0, score: 0, findings: 1, parseStatus: 'parsed', hash: 'c' },
-    ]);
-    const page = formatMetaPage(d, null);
-    // SET 82 — the PAGE is compact; the full sentences live in the digest the
-    // agent's own engine reads. What a draw needs is the verdict.
-    expect(page).toContain('Never solved across runs: assertion|toBe');
-    expect(page).not.toMatch(/meanScore/);
-    expect(formatMetaDigest(d)).toContain('NEVER solved in 3 draws across all runs');
-    expect(formatMetaDigest(d)).toContain('this temperature has never produced a passing draw');
-    // Repeats are explained, not just subtracted.
-    const withRepeats = formatMetaDigest(buildMetaDigest([
-      { classKey: 'k', layer: 'L3', temp: 0.3, score: 0, findings: 1, parseStatus: 'parsed', hash: 'same' },
-      { classKey: 'k', layer: 'L3', temp: 0.3, score: 0, findings: 1, parseStatus: 'parsed', hash: 'same' },
-    ]));
-    expect(withRepeats).toContain('exact repeats already rejected without execution');
-  });
 });
 
 describe('SET 79 — the BUILD metric measures the build', () => {
@@ -247,7 +196,6 @@ describe('SET 80/81 — node-compliant repair + readable epochs', () => {
 describe('SET 82/83 — small-model budget + cold-start anchor', () => {
   it('advisory pages are hard-bounded and never outweigh the contract', async () => {
     const { UNION_PAGE_CAP } = await import('../src/tier1/watcher');
-    const { META_PAGE_CAP } = await import('../src/tier1/metaWatcher');
     const { STAGE_PAGE_POLICY } = await import('../src/tier1/superbuffer');
     // A 2B model reads what it is given first: contract before advisory.
     for (const stage of ['fill', 'build'] as const) {
@@ -257,10 +205,9 @@ describe('SET 82/83 — small-model budget + cold-start anchor', () => {
     }
     const repair = STAGE_PAGE_POLICY.repair;
     expect(repair.indexOf('union')).toBeGreaterThan(repair.indexOf('exhibit'));
-    expect(repair.indexOf('meta')).toBeGreaterThan(repair.indexOf('contract'));
+    expect(repair).not.toContain('meta');
     // Advisory ceilings are a fraction of the old 1400/1800.
     expect(UNION_PAGE_CAP).toBeLessThanOrEqual(400);
-    expect(META_PAGE_CAP).toBeLessThanOrEqual(500);
   });
 
   it('the class anchor is derived from the stub — function, class, and const forms', async () => {

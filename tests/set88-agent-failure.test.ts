@@ -75,12 +75,11 @@ describe('SET 88a — the exception reaches the log', () => {
     expect(res.problems).toEqual([]);
   });
 
-  it('names what an observatory poll threw, and what the meta-watcher threw', async () => {
+  it('names what an observatory poll threw', async () => {
     const res = await runTier1Job({
       prompt: 'adder',
       llm: baseLlm({
         async observe() { throw new Error('Local LLM 400: schema rejected'); },
-        async summarizeMeta() { throw new Error('meta engine exploded'); },
       }),
       runSuite: makeEvalSuiteRunner(),
     });
@@ -272,10 +271,6 @@ describe('SET 88e — engines are called with their receiver bound', () => {
       this.record('observe');
       return 'ITEM: add — subtracts where the contract requires a sum';
     }
-    async summarizeMeta(): Promise<string> {
-      this.record('meta');
-      return 'PRODUCTIVE: t=0.3\nSUMMARY: one shape tried';
-    }
   }
 
   it('a class-based client (like the real one) takes readings instead of throwing', async () => {
@@ -294,7 +289,7 @@ describe('SET 88e — engines are called with their receiver bound', () => {
     expect(res.log.some(e => /Cannot read properties of undefined/.test(e.message))).toBe(false);
   });
 
-  it('the observatory and meta-watcher are bound too', async () => {
+  it('the observatory is bound too', async () => {
     const llm = new ClassLlm();
     const res = await runTier1Job({
       prompt: 'adder',
@@ -304,6 +299,5 @@ describe('SET 88e — engines are called with their receiver bound', () => {
     expect(llm.seen).toContain('observe');
     expect(res.metrics.observationPolls).toBeGreaterThan(0);
     expect(res.metrics.observatoryEngineFailures).toBe(0);
-    expect(res.metrics.metaWatcherEngineFailures).toBe(0);
   });
 });

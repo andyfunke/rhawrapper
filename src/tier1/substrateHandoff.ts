@@ -80,34 +80,43 @@ function formatAttemptLine(a: SubstrateHandoffAttempt): string {
  */
 export function formatSubstrateHandoffPage(h: SubstrateHandoff | null | undefined): string {
   if (!hasSubstrateHandoffHistory(h) || !h) return '';
+  const CAP = 800;
   const lines: string[] = [
     'Page substrate — deterministic handoff (finish this investigation):',
     `classification: ${h.classKey}${h.stratum ? ` · stratum=${h.stratum}` : ''}`,
   ];
+  const deferred: string[] = [];
+  const append = (line: string): void => {
+    if (lines.join('\n').length + line.length + 1 <= CAP) lines.push(line);
+    else deferred.push(line);
+  };
   if (h.attempts.length) {
-    lines.push('mechanical attempts:');
-    for (const a of h.attempts) lines.push(`  - ${formatAttemptLine(a)}`);
+    append('mechanical attempts (most recent first):');
+    for (const a of [...h.attempts].reverse()) append(`  - ${formatAttemptLine(a)}`);
   }
   const refusalLines = h.refusals?.length
     ? h.refusals
     : h.attempts.filter(a => a.status === 'refused').map(formatAttemptLine);
   if (refusalLines.length) {
-    lines.push('refusals (with reason):');
-    for (const r of refusalLines) lines.push(`  - ${r}`);
+    append('refusals (with reason):');
+    for (const r of refusalLines) append(`  - ${r}`);
   }
   if (h.rejectedCandidates?.length) {
-    lines.push('candidate edits considered-but-rejected:');
-    for (const c of h.rejectedCandidates) lines.push(`  - ${c}`);
+    append('candidate edits considered-but-rejected:');
+    for (const c of h.rejectedCandidates) append(`  - ${c}`);
   }
   if (h.ruledOutPlaybook?.length) {
-    lines.push('playbook steps ruled out:');
-    for (const p of h.ruledOutPlaybook) lines.push(`  - ${p}`);
+    append('playbook steps ruled out:');
+    for (const p of h.ruledOutPlaybook) append(`  - ${p}`);
   }
   if (h.constants?.length) {
-    lines.push('constants (spec literals):');
-    for (const c of h.constants) lines.push(`  - ${c}`);
+    append('constants (spec literals):');
+    for (const c of h.constants) append(`  - ${c}`);
   }
-  return lines.join('\n');
+  if (!deferred.length) return lines.join('\n');
+  const marker = `… (${deferred.length} item(s) elided at cap)`;
+  const page = lines.join('\n');
+  return `${page.slice(0, Math.max(0, CAP - marker.length - 1))}\n${marker}`;
 }
 
 /** Build a handoff record from live substrate attempts + optional extras. */

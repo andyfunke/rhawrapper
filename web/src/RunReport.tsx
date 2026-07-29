@@ -50,8 +50,10 @@ export interface RunReportMetrics {
   judgmentDropped?: number;
   watcherSyntheses?: number;
   watcherReadings?: number;
-  metaWatcherSyntheses?: number;
-  metaWatcherReadings?: number;
+  watcherCacheHits?: number;
+  watcherCacheMisses?: number;
+  watcherWorldStaleSkips?: number;
+  corpseRejectionCeilingBreaches?: number;
   nodeRepairDraws?: number;
   nodeRepairWins?: number;
   observationPolls?: number;
@@ -366,8 +368,13 @@ export function RunReport({ metrics, costUsd }: {
             tone={nz(m.observationsCorroborated) > 0 ? 'ok' : undefined}
           />
           <Row
-            label="meta-watcher (syntheses / readings)"
-            value={`${fmt(m.metaWatcherSyntheses)} / ${fmt(m.metaWatcherReadings)}`}
+            label="watcher cache (hits / misses / stale-world skips)"
+            value={`${fmt(m.watcherCacheHits)} / ${fmt(m.watcherCacheMisses)} / ${fmt(m.watcherWorldStaleSkips)}`}
+          />
+          <Row
+            label="corpse rejection ceiling breaches"
+            value={fmt(m.corpseRejectionCeilingBreaches)}
+            tone={nz(m.corpseRejectionCeilingBreaches) > 0 ? 'warn' : undefined}
           />
           <Row
             label="judgment gates (operator/llm/dropped)"

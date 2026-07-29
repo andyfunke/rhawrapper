@@ -427,6 +427,8 @@ export interface FeatureProbe {
  */
 export interface DrawOpts {
   temperature?: number;
+  /** Bypass synthetic provider-stage spacing for an in-phase advisory read. */
+  bypassStageSpacing?: boolean;
   avoid?: string;
   /**
    * SET 36d — extra self-contained prompt context (e.g. build-stage
@@ -544,13 +546,6 @@ export interface LlmClient {
    * to the digest alone on anything unparseable. Optional.
    */
   watchEpoch?(digestPrompt: string, opts?: DrawOpts): Promise<string>;
-  /**
-   * SET 76 — the meta-watcher's engine: summarize the CROSS-RUN candidate
-   * cache (what has been tried, what won, what is exhausted). Distinct from
-   * `watchEpoch` because it answers a different question under a different
-   * system prompt. Returns EXHAUSTED/PRODUCTIVE/SUMMARY lines. Optional.
-   */
-  summarizeMeta?(digestPrompt: string, opts?: DrawOpts): Promise<string>;
   /**
    * SET 85 — ONE observation poll: a single question over AST facts. The
    * observatory issues these separately (idioms, dependencies, tropes,
