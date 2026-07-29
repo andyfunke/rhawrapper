@@ -1140,6 +1140,309 @@ show reduced tokens, STOP and re-plan; do not proceed to 95d.
 
 ---
 
+---
+
+# ACTIVE — SET 96. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Fold the standalone watcher call into the fill draw. Andy, 2026-07-28:
+#   "could we bundle the watcher calculation into an LLM call? … the watcher may even inject
+#    useful entropy into 1 of the 3 loops. One loop is watcher entropy infused 2/3 are fully
+#    decoupled." + "or the superbuffer construction should also execute or be executed by the
+#    watcher task."
+#
+# The two suggestions are one move at different levels: the watcher's *CPU* work merges into
+# the superbuffer's, and its *LLM* work merges into one of the K fill candidates. After this
+# set lands, `synthesizeForDraw` no longer issues a standalone LLM call for the watcher on the
+# fill path; SET 94's 94a (digest cache) and 94d (world-advance skip) become dead-code for the
+# watcher and continue to apply only to the meta-watcher.
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- The standalone `watch: state of the union` LLM call disappears from the IR-fill loop.
+- ONE of the K=3 fill candidates ("candidate 1") is "watcher-entropy-infused" — its prompt
+  includes the deterministic digest as inline context, replacing the standalone synthesis.
+  The other K−1 candidates remain fully decoupled (existing behavior).
+- Superbuffer assembly and watcher CPU work merge into ONE "assemble context" task that reads
+  the ledger + artifact exactly once. The task returns `{ pages, union, digest }` together.
+- Wall time per case drops by ~5-6 seconds (the standalone watcher call is gone). Token spend
+  drops by ~1.4k tokens per case (the standalone watcher's ~488→ / ~880← is folded into
+  candidate 1's existing prompt with negligible per-token increase).
+- Doctrine 20 satisfied: narrow the work unit (one call does one thing) and remove irrelevant
+  context (no separate digest handoff). Doctrine 21 satisfied: the union is still advisory —
+  the fill draw's ADOPTION oracle is unchanged (parse + conformance + execution), so the
+  watcher's inline presence in the prompt cannot certify the response.
+
+Work unit and identity:
+- New unit `AssembleContextTask(featureId, stage)` = { superbuffer pages, deterministic
+  digest, cached-or-none reading }. Pure CPU. Idempotent for the same ledger + artifact hash.
+- The task returns a `contextBundle`. Candidate 1 of a fill batch receives the bundle plus a
+  system-prompt suffix instructing the model to "note the pattern in the digest, then write
+  the assertion." Candidates 2..K receive the bundle without the suffix.
+
+Canonical state and owner:
+- New owner: `src/tier1/assembleContext.ts` — the single call that produces a `ContextBundle`.
+- Callers unchanged in shape: the five call sites that today invoke
+  `synthesizeForDraw → assembleSuperbuffer` sequentially now invoke `assembleContext` once,
+  destructure `{ superbufferText, digest, cachedReading }`, and pass all three into
+  `runLlmAction`.
+- `synthesizeForDraw` (in `runner.ts`) shrinks to a shim that only fires for the meta-watcher
+  (rha stage) and the build stage. The IR-fill path never calls it.
+
+Path inventory:
+- triggers: fill (~L1706), fallback fill (~L1987), born-red surgery (~L2438), test-rha
+  (~L2620 after SET 92), case-relay (~L5729). All five become `assembleContext` callers.
+- writers: none — this is a pure read. The advisory `watch.reading` state on the runner
+  becomes optional cache only (populated by candidate 1's response digest — see 96c).
+- readers: same as today (superbuffer packing).
+- fallbacks/reconstructions: if candidate 1 fails and candidate 2 accepts, the watcher-infused
+  entropy was consumed but not stored; that's fine. If ALL K fail, the next case's candidate 1
+  gets a fresh digest.
+
+Deterministic predicate (per candidate):
+- Candidate index 0 (first in the K-ladder): prompt = `IR_SYSTEM_HOLE` (SET 95) + digest
+  preamble ("The ledger records the following node activity: <digest>. Note the pattern, then
+  write the assertion for `<case name>`.") + superbuffer + case frame + hole marker.
+- Candidate index 1..K−1: prompt = `IR_SYSTEM_HOLE` + superbuffer + case frame + hole marker.
+  No digest preamble; no synthesis role.
+- On acceptance of candidate 0, cache the response's implicit reading (see 96c) so downstream
+  cases can reuse it without re-preamble. On acceptance of candidate 1..K−1, do NOT cache
+  (they were not asked to synthesize).
+
+Failure dispositions: unchanged. Candidate 0's acceptance path is identical to any other
+candidate — parse/conformance/execution oracle stays sovereign.
+
+Metrics and conservation equations:
+- Add: `watcherInfusedCandidates` (count of candidate-0 draws that ran with the digest
+  preamble), `watcherStandaloneCalls` (count of standalone watcher calls — should approach 0
+  on the IR-fill path; nonzero only from meta-watcher and build stages).
+- Invariant: `watcherStandaloneCalls_on_fill_path === 0` after 96 lands.
+- 94a's `watcherCacheHits` becomes meta-only. 94d's `watcherWorldStaleSkips` same. Rename them
+  in the metrics strip to `metaWatcherCacheHits` / `metaWatcherWorldStaleSkips` for honesty.
+
+Causal hypothesis:
+- 68 watcher calls in 78e36cc1 × ~6s = ~7 minutes of pure LLM latency for a run that also had
+  46 fill batches. If those 68 calls become 0 (with candidate 0 absorbing the synthesis role),
+  wall time drops by ~7 minutes on that spec. Combined with SET 94's other parts, the IR
+  phase should shrink from ~25m to ~15-17m.
+
+Falsifier:
+- Predicted post-fix observations:
+  - No log line matches `^\[ir\] llm call — watch:` on the IR-fill path (still allowed on
+    the RHA path for the meta-watcher).
+  - `watcherInfusedCandidates` roughly equals `fillBatches` (~46 on the 78e36cc1 spec).
+  - `watcherStandaloneCalls` on fill path === 0.
+  - Wall time on IR phase drops by ≥ 40% relative to the last measured 1.7.70/1.7.71 run.
+- Fix insufficiency:
+  - Any `^\[ir\] llm call — watch:` line on the fill path proves the fold didn't fully happen.
+  - `watcherInfusedCandidates === 0` proves the digest preamble is not being emitted.
+  - Wall time drop < 20% proves the CPU merge didn't save the round-trips.
+
+Production-shaped proof:
+- Class-based `LlmClient` that counts calls per `op`. Test asserts on a mock fill: `op === 'watch'`
+  count is 0, `op === 'ir'` count equals the K-ladder draws, and the first candidate's prompt
+  contains the digest preamble while the second/third do not.
+- Regression on the 78e36cc1 spec via mock: `watcherInfusedCandidates > 0`,
+  `watcherStandaloneCalls_on_fill_path === 0`.
+
+Terminal certification:
+- After 96 lands, delete the IR-fill path's `synthesizeForDraw` call sites. Keep the function
+  itself for the RHA meta-watcher and build-stage callers. Verify with grep.
+
+Release blockers:
+- Any IR-fill call site that still calls `synthesizeForDraw`.
+- Any candidate-0 prompt without the digest preamble (identifiable via a mock).
+- Any run where `watcherStandaloneCalls` on the fill path is nonzero.
+
+---
+
+Executable instructions (Cursor):
+
+## 96a — new module `src/tier1/assembleContext.ts`
+
+```ts
+/**
+ * SET 96 — one-shot context assembly.
+ *
+ * Replaces the sequential pair `synthesizeForDraw(...)` + `assembleSuperbuffer(...)` for
+ * the IR-fill path. Reads the ledger + artifact exactly once, produces the deterministic
+ * digest AND the superbuffer AND (when available) the last cached watcher reading.
+ *
+ * NO LLM CALL. The synthesis-role that the standalone watcher previously performed is
+ * folded into the FIRST candidate of the fill K-ladder — see 96b for the call-site
+ * change.
+ */
+import type { FeatureSpec, FeatureNode, GeneratedFile } from '../core/types';
+import type { IRParts } from '../core/irScaffold';
+import type { WatchEpoch, EpochDigest, WatchReport } from './watcher';
+import { buildEpochDigest, formatDigest, formatUnionPage } from './watcher';
+import { assembleSuperbuffer, formatSuperbufferForPrompt, type SuperbufferAssembly } from './superbuffer';
+import type { SubstrateHandoff } from './substrateHandoff';
+import type { Tier1Lesson } from './substrate';
+import type { Observation } from './observatory';
+import { formatObservatoryPage, ObservationLedger } from './observatory';
+import type { LedgerRow } from '../core/types';
+
+export interface ContextBundle {
+  /** Deterministic digest (never null; the "world" as of this call). */
+  digest: EpochDigest;
+  /** Rendered union page — carries the cached WATCH reading if any, else digest-only. */
+  unionText: string | null;
+  /** Full superbuffer assembly (for logLine + counter increment via emitSuperbufferAssembly). */
+  assembly: SuperbufferAssembly;
+  /** Superbuffer bytes ready to splice into the LLM prompt. */
+  superbufferText: string;
+  /** Digest preamble text for candidate-0's prompt — the "watcher-infused" bit. */
+  digestPreamble: string;
+}
+
+export interface AssembleContextOpts {
+  stage: WatchEpoch;
+  featureId: string;
+  spec: FeatureSpec;
+  feature: FeatureNode;
+  parts: IRParts | null;
+  stubs: GeneratedFile[];
+  lessons: Tier1Lesson[];
+  siblingParts: Map<string, IRParts>;
+  target: string;                                // as in assembleSuperbuffer
+  substrateHandoff?: SubstrateHandoff | null;
+  conceptText?: string | null;
+  ledgerRows: readonly LedgerRow[];
+  artifact: GeneratedFile[];
+  /** Optional cached reading from a prior candidate-0 acceptance. */
+  cachedReading?: WatchReport | null;
+  /** Observations (SET 85) — never LLM-called from here. */
+  observations?: readonly Observation[];
+}
+
+export function assembleContext(opts: AssembleContextOpts): ContextBundle {
+  const digest = buildEpochDigest({
+    epoch: opts.stage,
+    rows: opts.ledgerRows,
+    artifact: opts.artifact,
+    featureId: opts.featureId,
+  });
+  const unionText = formatUnionPage(digest, opts.cachedReading ?? null);
+  const assembly = assembleSuperbuffer({
+    spec: opts.spec,
+    feature: opts.feature,
+    parts: opts.parts,
+    stubs: opts.feature.stubs,
+    lessons: opts.lessons,
+    siblingParts: opts.siblingParts,
+    target: opts.target,
+    stage: 'fill',
+    conceptText: opts.conceptText ?? null,
+    substrateHandoff: opts.substrateHandoff ?? null,
+    unionText,
+  });
+  const superbufferText = formatSuperbufferForPrompt(assembly);
+  const digestPreamble = [
+    'The pipeline ledger records this activity so far:',
+    formatDigest(digest).slice(0, 800),
+    '',
+    'Note the recurring patterns above before writing your response.',
+  ].join('\n');
+  return { digest, unionText, assembly, superbufferText, digestPreamble };
+}
+```
+
+**Acceptance:** `assembleContext` called twice with the same inputs returns byte-identical
+`superbufferText` and `digestPreamble`. Pure.
+
+## 96b — thread `assembleContext` through the five IR-fill call sites
+
+At each of the five sites (fill / fallback fill / born-red surgery / test-rha / case-relay):
+1. Remove the `const union<X> = await synthesizeForDraw('ir', feature.id, ...)` line.
+2. Replace the following `assembleSuperbuffer({ ..., unionText: union<X> })` construction
+   with a `const ctx = assembleContext({ ... })` call.
+3. Use `emitSuperbufferAssembly('ir', feature.id, ctx.assembly, '<site>')` (from SET 92)
+   to preserve the log line and counter increment.
+4. Pass `ctx.superbufferText` as the fill payload today's code puts in place of the old
+   `formatSuperbufferForPrompt(assembly)` value.
+5. **Candidate 0 (first in the K-ladder) additionally receives the `ctx.digestPreamble`**
+   spliced into the errors[] or system-prompt-preamble slot of `runLlmAction`. Candidates
+   1..K−1 do not. This is the "watcher-entropy-infused" bit.
+
+Pattern for each candidate loop:
+
+```ts
+for (let attempt = 0; attempt < PERMUTATION_TEMPS.length; attempt++) {
+  metrics.<counter>++;
+  const isWatcherInfused = attempt === 0;
+  if (isWatcherInfused) metrics.watcherInfusedCandidates++;
+  const errors = [
+    /* existing per-case error strings */,
+    ctx.superbufferText,
+    isWatcherInfused ? ctx.digestPreamble : '',
+  ].filter(Boolean);
+  const fixed = await runLlmAction({
+    method: '<existing>', target: feature.id, phase: 'ir',
+    fn: () => opts.llm.fixTestCases(
+      spec, feature,
+      [{ name: caseHit.name, kind: caseHit.kind, errors }],
+      [], parts!.imports,
+      { /* existing opts */, temperature: PERMUTATION_TEMPS[attempt] },
+    ),
+  });
+  /* ... existing acceptance path ... */
+}
+```
+
+**Acceptance:** grep for `synthesizeForDraw\('ir'` returns zero hits in `runner.ts`.
+`synthesizeForDraw` itself remains (used by RHA meta-watcher / build).
+
+## 96c — cache candidate-0's implicit reading (optional; ship even without it)
+
+Candidate 0 accepts as a fill response — it returns a case body, not a WATCH_SCHEMA reading.
+There is no explicit reading to cache. This is FINE: the cost of re-emitting the digest
+preamble on the next case is one extra ~800-char string in a prompt that already runs 1200+
+tokens. No LLM round-trip is added. So 96c is a no-op initially — no cache is populated on
+this path, and `synthesizeForDraw`'s cache remains meta-watcher-only.
+
+If a future set wants to give the model a chance to explicitly synthesize (e.g., via a
+mixed-schema response that returns `{ union: string; cases: [...] }`), that's SET 96e. Not
+scoped here.
+
+## 96d — deprecate SET 94a's watcher-facing bits
+
+After 96b lands, in `synthesizeForDraw`:
+- 94a's `digestCacheKey` + `watch.cache` remain but are ONLY hit on the RHA meta-watcher and
+  build stages. Rename the metric fields to `metaWatcherCacheHits` and
+  `metaWatcherWorldStaleSkips` for accuracy.
+- 94d's `hasWorldAdvancedSince` predicate stays and continues to gate the meta-watcher.
+
+## 96e — regression tests
+
+New file `tests/tier1-set96-context-bundle.test.ts`:
+- Pure test of `assembleContext` idempotence.
+- Mock `runTier1Job` with a class-based `LlmClient` that counts calls per `op`. Assert
+  `op === 'watch'` count is 0 during an IR-fill batch (nonzero only in RHA phase).
+- Assert candidate 0's prompt contains the string
+  `The pipeline ledger records this activity so far:` and candidates 1..K−1 do not.
+- Assert `metrics.watcherInfusedCandidates > 0` and
+  `metrics.watcherStandaloneCalls_on_fill_path === 0`.
+
+### Gates for SET 96
+Same as SET 92. Order: 92 → 93 → 94 → 96 → 95 (95's LLM-as-transmission changes the prompt
+shape further, and 96 stays compatible: candidate 0 splices the preamble INTO the errors[]
+which is orthogonal to hole-only response enforcement). If 96 is not implemented, 94a/94d
+still deliver the compute win via caching rather than folding.
+
+### Interaction with SET 94
+- 94a's watcher cache becomes meta-watcher-only after 96 lands. Not deleted; renamed.
+- 94b's `bypassStageSpacing` remains applied to `watchEpoch` — the meta-watcher (still a
+  standalone call) benefits.
+- 94c (substrate cap) unchanged.
+- 94d's world-advance predicate becomes meta-watcher-only after 96 lands.
+- 94e (dead bodies out of meta page) unchanged.
+
+If you ship 96 before 94, drop 94a and 94d from the 94 landing (they'd be dead code for the
+fill path from day one). Keep 94b/94c/94e. Recommended order remains **94 first, then 96**,
+because 94a/94d still deliver a partial win for the meta-watcher and are cheap to keep.
+
 ## SET 91 — SHIPPED in 1.7.71 — freeze-gate collapse repair (executed by Claude at Andy's "execute everything yourself fuck it")
 
 Trigger: live-run 78e36cc1 on v1.7.70 produced 10 planned → **0 frozen** → 0 built → 0 entered
