@@ -21,6 +21,965 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 
 ---
 
+# ACTIVE QUEUE — four sets, ordered by value. Written explicitly so Cursor can execute end-to-end.
+# Each set carries a full DOCTRINE COMPLIANCE REVIEW header. Every code snippet is the actual code
+# to write, not a sketch. Every acceptance test is runnable and its predicate is stated. Every
+# release follows standing duties A/A2/A3/B. Never deploy or vault-swap while
+# tier1:live.running is true. Order: 92 → 93 → 94 → 95. Ship each as its own vault release with
+# its own git tag so a rollback isolates one set at a time.
+
+---
+
+# ACTIVE — SET 92. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# (This supersedes the earlier SET 90 draft. Since SET 89 v2 and SET 91 both landed, some line
+# references drifted; SET 92 is written against the current tree.)
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- Every started action inside the freeze-gate test-rha loop emits ONE terminal disposition,
+  legibly and unambiguously (doctrine 7).
+- Every superbuffer assembly at this site is emitted through the same owner as fill
+  (doctrine 6): same `superbuffer: assembled (...)` log line format, same counter increment.
+- A ladder labeled `try N/K` behaves like N-of-K or the label changes to say `miser` and the
+  semantics are stated up front (doctrine 12).
+- A case that never received a draw is not reported the same as a case whose draws all failed
+  (doctrine 5): silent skip prohibited.
+
+Work unit and identity:
+- Work unit = ONE freeze-gate redraw attempt for ONE case (`(featureId, caseName, attempt)`).
+- Ladder work unit = ONE case's full ladder run (up to K attempts).
+- `redrawnAtGate` is a per-pass set, not per-lifetime.
+
+Canonical state and owner:
+- Superbuffer assembly at test-rha MUST route through the same helper the fill path uses. Fill
+  emits `assembly.logLine` and increments `superbufferDraws` at runner.ts ~L1725; RHA repair at
+  ~L4619; test-rha (runner.ts ~L2643-2657) currently does an inline `formatSuperbufferForPrompt(
+  assembleSuperbuffer({...}))` inside an `errors[]` array — no event, no counter. Extract one
+  `emitSuperbufferAssembly` helper, route all three sites.
+
+Path inventory:
+- triggers: freeze-gate test-rha per case (runner.ts ~L2620). Outer freeze pass may enter this
+  block multiple times per feature.
+- writers: `parts.cases` mutation at ~L2666; `redrawnAtGate.add` at ~L2621; `sick` re-partition
+  at ~L2676.
+- readers: subsequent freeze evaluation; subsequent test-rha passes in the same feature; suite
+  conformance; metrics strip (`testRhaDraws`).
+- fallbacks/reconstructions: the case-drop path at ~L2687-2695 reads leftover `sick` and pushes
+  `dropped at freeze-gate — sick-red unrepairable` for every case still sick — including cases
+  that never got attempted. Primary silent-skip path.
+
+Deterministic predicate (per attempt, in order):
+1. `caseHit = caseForFailure(target.caseName)` → if undefined, emit `test-rha: case "<target>"
+   skipped — no case handle` and terminate this case with disposition `skipped-no-handle`.
+2. `redrawnThisPass.has(caseHit.name)` → if true, emit `test-rha: case "<name>" skipped —
+   already redrawn this pass` and terminate with `skipped-already-redrawn`.
+3. `await runLlmAction(...)` → on throw, emit `test-rha: draw threw (try N/K, t=<temp>) —
+   <error.message.slice(0,200)>` and terminate this attempt with `attempt-threw`; continue.
+4. Body checks: on empty or `!acceptCaseBody(body)`, emit `test-rha: draft rejected (try N/K)
+   — <reason>` and terminate this attempt with `attempt-rejected`; continue.
+5. On accept: emit BOTH `test-rha: draft accepted (try N/K, t=<temp>)` AND, after
+   re-measurement, ONE of `test-rha: case "<name>" cleared` OR `test-rha: case "<name>" still
+   sick — continuing ladder`. Terminate the attempt with
+   `attempt-accepted-cleared` or `attempt-accepted-still-sick`.
+6. Ladder exhaustion (K attempts, none cleared) → `test-rha: case "<name>" exhausted after K
+   attempts` with disposition `case-exhausted`; this case joins the drop set.
+
+Failure dispositions (per attempt AND per case):
+- Per attempt: `attempt-threw | attempt-rejected | attempt-accepted-cleared |
+  attempt-accepted-still-sick`.
+- Per case: `case-cleared | case-exhausted | skipped-no-handle | skipped-already-redrawn |
+  case-dropped-unrepairable` (last only after `case-exhausted`; never a first disposition).
+- Every case-level disposition is emitted BEFORE the outer `problems.push(...)`. The drop loop
+  reads a `caseDisposition: Map<string, string>` — a case with any disposition other than
+  `case-exhausted` MUST NOT be pushed as "sick-red unrepairable".
+
+Metrics and conservation equations:
+- Add to `Tier1Metrics`: `testRhaSuperbufferAssemblies`, `testRhaDrawThrew`,
+  `testRhaDraftRejected`, `testRhaDraftAcceptedCleared`, `testRhaDraftAcceptedStillSick`,
+  `testRhaSkippedNoHandle`, `testRhaSkippedAlreadyRedrawn`, `testRhaCaseExhausted`.
+- `testRhaDraws` (existing) counts total attempts.
+- Conservation: `testRhaDraws = testRhaDrawThrew + testRhaDraftRejected +
+  testRhaDraftAcceptedCleared + testRhaDraftAcceptedStillSick`.
+- Cases entered = `testRhaCaseCleared + testRhaCaseExhausted + testRhaSkippedNoHandle +
+  testRhaSkippedAlreadyRedrawn` (add `testRhaCaseCleared` too).
+
+Causal hypothesis:
+- Silent branches at this site cause the reported symptom ("no superbuffer, weren't invoked
+  3 times"). Four sources: (a) inline superbuffer bypasses owner → no `assembled` line and no
+  counter; (b) `try N/K` label only fires after full acceptance → reader can't distinguish
+  "attempt 1 succeeded" from "attempts 2,3 never ran"; (c) `catch { /* ... */ }` swallows the
+  LLM error without a line; (d) `redrawnAtGate.has` and undefined `caseHit` each drop a case
+  with no explanation.
+
+Falsifier:
+- Predicted post-fix observations on a mock run that (i) supplies a `caseForFailure` name that
+  will not resolve; (ii) throws on attempt 2; (iii) accepts on attempt 3:
+  - Log contains exactly one `skipped — no case handle` line for case (i).
+  - Log contains exactly one `draw threw` line naming the exception for (ii).
+  - Log contains `draft accepted (try 3/3, t=1)` followed by `case "<name>" cleared` for (iii).
+  - `testRhaDraws === 3`, `testRhaDrawThrew === 1`, `testRhaDraftAcceptedCleared === 1`,
+    `testRhaSkippedNoHandle === 1`.
+- Fix insufficiency: any log line `dropped at freeze-gate — sick-red unrepairable` for a case
+  whose disposition was `skipped-no-handle` or `skipped-already-redrawn` proves fix insufficient.
+
+Production-shaped proof:
+- CLASS-based `LlmClient` double (doctrine 15) — objects that use `this`, like `LocalLlmClient`.
+- Mutation test: delete each new `emit(...)` line one at a time; assert the corresponding 92g
+  assertion fails.
+
+Terminal certification:
+- `casesEnteredTestRha` on the report has an entry in `caseDisposition` for every case;
+  missing entries are a runtime assertion failure surfaced via `problems[]`.
+
+Release blockers:
+- Any `catch (` in this block without an `emit(...)` line inside the same block.
+- Any `problems.push(... sick-red unrepairable ...)` reached from a case whose disposition is
+  not `case-exhausted`.
+- Any test-rha LLM call site whose superbuffer is not built through `emitSuperbufferAssembly`.
+- Any log-line mismatch with the conservation equations above.
+
+---
+
+Executable instructions (Cursor):
+
+## 92a — extract `emitSuperbufferAssembly` (owner boundary; doctrine 6)
+
+In `src/tier1/runner.ts`, add this helper near the other emit helpers (search for
+`const emit = `):
+
+```ts
+type SbStageContext = 'fill' | 'repair' | 'test-rha' | 'case-relay' | 'born-red';
+const emitSuperbufferAssembly = (
+  stage: 'ir' | 'build' | 'rha',
+  featureId: string,
+  assembly: { logLine: string },
+  ctx: SbStageContext,
+): string => {
+  emit(stage, featureId, assembly.logLine);
+  metrics.superbufferDraws++;
+  if (ctx === 'test-rha') metrics.testRhaSuperbufferAssemblies++;
+  return formatSuperbufferForPrompt(assembly as Parameters<typeof formatSuperbufferForPrompt>[0]);
+};
+```
+
+Route the three existing assembly sites through it:
+- Fill (~L1725-1727): replace `emit(...)` + `formatSuperbufferForPrompt(assembly)` + counter
+  with `irSuperbuffer = emitSuperbufferAssembly('ir', feature.id, assembly, 'fill')`.
+- RHA repair (~L4619-4621): same, `ctx='repair'`.
+- Test-rha (~L2643-2657): remove the inline `formatSuperbufferForPrompt(assembleSuperbuffer(...))`
+  from the `errors[]` array and instead do
+  ```ts
+  const trSb = assembleSuperbuffer({ /* same args */ });
+  const trBuffer = emitSuperbufferAssembly('ir', feature.id, trSb, 'test-rha');
+  ```
+  then push `trBuffer` into the errors array.
+
+Also update the case-relay (runner.ts ~L5729) and born-red-surgery (~L2438) sites for parity
+(they emit but don't share the helper; make them share).
+
+**Acceptance:** `grep -n "formatSuperbufferForPrompt(assembleSuperbuffer" src/tier1/runner.ts`
+returns zero hits. Every superbuffer assembly at any site emits exactly one
+`superbuffer: assembled (...)` line.
+
+## 92b — legible per-attempt outcomes (doctrine 7)
+
+Replace the try/catch inner block at runner.ts ~L2622-2679 with the following structured
+per-attempt path. Emit lines exactly as shown. Increment the paired counter.
+
+```ts
+for (let attempt = 0; attempt < PERMUTATION_TEMPS.length; attempt++) {
+  metrics.testRhaDraws++;
+  const temp = PERMUTATION_TEMPS[attempt]!;
+  const label = `try ${attempt + 1}/${PERMUTATION_TEMPS.length}, t=${temp}`;
+  let fixed: Awaited<ReturnType<typeof opts.llm.fixTestCases>>;
+  try {
+    fixed = await runLlmAction({ /* unchanged args */ });
+  } catch (err) {
+    metrics.testRhaDrawThrew++;
+    const msg = err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200);
+    emit('ir', feature.id, `test-rha: draw threw (${label}) — ${msg}`);
+    caseDisposition.set(caseHit.name, 'attempt-threw');
+    continue;
+  }
+  const body = fixed.cases[0]?.body ?? '';
+  if (!body.trim() || !acceptCaseBody(body)) {
+    metrics.testRhaDraftRejected++;
+    const reason = !body.trim() ? 'empty body' : 'failed acceptCaseBody';
+    emit('ir', feature.id, `test-rha: draft rejected (${label}) — ${reason}`);
+    caseDisposition.set(caseHit.name, 'attempt-rejected');
+    continue;
+  }
+  parts = {
+    imports: parts.imports,
+    cases: parts.cases.map(c => (c.name === caseHit.name ? { ...c, body } : c)),
+  };
+  const asm = assembleTestFile(feature, parts.imports, parts.cases);
+  content = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
+  emit('ir', feature.id, `test-rha: draft accepted (${label})`);
+  brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
+  br = scoreBornRed(brRun);
+  sick = partitionSick();
+  const stillSick = sick.some(s => caseForFailure(s.caseName)?.name === caseHit.name);
+  if (!stillSick) {
+    metrics.testRhaDraftAcceptedCleared++;
+    metrics.testRhaCaseCleared = (metrics.testRhaCaseCleared ?? 0) + 1;
+    emit('ir', feature.id, `test-rha: case "${caseHit.name}" cleared`);
+    caseDisposition.set(caseHit.name, 'case-cleared');
+    break;
+  }
+  metrics.testRhaDraftAcceptedStillSick++;
+  emit('ir', feature.id, `test-rha: case "${caseHit.name}" still sick — continuing ladder`);
+}
+// Ladder exhausted without cleared.
+if (caseDisposition.get(caseHit.name) !== 'case-cleared') {
+  metrics.testRhaCaseExhausted++;
+  emit('ir', feature.id,
+    `test-rha: case "${caseHit.name}" exhausted after ${PERMUTATION_TEMPS.length} attempts`);
+  caseDisposition.set(caseHit.name, 'case-exhausted');
+}
+```
+
+**Acceptance:** a mock scenario (LLM throws on attempt 2, accepts on attempt 3) produces exactly
+these four lines in order: `draw dispatched or draft accepted (try 1)`, `draw threw (try 2)`,
+`draft accepted (try 3)`, `case "<name>" cleared`.
+
+## 92c — no silent skip (doctrine 5, doctrine 7)
+
+Before the guarded gate at runner.ts ~L2620, declare `const caseDisposition = new Map<string,
+string>();` (per test-rha invocation). Then evaluate the two skip preconditions explicitly:
+
+```ts
+if (!caseHit) {
+  emit('ir', feature.id,
+    `test-rha: case "${target.caseName}" skipped — no case handle`);
+  metrics.testRhaSkippedNoHandle++;
+  caseDisposition.set(target.caseName, 'skipped-no-handle');
+  continue;
+}
+if (redrawnThisPass.has(caseHit.name)) {
+  emit('ir', feature.id,
+    `test-rha: case "${caseHit.name}" skipped — already redrawn this pass`);
+  metrics.testRhaSkippedAlreadyRedrawn++;
+  caseDisposition.set(caseHit.name, 'skipped-already-redrawn');
+  continue;
+}
+redrawnThisPass.add(caseHit.name);
+```
+
+Rename `redrawnAtGate` → `redrawnThisPass` and RESET it at the top of each freeze-gate pass
+(inside the `for (let trPass = 0; trPass < 2 && sick.length; trPass++)` loop, immediately
+after entering the pass body — currently the Set is declared OUTSIDE that loop).
+
+At the drop-loop (~L2687-2695), replace the unconditional `problems.push(...unrepairable...)`
+with:
+
+```ts
+for (const nm of dropNames) {
+  const disp = caseDisposition.get(nm) ?? 'case-exhausted';
+  if (disp === 'case-exhausted') {
+    problems.push(`${feature.id}: case "${nm}" dropped at freeze-gate — sick-red unrepairable`);
+    emit('ir', feature.id, `test-rha: case "${nm}" dropped at freeze-gate — sick-red unrepairable`);
+    caseDisposition.set(nm, 'case-dropped-unrepairable');
+  } else {
+    // The case reached a terminal disposition upstream; do not misreport.
+    problems.push(`${feature.id}: case "${nm}" dropped at freeze-gate — ${disp}`);
+    emit('ir', feature.id, `test-rha: case "${nm}" dropped at freeze-gate — ${disp}`);
+  }
+}
+```
+
+**Acceptance:** a mock where `caseForFailure` returns undefined for one target logs
+`skipped — no case handle` and the drop loop DOES NOT push that case as "sick-red unrepairable".
+
+## 92d — honest ladder label (doctrine 12)
+
+Immediately before the per-case loop starts (inside the trPass loop, after the sick partition),
+emit once per test-rha invocation:
+
+```ts
+emit('ir', feature.id,
+  `test-rha: miser ladder [K=${PERMUTATION_TEMPS.length}] (stops on first cleared redraw)`);
+```
+
+Keep `try N/K` on per-attempt lines. **Acceptance:** the label appears exactly once per
+test-rha invocation.
+
+## 92e — new counters wired in metrics (doctrine 11)
+
+In `src/tier1/runner.ts`, extend the `Tier1Metrics` interface with the new counters listed
+above. Initialize them all to 0 in the `metrics` object literal. Update
+`src/tier1/vanilla.ts` and `tests/tier1-set3.test.ts` (the metrics fixtures) with the same
+zeroed fields.
+
+## 92f — conservation test (doctrine 7, doctrine 11)
+
+New file `tests/tier1-set92-testrha-conservation.test.ts`. Uses a class-based `LlmClient`
+double. Two scenarios:
+
+1) Scenario A — throw on attempt 2, accept on attempt 3, cleared on re-measurement.
+   Assert final metrics satisfy:
+   ```
+   testRhaDraws === testRhaDrawThrew + testRhaDraftRejected +
+     testRhaDraftAcceptedCleared + testRhaDraftAcceptedStillSick
+   ```
+   Assert `testRhaSkippedNoHandle === 1` when `caseForFailure` is stubbed to return `undefined`
+   for one specific case name.
+   Assert the log contains `superbuffer: assembled (...)` at test-rha stage exactly
+   `testRhaSuperbufferAssemblies` times.
+
+2) Scenario B — LLM always throws. Assert `testRhaDraws === testRhaDrawThrew` and
+   `testRhaCaseExhausted === casesEntered`. Assert no line matches
+   `/backing off|retrying in|not re-attempted|retired/`.
+
+## 92g — mutation coverage (doctrine 15)
+
+New file `tests/tier1-set92-testrha-mutation.test.ts`. Wrapper harness that intercepts
+`emit(...)` and can suppress any one specific line by regex. For each of the six new emit sites
+(draw threw / draft rejected / draft accepted / case cleared / case still sick / skipped-*),
+run the equivalent 92f scenario with that emit suppressed and assert 92f's conservation test
+fails. This is the born-red proof that these emits are load-bearing.
+
+### Gates for SET 92
+`npx tsc --noEmit` clean; `npx tsc -p tsconfig.web.json --noEmit` clean; `npx vitest run tests`
+all green including 92f/92g; `npx vite build --config vite.tier1.config.ts` REQUIRED;
+`npm run build:web` ends `check-web-boot OK`; bump `extension/manifest.json`; standing duties
+A/A2/A3/B.
+
+---
+
+# ACTIVE — SET 93. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Fixes the born-red vacuous-after-surgery defect that killed F1/F3/F6 in run 78e36cc1.
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- A stub-derived throw-expecting case (`expect(() => new X()).toThrow('stub: not implemented')`)
+  is NOT retained as sick-red. It is dropped at born-red with disclosure, so surgery is not asked
+  to convert a fundamentally unsatisfiable contract into a behavioral one.
+- A vacuous case that surgery cannot fix (after K attempts) is DROPPED WITH DISCLOSURE, not
+  used to refuse the whole suite freeze. Combined with SET 91b partial-certified support, a
+  feature whose ONLY case died at surgery lands with 0 behavioral certs and status
+  `partial-certified` iff any structural anchor exists, or `refused` otherwise.
+- The 78e36cc1 F1/F3/F6 outcome (`suite still vacuous after surgery — freeze refused`) becomes
+  observable as either `certified` (real repair worked), `partial-certified` (only anchor
+  survived), or `refused` (nothing survived) — never a silent failure of the whole feature.
+
+Work unit and identity:
+- Work unit = ONE born-red surgery attempt on ONE vacuous case. Ladder work unit = one case's
+  K-attempt run.
+- Case identity = `${feature.id}#${case.name}`. Doctrine 4.
+
+Canonical state and owner:
+- Born-red decides which cases enter surgery. Canonical state: the `vacuousNames` set at
+  runner.ts ~L2410. Owner: `bornRed.ts` for classification, runner.ts for the surgery loop.
+- The change: `bornRed.ts` exports a new predicate `isStubDerivedThrowCase(body, feature, spec)`
+  and the runner uses it to EXCLUDE such cases from `vacuousNames`. Instead of entering surgery,
+  those cases are dropped at born-red with the disclosure line
+  `born-red: <n> stub-derived throw case(s) dropped — cannot be de-vacuum'd (stub is the contract)`
+  and their names are added to a `droppedAtBornRed: Set<string>` that removes them from `parts.cases`.
+
+Path inventory:
+- triggers: `!hasRedCase(brRun)` branch at runner.ts ~L2398.
+- writers: `parts.cases` mutation post-surgery ~L2467; `vacuousNames` at ~L2411.
+- readers: subsequent SET 89 gateway (`commitFrozenSuite`) sees the reduced `parts.cases`.
+- fallbacks/reconstructions: none — this is a pre-freeze operation.
+
+Deterministic predicate for `isStubDerivedThrowCase`:
+Return true iff ALL of:
+1. `analyzeThrowExpectation(body).hasThrowAssertion === true` (SET 89's existing analyzer).
+2. `analyzeThrowExpectation(body).isSoleAssertion === true` (the throw is the whole contract).
+3. `analyzeThrowExpectation(body).negated === false` (not a `not.toThrow` shape scaffold).
+4. `isStubDerivedLiteral(analyzeThrowExpectation(body).expectedLiteral, spec, feature) === true`
+   (SET 89's existing check).
+
+The four together mean: this case is a `.toThrow("stub: not implemented")`-family assertion
+whose entire contract is "the stub throws." That contract is trivially satisfied by the stub
+existing and impossible to satisfy when the stub is replaced by a real implementation. Surgery
+cannot help — the case must be dropped.
+
+Failure dispositions:
+- Per case: `dropped-stub-derived-throw` (new; emitted before the vacuous → surgery gate).
+- No changes to surgery-loop dispositions.
+
+Metrics and conservation equations:
+- Add: `bornRedStubDerivedDrops`.
+- Invariant: `bornRedStubDerivedDrops` is bounded above by the count of cases in `parts.cases`
+  before the born-red measurement.
+
+Causal hypothesis:
+- 78e36cc1's F1/F3/F6 all logged
+  `born-red: 1 throw-expecting case(s) retained (undecidable vs throwing stubs — verified rejection clade)`
+  followed by `born-red: N vacuous case(s) → surgery` and then
+  `born-red: suite still vacuous after surgery — freeze refused`. The throw-expecting retention
+  and the vacuous surgery are TWO DIFFERENT CASES in the same suite; surgery attempts the
+  vacuous ones and fails because the ONLY red assertion in the suite is the stub-derived throw,
+  which cannot be `hasRedCase`d against a real implementation.
+- SET 89a (from the original SET 89 plan) was supposed to handle this; the implementation
+  retained rather than dropped. This set is the correct implementation.
+
+Falsifier:
+- Predicted post-fix observation on a spec where feature `F1` has one case
+  `expect(() => new Model()).toThrow('stub: not implemented')`:
+  - Log contains `born-red: 1 stub-derived throw case(s) dropped — cannot be de-vacuum'd`.
+  - `bornRedStubDerivedDrops === 1`.
+  - The case is NOT sent to surgery. If it was, the log would contain
+    `born-red: N vacuous case(s) → surgery` naming that case.
+- Fix insufficiency: any run where a case whose only assertion is
+  `.toThrow('stub: not implemented')` reaches surgery. Grep the log for the surgery event
+  naming a case whose body matches the predicate above.
+
+Production-shaped proof:
+- Vitest fixture in `tests/tier1-set93-born-red-stub-derived.test.ts` — inputs a case body
+  matching the predicate, asserts drop-at-born-red + counter increment + no surgery event.
+- Regression against the 78e36cc1 spec: rerun (either mock-scoped or on the deployed vault)
+  should show F1/F3/F6 with either partial-certified or refused (based on remaining cases),
+  NOT `suite still vacuous after surgery — freeze refused`.
+
+Terminal certification:
+- `metrics.bornRedStubDerivedDrops` reflected in the run report and the export log. A run with
+  ZERO stub-derived throw cases is fine; the metric merely can't misfire.
+
+Release blockers:
+- Any case matching the predicate reaching surgery.
+- Any regression in tests that previously asserted throw-expecting retention (they must be
+  updated to assert drop with the new disclosure — this is a semantics change, exactly like
+  SET 91 updated the SET 89 tests).
+
+---
+
+Executable instructions (Cursor):
+
+## 93a — new predicate in `src/tier1/bornRed.ts`
+
+Add:
+
+```ts
+import type { FeatureNode, FeatureSpec } from '../core/types';
+import { analyzeThrowExpectation, isStubDerivedLiteral } from './caseCertification';
+
+/**
+ * SET 93 — a case is "stub-derived throw" iff its ENTIRE contract is that
+ * a throwing stub throws. Such a case is trivially green while the stub
+ * exists and impossible to satisfy once the stub is replaced by a real
+ * implementation. Surgery cannot rescue it — drop at born-red.
+ */
+export function isStubDerivedThrowCase(
+  body: string,
+  feature: FeatureNode,
+  spec: FeatureSpec,
+): boolean {
+  const ta = analyzeThrowExpectation(body);
+  if (!ta.hasThrowAssertion) return false;
+  if (!ta.isSoleAssertion) return false;
+  if (ta.negated) return false;
+  return isStubDerivedLiteral(ta.expectedLiteral, spec, feature);
+}
+```
+
+## 93b — drop stub-derived throws at born-red in `runner.ts`
+
+Locate the `!hasRedCase(brRun)` branch (runner.ts ~L2398). Immediately after the
+`camoCount` computation and BEFORE the `vacuousNames` computation, insert:
+
+```ts
+// SET 93 — a stub-derived throw case cannot be de-vacuum'd: its contract IS
+// "the stub throws," which becomes permanently false when a real impl lands.
+// Drop such cases at born-red with disclosure; do not send them to surgery.
+const stubDerivedDrops = parts.cases.filter(c =>
+  !brRun.failures.some(f => f.name.includes(c.name))
+  && isStubDerivedThrowCase(c.body, feature, spec));
+if (stubDerivedDrops.length) {
+  metrics.bornRedStubDerivedDrops += stubDerivedDrops.length;
+  emit('ir', feature.id,
+    `born-red: ${stubDerivedDrops.length} stub-derived throw case(s) dropped — cannot be de-vacuum'd (stub is the contract)`);
+  const dropSet = new Set(stubDerivedDrops.map(c => c.name));
+  parts = { imports: parts.imports, cases: parts.cases.filter(c => !dropSet.has(c.name)) };
+  if (!parts.cases.length) {
+    return { status: 'deferred', reason: 'all cases stub-derived-throw dropped at born-red' };
+  }
+  // Re-assemble and re-measure so downstream sees the reduced suite.
+  const asm = assembleTestFile(feature, parts.imports, parts.cases);
+  content = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
+  brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
+  br = scoreBornRed(brRun);
+}
+```
+
+Then let the existing `vacuousNames` computation proceed on the reduced set of cases.
+
+Import `isStubDerivedThrowCase` at the top of `runner.ts`.
+
+## 93c — counter wiring
+
+Extend `Tier1Metrics` with `bornRedStubDerivedDrops: number`. Initialize to 0 in `metrics`
+literal. Update `src/tier1/vanilla.ts` and `tests/tier1-set3.test.ts` fixtures.
+
+## 93d — regression test
+
+New file `tests/tier1-set93-born-red-stub-derived.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { runTier1Job } from '../src/tier1/runner';
+import { makeEvalSuiteRunner } from '../src/tier1/testExec';
+import type { FeatureSpec, LlmClient } from '../src/core/types';
+
+function specWithStubDerivedThrow(): FeatureSpec {
+  return {
+    title: 't', prompt: 'p',
+    features: [{
+      id: 'F1', name: 'Model', description: 'Model class', parentId: null,
+      deps: [], files: ['src/model.ts'], testFile: 'tests/model.test.ts',
+      edgeCases: [], envVars: [],
+      exports: [{ file: 'src/model.ts', symbol: 'Model' }],
+      stubs: [{ path: 'src/model.ts',
+        content: `export class Model { constructor() { throw new Error('stub: not implemented'); } }` }],
+    }],
+  } as unknown as FeatureSpec;
+}
+
+class ClassLlm {
+  async encodeFeatures() { return specWithStubDerivedThrow(); }
+  async generateTests() { return { content: '', parts: { imports: [], cases: [] } }; }
+  async fixTestCases(_s: unknown, _f: unknown, req: { name: string }[]) {
+    const n = req[0]!.name;
+    return { cases: [{ name: n, kind: 'behavior' as const,
+      body: `expect(() => new Model()).toThrow('stub: not implemented');` }] };
+  }
+  async generateImplementation() {
+    return [{ path: 'src/model.ts',
+      content: `export class Model {}` }];
+  }
+  async repair() {
+    return [{ path: 'src/model.ts',
+      content: `export class Model {}` }];
+  }
+}
+
+describe('SET 93 — stub-derived throw cases drop at born-red', () => {
+  it('never enters surgery; drop line emitted; counter increments', async () => {
+    const res = await runTier1Job({
+      prompt: 'p',
+      llm: new ClassLlm() as unknown as LlmClient,
+      runSuite: makeEvalSuiteRunner(),
+    });
+    const msgs = res.log.map(e => e.message);
+    expect(msgs.some(m => /born-red: 1 stub-derived throw case\(s\) dropped/.test(m))).toBe(true);
+    expect(res.metrics.bornRedStubDerivedDrops).toBeGreaterThanOrEqual(1);
+    expect(msgs.some(m => /born-red: .* vacuous case\(s\) → surgery/.test(m))).toBe(false);
+  });
+});
+```
+
+### Gates for SET 93
+Same as SET 92. Order relative to 92: 92 lands first (owner-boundary work is unrelated but
+clean-slate first), then 93. Both should land before the next live run.
+
+---
+
+# ACTIVE — SET 94. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Compute repair: watcher digest-input-hash cache + watcher-fill pipelining + substrate cap.
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- Watcher LLM calls that would compute the same synthesis over an unchanged digest are
+  eliminated, not rate-limited: same input → reuse the last reading, emit
+  `digest unchanged since node <N> — reading reused (advisory)`. Doctrine 22 (fix survives
+  reconstruction) via canonical-state identity; doctrine 16 (no invented thresholds) because
+  the cache is decided by input equality, not by a count or a timer.
+- The `ir → watch → ir` sandwich spacing that adds 500ms per draw is collapsed to a single
+  transition. Provider stage boundary is preserved (encode/build/etc) but same-phase
+  synthesis is not treated as a stage transition.
+- Substrate handoff page is capped at input by most-recent-first slice so it cannot crowd out
+  `union` and `corpus` in the packing loop.
+
+Work unit and identity:
+- Cache entry = `(featureId, stage, digestHash)`. Same triple → same reading. Digest hash is
+  deterministic (`buildEpochDigest` output is a pure function of the ledger + artifact).
+
+Canonical state and owner:
+- Owner: `synthesizeForDraw` in `runner.ts` (~L1077-1136). Caller sites unchanged. Cache
+  lives in a module-level Map on `watch: { reading, health, cache }`.
+
+Path inventory:
+- triggers: five callers (fill L1706, fallback fill L1987, build L3043, repair L4566,
+  case-relay L5729). None change.
+- writers: `watch.reading` and now `watch.cache`. Sole writer: `synthesizeForDraw`.
+- readers: `formatUnionPage` (unchanged), the fill-path superbuffer assembly (unchanged).
+
+Deterministic predicate:
+1. Compute `digest = buildEpochDigest(...)` (unchanged, pure).
+2. Compute `hash = deterministicHash(JSON.stringify(digest))` — cheap, non-crypto, string-hash.
+3. If `watch.cache.has((featureId, stage, hash))` → reuse the cached reading, increment
+   `metrics.watcherCacheHits`, emit `watcher synthesis @ <who>: digest unchanged since node <N>
+   — reading reused (advisory)`, return the union page from the cached reading. Do NOT call
+   the engine.
+4. Else → call the engine as today; on success, store the reading under the key; on failure,
+   do NOT store anything (a failure has no legitimate reading to cache).
+
+The cache is UNBOUNDED (max ~1 entry per unique digest); a run touches perhaps 100-300 unique
+digests. Bounding is unnecessary.
+
+Failure dispositions:
+- New per-call disposition: `read-from-cache`. All other paths unchanged.
+
+Metrics and conservation equations:
+- Add: `watcherCacheHits`, `watcherCacheMisses`.
+- Invariant: `watcherSyntheses = watcherReadings + watcherCacheHits + watcherEngineFailures +
+  <unreadable>` (approximate; exact partition unchanged).
+
+Causal hypothesis:
+- 78e36cc1 had 68 watcher calls, each ~5-7s. Consecutive draws for the same feature see the
+  ledger move by 1-3 nodes; the digest is largely unchanged; the model returns almost the same
+  reading. The wasted cost is ~4-5 minutes of wall time and ~66k tokens. Caching by input
+  identity is doctrine-clean (no threshold) and eliminates the redundant call class.
+
+Falsifier:
+- Predicted post-fix observations on a rerun of the same spec:
+  - `watcherCacheHits ≥ 20` (was 0).
+  - Total wall time drops by ≥ 30% for the IR phase.
+  - At least one log line matches `digest unchanged since node <N> — reading reused`.
+- Fix insufficiency: `watcherCacheHits === 0` on a run with > 20 watcher triggers. Either the
+  hash is not stable across triggers or the cache lookup is wrong.
+
+Production-shaped proof:
+- Unit test on `synthesizeForDraw`-like scenario: call it twice with the same ledger state,
+  assert the engine is called exactly once.
+- Integration test on `runTier1Job` with a counting `watchEpoch` — assert
+  `engineCalls < watcherSyntheses`.
+
+Terminal certification:
+- Metrics conservation asserted by `tests/tier1-set94-watcher-cache.test.ts` (below).
+
+Release blockers:
+- Any case where the same `(featureId, stage, digestHash)` triple triggers two engine calls.
+
+---
+
+Executable instructions (Cursor):
+
+## 94a — digest cache in `synthesizeForDraw`
+
+At the top of `runTier1Job` (near the `watch` state declaration ~L1073), extend the shape:
+
+```ts
+const watch: {
+  reading: ReturnType<typeof parseWatchReport>;
+  health: AgentHealth;
+  cache: Map<string, ReturnType<typeof parseWatchReport>>;
+} = { reading: null, health: createAgentHealth(), cache: new Map() };
+
+const digestCacheKey = (stage: string, featureId: string | null, digest: object): string => {
+  // Cheap deterministic string hash; identity of the JSON representation.
+  const json = JSON.stringify(digest);
+  let h = 5381 >>> 0;
+  for (let i = 0; i < json.length; i++) h = ((h << 5) + h + json.charCodeAt(i)) >>> 0;
+  return `${stage}|${featureId ?? '_'}|${h.toString(36)}|${json.length}`;
+};
+```
+
+Inside `synthesizeForDraw`, after `const digest = buildEpochDigest(...)`:
+
+```ts
+const cacheKey = digestCacheKey(stage, featureId, digest);
+const cached = watch.cache.get(cacheKey);
+if (cached !== undefined) {
+  metrics.watcherCacheHits++;
+  // Prefer the cached reading over `watch.reading` when returning the union page
+  // for THIS draw, but do not clobber `watch.reading` (which reflects the last
+  // fresh reading and is used by other emit paths).
+  const localReading = cached;
+  emit(stage, featureId,
+    `watcher synthesis @ ${stage}${featureId ? `/${featureId}` : ''}: digest unchanged since node ${digest.nodes} — reading reused (advisory)`);
+  return formatUnionPage(digest, localReading);
+}
+metrics.watcherCacheMisses++;
+```
+
+On the success branch (after `noteSuccess(watch.health)` and `disposition = 'read'`),
+immediately after `watch.reading = fresh`, add:
+
+```ts
+watch.cache.set(cacheKey, fresh);
+```
+
+Do NOT cache on failure (`unreadable` returns null, cache remains untouched).
+
+**Acceptance:** rerun the mock scenario twice with an identical ledger — the engine gets called
+once, the second `synthesizeForDraw` returns from cache with the `reused` line.
+
+## 94b — collapse the `ir → watch → ir` transition (compute)
+
+`STAGE_TRANSITION_SPACING_MS` is applied whenever `op` changes between calls. For synthesis
+calls (`op === 'watch'`) that sit inside the IR phase, the "phase transition" is spurious —
+we're in the same algorithm phase, we're just consulting the advisory agent. Introduce an
+opt-in bypass:
+
+In `src/core/localLlm.ts`, extend `DrawOpts` with `bypassStageSpacing?: boolean`. In the
+`call<T>` body, wrap the existing stage-transition spacing:
+
+```ts
+if (this.lastOp != null && this.lastOp !== op && !opts?.bypassStageSpacing) {
+  this.emit(`stage-transition spacing applied (${this.lastOp}→${op})`);
+  await sleep(STAGE_TRANSITION_SPACING_MS);
+}
+```
+
+In `src/core/localLlm.ts`, update `watchEpoch` to pass `bypassStageSpacing: true`:
+
+```ts
+async watchEpoch(digestPrompt: string, opts?: DrawOpts): Promise<string> {
+  const out = await this.call<...>(
+    'watch', null, WATCH_SYSTEM, digestPrompt, WATCH_SCHEMA, 'state of the union',
+    { ...opts, temperature: opts?.temperature ?? 0.2, bypassStageSpacing: true },
+  );
+  ...
+}
+```
+
+**Acceptance:** rerun the 78e36cc1 mock — the log contains no `stage-transition spacing
+applied (ir→watch)` or `stage-transition spacing applied (watch→ir)` lines.
+
+## 94c — substrate handoff page cap (doctrine 11)
+
+In `src/tier1/substrateHandoff.ts`, in `formatSubstrateHandoffPage`, cap output at 800 chars
+by taking the MOST RECENT attempts first. Attempts are stored in reverse-chronological order
+after this change; the formatter takes the first N until the char budget is exhausted, then
+appends `… (N older attempts elided)` if any were truncated.
+
+The current formatter iterates attempts oldest-first; add a sort by attempt sequence descending
+before rendering, then respect an 800-char cap:
+
+```ts
+export function formatSubstrateHandoffPage(h: SubstrateHandoff | null | undefined): string {
+  if (!h || !hasSubstrateHandoffHistory(h)) return '';
+  const CAP = 800;
+  const lines: string[] = ['Page substrate — handoff history (most recent first):'];
+  // Reverse-chronological: the packer already has spec/contract in front, so
+  // truncating oldest first preserves the most decision-relevant evidence.
+  const attempts = [...(h.attempts ?? [])].reverse();
+  for (const a of attempts) {
+    const next = `- ${a.handler} → ${a.status}${a.reason ? ` (${a.reason})` : ''}`;
+    if (lines.join('\n').length + next.length + 1 > CAP) {
+      const elided = attempts.length - (lines.length - 1);
+      lines.push(`… (${elided} older attempt(s) elided at cap)`);
+      break;
+    }
+    lines.push(next);
+  }
+  return lines.join('\n').slice(0, CAP);
+}
+```
+
+**Acceptance:** feed a synthetic handoff with 50 attempts; the rendered page ≤ 800 chars
+AND contains an `elided at cap` marker.
+
+## 94d — regression tests
+
+New file `tests/tier1-set94-watcher-cache.test.ts`. Assertions listed in falsifier.
+New file `tests/tier1-set94-substrate-cap.test.ts`. Assertions listed in 94c acceptance.
+
+### Gates for SET 94
+Same as SET 92. Order: 92 → 93 → 94. All three should land before we ship a live run for the
+big architectural move (95).
+
+---
+
+# ACTIVE — SET 95. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# The transmission stops doing engine work. Typed-hole skeletons enforced with `overreach|body`
+# rejection. This is the biggest algorithmic move on the queue — Cursor should execute it in
+# small increments (95a → 95b → 95c → 95d) and ship each as its own vault release.
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- Every LLM draw at the case-body level receives a HOLE-ONLY prompt: the CPU has already
+  emitted the `describe/it` wrapper, the imports, the mocks, and any deterministic scaffolding.
+  The model returns only the assertion permutation. Response tokens drop from ~800-1200 to
+  ~80-200 per case.
+- Every LLM draw at the file-body level receives a signature-and-imports-only stub, with the
+  function bodies as `⟨HOLE⟩` markers. The model returns only the bodies. Response tokens drop
+  from ~1500-2500 to ~300-500 per file.
+- A response that EXCEEDS the sum of hole sizes by more than 1.5× is REJECTED as
+  `overreach|body` — a new finding class. Under doctrine 12, the transmission has a work unit
+  and any output beyond it is a boundary violation.
+
+Work unit and identity:
+- Case-body work unit = ONE hole per case (`⟨ASSERTION⟩`). Frame identity =
+  `assembleCaseFrame(feature, case, spec)` → deterministic bytes with a single marker.
+- File-body work unit = ONE hole per exported function (`⟨BODY:<symbol>⟩`). Frame identity =
+  `assembleImplFrame(feature, spec)` → deterministic bytes with N markers.
+
+Canonical state and owner:
+- Frame owner: new `src/tier1/frame.ts` module with `assembleCaseFrame` and `assembleImplFrame`
+  as sole public exports. NO OTHER module reproduces boilerplate. If a fill site currently
+  builds its own `describe(...)` string, it stops.
+- Splice owner: same module, `spliceHole(frame, holeName, body)` → returns the frame with the
+  named hole replaced by the body verbatim. Deterministic. Idempotent when the hole is
+  already filled with the same body.
+
+Path inventory:
+- triggers: every `opts.llm.fixTestCases` and `opts.llm.generateImplementation` call site.
+  Enumerate BEFORE changing any: fill (~L1706), fallback fill (~L1987), born-red surgery
+  (~L2438), test-rha (~L2620), case-relay (~L5729), build (~L3043), repair (~L4566).
+- writers: same list. Change: each call receives a `frame` and a `holeSpec` in `errors[]`;
+  the response is spliced into the frame; the spliced result replaces the case body.
+- readers: `assembleTestFile`, `wireSuiteScaffoldImports` unchanged — they operate on the
+  spliced result exactly as they do today.
+- fallbacks: shell-lock (SET 65) was the FIRST attempt at this. It shipped default-on but 40 of
+  42 grammar events lands as `grammar fallback: accepted freeform`. SET 95 replaces shell-lock:
+  no fallback path, no `accepted freeform` — the model returns hole-body or the draw is
+  rejected as `overreach|body` and the ladder tries again at a hotter temperature.
+
+Deterministic predicate for `overreach|body`:
+1. Draw response is parsed to extract the hole body (regex `^\s*⟨(?:ASSERTION|BODY:[^⟩]+)⟩\s*([\s\S]+?)\s*⟨/END⟩\s*$` or an even simpler contract — see 95a for the exact wire
+   format).
+2. If extraction fails → `overreach|body` rejection with reason `no hole marker in response`.
+3. `bodyBytes = extracted.length`; `budgetBytes = sum of hole sizes at draw time × 1.5`.
+   If `bodyBytes > budgetBytes` → `overreach|body` rejection with reason
+   `response ${bodyBytes} > budget ${budgetBytes}`.
+4. If response contains any `describe(`, `it(`, `test(`, `import ` outside the hole → same
+   rejection, reason `boilerplate reproduction outside hole`.
+
+Failure dispositions:
+- Per draw: `accept | overreach|body`. Adds one class to the finding taxonomy; must be added
+  to `defectRegistry` classification.
+
+Metrics and conservation equations:
+- Add: `overreachBodyRejections`.
+- Response-token invariant (asserted in a test):
+  `average(response.tokens) < 300` for case fills, `< 600` for file builds. If we exceed on a
+  representative benchmark, SET 95 didn't reduce the transmission's work.
+
+Causal hypothesis:
+- The transmission is currently generating boilerplate (~150 tokens per case) plus signatures
+  (~50 tokens) plus assertion (~50 tokens). The CPU already has the first two — sending them
+  through the model is pure waste and pure error surface. Enforcing hole-only output makes the
+  first two structurally impossible.
+
+Falsifier:
+- Predicted post-fix observations on a rerun of any live spec:
+  - Average response tokens per case fill ≤ 300 (was ~900).
+  - `overreachBodyRejections` > 0 (proves the enforcement fires at least occasionally).
+  - `grammar fallback: accepted freeform` events go to ZERO (shell-lock retired).
+- Fix insufficiency: any freeform response accepted. Grep the log for the phrase.
+
+Production-shaped proof:
+- Two tests: `tests/tier1-set95-hole-only.test.ts` (a class-based LlmClient that returns a
+  hole-only response — assert it is accepted and spliced correctly) and
+  `tests/tier1-set95-overreach.test.ts` (same client returns a full freeform response with
+  boilerplate — assert it is rejected as `overreach|body`).
+
+Terminal certification:
+- Response-token invariant + zero `accepted freeform` in a canonical mock run.
+
+Release blockers:
+- Any call site that still passes the full prompt (imports + describe + it + assertion) to the
+  LLM.
+- Any live run whose average per-case response tokens exceeds 400. That means CPU boilerplate
+  is still being generated by the model.
+
+---
+
+Executable instructions (Cursor):
+
+## 95a — wire format for hole-only responses
+
+Choose ONE wire format and enforce it everywhere. Recommended:
+
+```
+The model is instructed to respond with EXACTLY:
+⟨HOLE⟩
+<body content only>
+⟨/END⟩
+```
+
+Rationale: unambiguous start/end markers; simple regex extraction; the model has to make an
+active choice to include boilerplate outside the markers. Both markers appear in prompt
+templates so the model is trained on the pair.
+
+Update the system prompts in `src/core/prompts.ts`:
+- `IR_SYSTEM_HOLE` (new): the system prompt for hole-only case-body draws.
+- `BUILD_SYSTEM_HOLE` (new): the system prompt for hole-only file-body draws.
+
+Both prompts state:
+> Your entire response must be ONE `⟨HOLE⟩ … ⟨/END⟩` block. The frame around your response is
+> already correct; do not repeat it. Do not include `import`, `describe`, `it`, `test`, or
+> function-declaration keywords in the body. Return the smallest correct code that satisfies
+> the constraint.
+
+## 95b — `src/tier1/frame.ts`
+
+New module with `assembleCaseFrame`, `assembleImplFrame`, `spliceHole`, `extractHole`,
+`isOverreach`. Full implementations, with tests.
+
+Signatures:
+```ts
+export interface CaseFrame {
+  bytes: string;              // the frame with the ⟨HOLE⟩ marker in place
+  holeName: 'ASSERTION';
+  holeBudgetBytes: number;    // typically 400
+}
+export function assembleCaseFrame(feature: FeatureNode, caseName: string, kind: IRCaseGen['kind']): CaseFrame;
+export interface ImplFrame {
+  bytes: string;
+  holes: { name: string; symbol: string; budgetBytes: number }[]; // one per exported symbol
+}
+export function assembleImplFrame(feature: FeatureNode, spec: FeatureSpec): ImplFrame;
+export function spliceHole(frame: string, holeName: string, body: string): string;
+export function extractHole(response: string): { body: string | null; reason?: string };
+export function isOverreach(response: string, budgetBytes: number): { over: boolean; reason?: string };
+```
+
+## 95c — route ONE call site through the new module (canary)
+
+Start with the fill site (runner.ts ~L1706). Replace the current call construction with:
+1. Build `frame = assembleCaseFrame(feature, target.name, target.kind)`.
+2. Build the LLM prompt using the frame + the superbuffer (already assembled via
+   `emitSuperbufferAssembly` from SET 92).
+3. Call `opts.llm.fixTestCases` with system prompt `IR_SYSTEM_HOLE` and body prompt that
+   presents the frame with the hole and states the assertion budget.
+4. On response: `const { body, reason } = extractHole(response)`. If `body === null` →
+   `overreach|body` rejection, increment `metrics.overreachBodyRejections`, continue ladder.
+5. If `isOverreach(response, frame.holeBudgetBytes).over` → same rejection.
+6. Otherwise `finalBody = spliceHole(frame.bytes, 'ASSERTION', body)`; that replaces the case
+   body in `parts`.
+
+Do NOT change the other five call sites in 95c. Ship the canary. Verify with a live run that
+average per-case response tokens drop. Then 95d rolls out to the remaining sites.
+
+## 95d — roll out to remaining call sites
+
+In order: fallback fill, born-red surgery, test-rha, case-relay, build, repair. Each site
+gets its own commit and its own metric assertion in the regression test.
+
+## 95e — retire shell-lock
+
+Once 95d lands, the shell-lock validation path (currently emitting `grammar fallback: ...
+accepted freeform`) becomes unreachable. Delete the fallback branch; keep the grammar
+validation as a POSITIVE conformance check (unchanged) but the `accepted freeform` path is
+removed. **Acceptance:** grep for `grammar fallback: accepted freeform` returns zero hits.
+
+### Gates for SET 95
+Same as SET 92. Order: 95a → 95b → 95c (canary, ship), then 95d in pieces (each site is a
+separate commit and possibly a separate release), then 95e. If the canary in 95c does NOT
+show reduced tokens, STOP and re-plan; do not proceed to 95d.
+
+---
+
+
+---
+
 ## SET 91 — SHIPPED in 1.7.71 — freeze-gate collapse repair (executed by Claude at Andy's "execute everything yourself fuck it")
 
 Trigger: live-run 78e36cc1 on v1.7.70 produced 10 planned → **0 frozen** → 0 built → 0 entered
@@ -83,240 +1042,6 @@ still tracked as SET 91-adj. Not bundled.
 suitesPartialCertified ≥ 5`. If a rerun reproduces 0/10 frozen, roll back to 1.7.70.
 
 ---
-
-# ACTIVE — SET 90. Written by Claude, executed by Cursor. Doctrine gate PASSED.
-
-DOCTRINE COMPLIANCE REVIEW
-
-Decision: PASS
-
-User outcome:
-- Every started action inside the freeze-gate test-rha loop emits ONE terminal disposition,
-  legibly and unambiguously (doctrine 7).
-- Every superbuffer assembly at this site is emitted through the same owner as fill (doctrine 6),
-  including the `superbuffer: assembled (...)` event line and the `superbufferDraws` counter.
-- A ladder that labels itself `try N/K` behaves like N-of-K, or the label changes to say
-  "miser" and the semantics are stated up front (doctrine 12).
-- A case that never received a draw is not reported the same as a case whose draws all failed
-  (doctrine 5). Silent skip is prohibited.
-
-Work unit and identity:
-- Work unit = ONE freeze-gate redraw attempt for ONE case (`(featureId, caseName, attempt)`).
-- Ladder work unit = ONE case's full ladder run (up to K attempts).
-- The identity of a `redrawnAtGate` entry is the case name within a feature within a freeze-gate
-  pass — currently that same `Set` is consulted across passes without a reset, which conflates
-  "already tried this pass" with "already tried this feature ever."
-
-Canonical state and owner:
-- The superbuffer for a freeze-gate redraw MUST be produced by the same helper as fill/repair
-  (`assembleSuperbuffer` + `formatSuperbufferForPrompt`) with the same log-line format and the
-  same counter increment. Currently the fill path emits `assembly.logLine` and increments
-  `superbufferDraws` at runner.ts:1725-1727; the freeze-gate test-rha path (runner.ts:2643)
-  builds inline inside an `errors[]` array and emits/increments neither. That is two owners for
-  one invariant. Fix by extracting `emitSuperbufferAssembly(stage, featureId, assembly)` and
-  routing all three sites through it, so bypass is not possible.
-
-Path inventory:
-- triggers: freeze-gate test-rha per case (runner.ts:2620); the outer freeze pass may enter this
-  block multiple times per feature.
-- writers: `parts.cases` mutation at 2666; `redrawnAtGate.add` at 2621; `sick` re-partition at 2676.
-- readers: subsequent freeze evaluation, subsequent `test-rha` passes in the same feature, the
-  suite conformance check, and the metrics strip (`testRhaDraws`).
-- fallbacks/reconstructions: the case-drop path at 2687-2695 reads the leftover `sick` set and
-  emits `dropped at freeze-gate — sick-red unrepairable` for every case still sick, INCLUDING
-  cases that were never attempted this pass — this is the primary silent-skip path.
-
-Deterministic predicate (per attempt, in order):
-1. `caseHit = caseForFailure(target.caseName)` — if undefined, emit `skipped — no case handle
-   (target=<name>)` and terminate this case with disposition `skipped-no-handle`.
-2. `redrawnAtGate.has(caseHit.name)` — if true, emit `skipped — already redrawn this pass
-   (case="<name>")` and terminate with `skipped-already-redrawn`.
-3. `runLlmAction(...)` — on throw, emit `test-rha: draw threw (try N/K, t=<temp>) — <error
-   message ≤200 chars>` and terminate this attempt with `attempt-threw`; continue to next attempt.
-4. `acceptCaseBody(body)` and `body.trim() !== ''` — on false, emit `test-rha: draft rejected
-   (try N/K) — <reason: empty | vacuous | fails-body-conformance>` and terminate this attempt
-   with `attempt-rejected`; continue.
-5. On accept: emit BOTH `test-rha: draft accepted (try N/K, t=<temp>)` AND, after the
-   re-measurement, one of `test-rha: case "<name>" cleared` OR `test-rha: case "<name>" still
-   sick — continuing ladder`. Terminate the attempt with `attempt-accepted-cleared`
-   or `attempt-accepted-still-sick`.
-6. Ladder exhaustion (K attempts, none cleared) → `test-rha: case "<name>" exhausted after K
-   attempts` with disposition `case-exhausted`; this case joins the drop set.
-- Words "valid", "applicable", "material" do not appear in the predicate — every branch is
-  either a specific test (`typeof`, `Set.has`, `boolean`, `string.length > 0`) or a caught
-  exception.
-
-Failure dispositions:
-- Per attempt: `attempt-threw` | `attempt-rejected` | `attempt-accepted-cleared` |
-  `attempt-accepted-still-sick`.
-- Per case: `case-cleared` | `case-exhausted` | `skipped-no-handle` | `skipped-already-redrawn`
-  | `case-dropped-unrepairable` (this last only after `case-exhausted` — never as a first
-  disposition).
-- Every case-level disposition is emitted before the outer `problems.push(...)`, and the drop
-  loop at 2687-2695 reads a `caseDisposition: Map<caseName, disposition>` — a case with any
-  disposition other than `case-exhausted` MUST NOT be pushed as "sick-red unrepairable."
-
-Metrics and conservation equations:
-- Add: `testRhaAttempts` (was `testRhaDraws`, keep the name for continuity) — total attempts.
-  `testRhaDrawThrew`, `testRhaDraftRejected`, `testRhaDraftAcceptedCleared`,
-  `testRhaDraftAcceptedStillSick`, `testRhaSkippedNoHandle`, `testRhaSkippedAlreadyRedrawn`,
-  `testRhaCaseExhausted`, `testRhaSuperbufferAssemblies`.
-- Conservation equation (test-rha assertion): `attempts = drawThrew + draftRejected +
-  draftAcceptedCleared + draftAcceptedStillSick`.
-- Case-level equation: `cases-entered = cleared + exhausted + skippedNoHandle +
-  skippedAlreadyRedrawn`.
-- Owner-invariant equation: `testRhaSuperbufferAssemblies = number of "superbuffer: assembled"
-  lines emitted at test-rha stage`. The conformance test asserts equality by counting log lines
-  from a mock run.
-
-Causal hypothesis:
-- Silent branches at this site are the operative cause of the reported symptom
-  ("no superbuffer, weren't invoked 3 times"). The four sources are: (a) inline superbuffer
-  assembly bypasses the owner, so no `assembled` line and no counter increment; (b) the
-  `try N/K` label only fires after full-pipeline acceptance, so a reader cannot distinguish
-  "attempt 1 succeeded" from "attempts 2,3 never ran"; (c) `catch { /* ... */ }` at 2678
-  swallows the LLM error without a line; (d) `redrawnAtGate.has` gate and undefined `caseHit`
-  each drop a case with no explanation, then the outer drop loop pushes it as "unrepairable"
-  which is a semantic lie for "never tried."
-
-Falsifier:
-- Predicted post-fix observations on a mock run that (i) supplies a `caseForFailure` name that
-  will not resolve, (ii) throws on the second attempt, (iii) accepts on the third:
-  the log contains exactly one `skipped — no case handle` line for case (i);
-  the log contains exactly one `draw threw` line naming the exception message for (ii);
-  the log contains `draft accepted (try 3/3, t=1)` followed by `case "<name>" cleared` for
-  (iii); `testRhaAttempts === 3`, `testRhaDrawThrew === 1`, `testRhaDraftAcceptedCleared === 1`,
-  `testRhaSkippedNoHandle === 1`, and the log contains `superbuffer: assembled (...) stage=fill
-  for "test-rha:..."` exactly once per attempt that actually reached the LLM (i.e., 2 times,
-  because the skip and the throw pathway both assemble before the call, but the skip terminates
-  before assembly — fix predicts exactly 2 assemblies here; if it emits 3 the owner is wrong).
-- Fix insufficiency: any log line that reads `dropped at freeze-gate — sick-red unrepairable`
-  for a case whose disposition was `skipped-no-handle` or `skipped-already-redrawn` proves the
-  fix insufficient.
-
-Production-shaped proof:
-- CLASS-based LLM double (doctrine 15) that uses `this` in `fixTestCases` — proves the
-  extracted receiver rule from SET 88e is respected at this call site too.
-- Node runtime + bundled-context assertions: rerun `check-web-boot` after the runner change.
-- Mutation test: delete each new `emit(...)` line one at a time and assert its corresponding
-  acceptance test fails. This is the guarantee doctrine 15 requires — the test could have
-  failed for the original silent-behavior reason.
-
-Terminal certification:
-- The test-rha block terminates a feature's freeze-gate pass. Certification for THIS scope:
-  for every case that entered the test-rha selection at line 2618, `caseDisposition` has an
-  entry and the log has the matching disposition line. The outer freeze then re-runs its own
-  gate; that certification is unchanged. Uncertified state (a case with no disposition) is a
-  runtime assertion failure at test-rha exit, surfaced through the run's `problems` array so
-  it propagates to UI, export, and the run record.
-
-Release blockers:
-- Any `catch (` in this block without an `emit(...)` line inside the same block.
-- Any `problems.push(... sick-red unrepairable ...)` reached from a case whose disposition is
-  not `case-exhausted`.
-- Any test-rha LLM call site whose superbuffer is not built through
-  `emitSuperbufferAssembly(...)`.
-- Any log-line mismatch with the conservation equations above.
-
----
-
-Executable instructions (Cursor):
-
-## 90a — one owner for superbuffer assembly at test-rha (doctrine 6)
-
-Extract `emitSuperbufferAssembly(stage: 'ir'|'rha', featureId, assembly)` in `src/tier1/runner.ts`
-that (i) emits `assembly.logLine` on `emit(stage, featureId, ...)`, (ii) increments
-`metrics.superbufferDraws` and the new `metrics.testRhaSuperbufferAssemblies` when the stage
-context is test-rha, (iii) returns `formatSuperbufferForPrompt(assembly)`. Replace the inline
-call at runner.ts:2643 with `emitSuperbufferAssembly('ir', feature.id, assembleSuperbuffer({...}))`.
-Also route the two other current sites (runner.ts:1725-1727 fill, runner.ts:4619-4621 RHA repair)
-through the same helper so bypass is not possible. **Acceptance:** grep for
-`formatSuperbufferForPrompt(assembleSuperbuffer` returns exactly one hit (inside the helper).
-
-## 90b — legible per-attempt outcomes (doctrine 7)
-
-Replace the `try { ... } catch { /* draw failed */ }` block at runner.ts:2622-2679 with a
-structured per-attempt path that emits one of `test-rha: draw threw (try N/K, t=<temp>) —
-<message>`, `test-rha: draft rejected (try N/K) — <reason>`, or the pair
-`test-rha: draft accepted (try N/K, t=<temp>)` + `test-rha: case "<name>"
-{cleared|still sick — continuing ladder}`. Increment the paired counter for each disposition.
-Preserve the `break;` on `cleared`. **Acceptance:** a mock run where the LLM throws on
-attempt 2 and accepts on attempt 3 produces exactly the four expected lines in order.
-
-## 90c — no silent skip (doctrine 5, doctrine 7)
-
-Before the `if (caseHit && !redrawnAtGate.has(caseHit.name))` gate at runner.ts:2620, evaluate
-each precondition explicitly and emit a `skipped — <reason>` line before continuing. Populate
-`caseDisposition: Map<caseName, disposition>` for every case that enters the test-rha
-selection at 2618. **Acceptance:** for a run where `caseForFailure` returns undefined for
-one case, the log carries `test-rha: case "<name>" skipped — no case handle` and the drop
-loop DOES NOT push that case as "sick-red unrepairable."
-
-## 90d — honest ladder label (doctrine 12)
-
-Emit `test-rha: miser ladder [K=<PERMUTATION_TEMPS.length>] (stops on first cleared redraw)`
-once, before the per-case loop begins. Keep `try N/K` on the per-attempt lines. **Acceptance:**
-the label appears once per test-rha invocation and the run report unit test asserts its
-presence.
-
-## 90e — the `redrawnAtGate` set is per pass, not per lifetime (doctrine 12)
-
-Rename `redrawnAtGate` to `redrawnThisPass` and reset it at each entry to the freeze-gate
-pass loop. If the run's design intent is per-lifetime, keep the name `redrawnEver` and add
-a separate `redrawnThisPass`. The skip disposition names the correct one. **Acceptance:**
-a mock run with two freeze-gate passes on the same feature exercises the correct set on
-each pass.
-
-## 90f — conservation-of-evidence test (doctrine 7, doctrine 11)
-
-New test file `tests/set90-testrha-conservation.test.ts`. It runs `runTier1Job` with a
-class-based `LlmClient` double and asserts, on the terminal run record:
-
-```
-metrics.testRhaAttempts ===
-  metrics.testRhaDrawThrew + metrics.testRhaDraftRejected +
-  metrics.testRhaDraftAcceptedCleared + metrics.testRhaDraftAcceptedStillSick
-```
-
-and
-
-```
-casesEnteredTestRha ===
-  metrics.testRhaCaseCleared + metrics.testRhaCaseExhausted +
-  metrics.testRhaSkippedNoHandle + metrics.testRhaSkippedAlreadyRedrawn
-```
-
-Also asserts `metrics.testRhaSuperbufferAssemblies` equals the number of `superbuffer:
-assembled` log lines whose message contains `test-rha` context. This test is the terminal
-certification for SET 90.
-
-## 90g — mutation coverage of the new emits (doctrine 15)
-
-New test file `tests/set90-testrha-mutation.test.ts`. Uses a fixture harness that runs the
-mock scenario, then re-runs it after deleting one specific `emit(...)` line at a time
-(monkey-patched via a wrapper), and asserts a designated conservation-test assertion fails
-for that mutation. Covers all six new emit sites (four per-attempt dispositions, two skips).
-If mutation-test tooling is not present, replicate the mechanism inline with an `emit`
-wrapper that suppresses the target line.
-
-### Gates for SET 90
-`npx tsc --noEmit` clean; `npx tsc -p tsconfig.web.json --noEmit` clean; `npx vitest run tests`
-all green including the new 90f and 90g tests; `npx vite build --config vite.tier1.config.ts`
-REQUIRED (touches `src/tier1`); `npm run build:web` ends `check-web-boot OK`; bump
-`extension/manifest.json`; standing duties A/A2/A3/B. **Never deploy or vault-swap while
-`tier1:live.running` is true.** Order: 90a → 90b → 90c → 90d → 90e → 90f → 90g.
-
----
-
-
----
-
-# SUPERSEDED — SET 89 (a–h). Replaced 2026-07-28L by the SET 89 REPLACEMENT below.
-# The original 89a–h contained correct diagnoses of the wikiclone regression but its remedies were
-# scattered (`vacuous-inverse`, per-site pairing regex, panel reconciliations) and would have
-# preserved several false metric semantics. The replacement is a certification-boundary rewrite:
-# per-case dispositions, one transactional freeze gateway, whole-artifact certification, and truthful
-# candidate-ledger + substrate-partition semantics.
 
 # ACTIVE — SET 89 REPLACEMENT (2026-07-28L) — certification boundary rewrite
 # Authoritative source: `/Users/andyfunke/.codex/.chatgpt-projects/g-p-6a60ce771c348191b7b66af622110105/CURSOR_INSTRUCTIONS_SET_89_AUTHENTICATED.md`.
