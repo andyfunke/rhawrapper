@@ -66,6 +66,7 @@ function emptyMetrics(partial?: Partial<Tier1Metrics>): Tier1Metrics {
     substrateFillEscalations: 0,
     substrateFillEmptyMechanisms: 0,
     substrateFillVacuousMechanisms: 0,
+    overreachBodyRejections: 0,
     templatedCases: 0,
     permutationDraws: 0,
     permutationWins: 0,

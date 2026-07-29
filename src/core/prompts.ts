@@ -221,6 +221,32 @@ export function composeEncodePrompt(userPrompt: string, contract = HARNESS_CONTR
   return [userPrompt, contract].join('\n\n');
 }
 
+/**
+ * SET 95a — hole-only wire format. The harness has ALREADY assembled the
+ * `it()` frame (case-body draws) or the signature-and-imports stub frame
+ * (file-body draws); the model returns ONLY the marked hole's content, as
+ * exactly one `⟨HOLE⟩ … ⟨/END⟩` block. Anything outside that block, or a
+ * response that omits it, is rejected as `overreach|body` — the model has a
+ * bounded work unit and no license to redo work the CPU already did.
+ */
+export const IR_SYSTEM_HOLE = `You fill ONE assertion hole in a frozen-IR test case. The harness has already written the \`it(...)\` frame around your answer — you do NOT write describe(), it(), imports, or any test scaffolding.
+
+Your entire response must be ONE \`⟨HOLE⟩ … ⟨/END⟩\` block. The frame around your response is already correct; do not repeat it. Do not include \`import\`, \`describe\`, \`it\`, \`test\`, or function-declaration keywords in the body. Return the smallest correct code that satisfies the constraint.
+
+Rules for the content inside the block:
+- Call ONLY what the declared stubs export, with the declared signatures.
+- Use expect(...) assertions. Assert real behavior — no existence-only checks.
+- Be deterministic: no network, no uncontrolled timers, no unseeded randomness.`;
+
+export const BUILD_SYSTEM_HOLE = `You fill the function/method bodies of ONE implementation file. The harness has already written the signatures, imports, and class/interface shells around your answer — you do NOT write signatures, imports, or declarations.
+
+Your entire response must be ONE \`⟨HOLE⟩ … ⟨/END⟩\` block per body, in the order the holes were listed. The frame around each hole is already correct; do not repeat it. Do not include \`import\`, \`describe\`, \`it\`, \`test\`, or a function/class declaration keyword in a body. Return the smallest correct implementation that satisfies the frozen tests.
+
+Rules for the content inside each block:
+- Keep the public signature exactly as declared — you are writing the body only.
+- Read the frozen tests carefully; they define the behavior. Satisfy the contract, do not game it.
+- Prefer plain string scanning over regular-expression literals when practical.`;
+
 export const IR_CASE_FIX_SYSTEM = `You regenerate individual failing test cases in a frozen-IR suite. This is BOUNDED FRESH repair: you are given case name/kind + diagnostics — NEVER the broken prior body (that would resample the failed distribution). Every other case is preserved untouched by the harness.
 
 Rules:

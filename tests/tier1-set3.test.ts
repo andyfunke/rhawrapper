@@ -75,6 +75,7 @@ describe('SET 3c TRACEABILITY.md', () => {
         substrateEditsApplied: 0, deterministicEditsOutsideSubstrate: 0,
         substrateFillHits: 0, substrateFillEscalations: 0,
         substrateFillEmptyMechanisms: 0, substrateFillVacuousMechanisms: 0,
+        overreachBodyRejections: 0,
         conceptDraws: 0, parsePoisonIncidents: 0,
         permBatches: 0, permCandidates: 0, permImproved: 0,
         superbufferDraws: 0, superbufferWins: 0,

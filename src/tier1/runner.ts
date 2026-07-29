@@ -223,6 +223,8 @@ import type { PlannedCase } from './planSuite';
 import { applyTemplates } from './testgen';
 import { formatFillBatchTargets, formatFillDropMessage } from './fillHonesty';
 import { substrateFillOne } from './substrateFill';
+import { assembleCaseFrame, extractHole, isOverreach } from './frame';
+import { IR_SYSTEM_HOLE } from '../core/prompts';
 import {
   deferralMessage,
   dependencyUncoveredProblem,
@@ -333,6 +335,12 @@ export interface Tier1Metrics {
   substrateFillEmptyMechanisms: number;
   /** SET 97 — executable candidates that passed stubs (therefore vacuous). */
   substrateFillVacuousMechanisms: number;
+  /**
+   * SET 95 — draws rejected because the response omitted the `⟨HOLE⟩ … ⟨/END⟩`
+   * marker, exceeded the hole's 1.5× byte budget, or reproduced boilerplate
+   * (`describe(`/`it(`/`test(`/`import `) outside the marker.
+   */
+  overreachBodyRejections: number;
   /**
    * SET 89 §9.1 — deterministic edits outside `attemptMechanicalFix`
    * (scaffold-wire injection, shell-lock frame drops, template fills,
@@ -625,6 +633,16 @@ export interface Tier1Gates {
   shellLock?: boolean;
   /** SET 96b canary — fold the primary fill watcher into candidate zero. OFF by default. */
   set96bFoldWatcherIntoCandidate0?: boolean;
+  /**
+   * SET 95c canary — hole-only draws at the primary fill site ONLY. When on,
+   * every draw at that site must return a single `⟨HOLE⟩ … ⟨/END⟩` block or
+   * it is rejected as `overreach|body` (no fallback, no freeform accept).
+   * OFF by default: this is a hard-reject gate (unlike grammar/shell-lock's
+   * soft reassembly-or-passthrough), so every pre-95 fixture and mock that
+   * returns a plain case body would otherwise regress wholesale. Flip on
+   * once callers (MockLlm/LocalLlmClient/ClaudeClient) speak the wire format.
+   */
+  holeOnlyFill?: boolean;
 }
 
 export const TIER1_DEFAULT_GATES: Tier1Gates = {
@@ -636,6 +654,7 @@ export const TIER1_DEFAULT_GATES: Tier1Gates = {
   // draws still fall back to the freeform path — nothing new is rejected.
   grammarEnabled: true, shellLock: true,
   set96bFoldWatcherIntoCandidate0: false,
+  holeOnlyFill: false,
 };
 
 /** Decorrelation ladder for repeated draws on the same unit. */
@@ -735,6 +754,7 @@ export async function runTier1Job(opts: {
     substrateEditsApplied: 0, deterministicEditsOutsideSubstrate: 0,
     substrateFillHits: 0, substrateFillEscalations: 0,
     substrateFillEmptyMechanisms: 0, substrateFillVacuousMechanisms: 0,
+    overreachBodyRejections: 0,
     templatedCases: 0, permutationDraws: 0, permutationWins: 0,
     permBatches: 0, permCandidates: 0, permImproved: 0,
     superbufferDraws: 0, superbufferWins: 0,
@@ -1793,6 +1813,14 @@ export async function runTier1Job(opts: {
         metrics.substrateFillEscalations += batch.length;
       }
       if (!batch.length) continue;
+      // SET 95c — hole-only canary (primary fill site ONLY, gated OFF by
+      // default): the harness assembles the deterministic `it()` frame
+      // before the draw; the model is asked to return the assertion body
+      // alone. `holeFrame` rides in `holeReq.errors` below and gates
+      // acceptance after the draw returns.
+      const holeFrame = gates.holeOnlyFill && batch.length === 1
+        ? assembleCaseFrame(feature, batch[0]!.name, batch[0]!.kind)
+        : null;
       // SET 17 — freeform planned cases get a superbuffer instead of naked draws.
       let irSuperbuffer = '';
       let irDigestPreamble = '';
@@ -1858,6 +1886,16 @@ export async function runTier1Job(opts: {
             : '',
           h.source === 'edge' ? `Edge text (license): ${h.license}` : '',
           grammarSk ? skeletonPrompt(grammarSk) : '',
+          // SET 95c — hole-only contract: the frame already exists; the
+          // model returns ONLY the ⟨HOLE⟩…⟨/END⟩ block for the assertion.
+          holeFrame
+            ? [
+              IR_SYSTEM_HOLE,
+              'The frame already exists — do not repeat it:',
+              holeFrame.bytes,
+              `Assertion budget: ${holeFrame.holeBudgetBytes} bytes (hard cap ${Math.round(holeFrame.holeBudgetBytes * 1.5)}).`,
+            ].join('\n')
+            : '',
           irSuperbuffer,
           'Prior case bodies withheld. Assert behavior — no existence-only checks.',
         ].filter(Boolean),
@@ -1905,6 +1943,23 @@ export async function runTier1Job(opts: {
             const fc = bound.cases[i]!;
             const hole = batch[i]!;
             let body = fc.body;
+            // SET 95c — overreach|body gate (canary, this call site ONLY):
+            // reject a response that omits the hole marker, exceeds the
+            // 1.5× budget, or reproduces boilerplate outside the marker.
+            // Acceptance replaces `body` with the extracted assertion ONLY
+            // — the frame around it is context, never re-stored (IRParts
+            // case bodies are assertion-only by contract).
+            if (holeFrame) {
+              const overreach = isOverreach(body, holeFrame.holeBudgetBytes);
+              if (overreach.over) {
+                metrics.overreachBodyRejections++;
+                findings++;
+                emit('ir', feature.id,
+                  `case "${hole.name}" rejected overreach|body: ${overreach.reason}`);
+                continue;
+              }
+              body = extractHole(body).body ?? body;
+            }
             /** SET 65 — grammar conformance: reassemble skeleton + validated fills. */
             let grammarConformed = false;
             if (grammarSk) {
