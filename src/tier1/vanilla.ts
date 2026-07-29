@@ -62,6 +62,10 @@ function emptyMetrics(partial?: Partial<Tier1Metrics>): Tier1Metrics {
     substrateNoHandler: 0,
     substrateEditsApplied: 0,
     deterministicEditsOutsideSubstrate: 0,
+    substrateFillHits: 0,
+    substrateFillEscalations: 0,
+    substrateFillEmptyMechanisms: 0,
+    substrateFillVacuousMechanisms: 0,
     templatedCases: 0,
     permutationDraws: 0,
     permutationWins: 0,
@@ -115,6 +119,7 @@ function emptyMetrics(partial?: Partial<Tier1Metrics>): Tier1Metrics {
     deferredPermanent: 0,
     nodesHealed: 0, fixesUnsuccessful: 0, fixesUnparseable: 0,
     ...partial,
+    watcherInfusedCandidates: partial?.watcherInfusedCandidates ?? 0,
   };
 }
 

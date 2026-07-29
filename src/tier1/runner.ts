@@ -222,6 +222,7 @@ import {
 import type { PlannedCase } from './planSuite';
 import { applyTemplates } from './testgen';
 import { formatFillBatchTargets, formatFillDropMessage } from './fillHonesty';
+import { substrateFillOne } from './substrateFill';
 import {
   deferralMessage,
   dependencyUncoveredProblem,
@@ -324,6 +325,14 @@ export interface Tier1Metrics {
    * `substrateFixes` synonym.
    */
   substrateEditsApplied: number;
+  /** SET 97 — planned fill cases resolved before the LLM ladder. */
+  substrateFillHits: number;
+  /** SET 97 — planned fill cases that require an LLM after substrate exhaustion. */
+  substrateFillEscalations: number;
+  /** SET 97 — attempted mechanisms that produced no executable candidate. */
+  substrateFillEmptyMechanisms: number;
+  /** SET 97 — executable candidates that passed stubs (therefore vacuous). */
+  substrateFillVacuousMechanisms: number;
   /**
    * SET 89 §9.1 — deterministic edits outside `attemptMechanicalFix`
    * (scaffold-wire injection, shell-lock frame drops, template fills,
@@ -458,6 +467,8 @@ export interface Tier1Metrics {
   watcherCacheHits: number;
   watcherCacheMisses: number;
   watcherWorldStaleSkips: number;
+  /** SET 96b canary — candidate-zero primary-fill prompts carrying the digest. */
+  watcherInfusedCandidates: number;
   /** SET 94 — bad candidates beyond the six-slot per-case draw budget. */
   corpseRejectionCeilingBreaches: number;
   /**
@@ -612,6 +623,8 @@ export interface Tier1Gates {
   grammarEnabled?: boolean;
   /** SET 65 — shell-locked codegen (deterministic frame, body-only draws). OFF by default. */
   shellLock?: boolean;
+  /** SET 96b canary — fold the primary fill watcher into candidate zero. OFF by default. */
+  set96bFoldWatcherIntoCandidate0?: boolean;
 }
 
 export const TIER1_DEFAULT_GATES: Tier1Gates = {
@@ -622,6 +635,7 @@ export const TIER1_DEFAULT_GATES: Tier1Gates = {
   // makes build-side parse poison structurally impossible. Nonconformant
   // draws still fall back to the freeform path — nothing new is rejected.
   grammarEnabled: true, shellLock: true,
+  set96bFoldWatcherIntoCandidate0: false,
 };
 
 /** Decorrelation ladder for repeated draws on the same unit. */
@@ -719,6 +733,8 @@ export async function runTier1Job(opts: {
     bornRedStubDerivedDrops: 0,
     substrateAttempts: 0, substrateFixes: 0, substrateRefusals: 0, substrateNoHandler: 0,
     substrateEditsApplied: 0, deterministicEditsOutsideSubstrate: 0,
+    substrateFillHits: 0, substrateFillEscalations: 0,
+    substrateFillEmptyMechanisms: 0, substrateFillVacuousMechanisms: 0,
     templatedCases: 0, permutationDraws: 0, permutationWins: 0,
     permBatches: 0, permCandidates: 0, permImproved: 0,
     superbufferDraws: 0, superbufferWins: 0,
@@ -747,6 +763,7 @@ export async function runTier1Job(opts: {
     judgmentGates: 0, judgmentOperator: 0, judgmentLlm: 0, judgmentDropped: 0,
     watcherSyntheses: 0, watcherReadings: 0, watcherObservations: 0,
     watcherCacheHits: 0, watcherCacheMisses: 0, watcherWorldStaleSkips: 0,
+    watcherInfusedCandidates: 0,
     corpseRejectionCeilingBreaches: 0,
     watcherEngineFailures: 0, observatoryEngineFailures: 0,
     nodeRepairDraws: 0, nodeRepairWins: 0,
@@ -1732,14 +1749,53 @@ export async function runTier1Job(opts: {
     // 3× fill calls, bought deliberately for structural empty-tail immunity.
     for (let i = 0; i < stillHoles.length; i += 1) {
       bail();
-      const batch = stillHoles.slice(i, i + 1);
+      let batch = stillHoles.slice(i, i + 1);
       // SET 28b — name every case this batch targets BEFORE drawing, so a
       // dropped case always has ≥1 attempt event naming it even if every
       // draw in the batch subsequently throws.
       for (const h of batch) fillCandBatch.set(h.name, (fillCandBatch.get(h.name) ?? 0) + 1);
       emit('ir', feature.id, formatFillBatchTargets(batch.map(h => h.name)));
+      // SET 97 — no model draw until every deterministic body mechanism has
+      // either failed to produce a red case or been rejected as vacuous.
+      if (opts.runSuite) {
+        const escalated: PlannedCase[] = [];
+        for (const h of batch) {
+          const hit = await substrateFillOne({
+            spec,
+            feature,
+            caseGen: { name: h.name, kind: h.kind, body: '', symbol: h.symbol },
+            plannedCase: h,
+            stubs: stubArtifact(spec),
+            runSuite: opts.runSuite,
+            imports: trialParts.imports,
+            onMechanismResult: (_mechanism, result) => {
+              if (result === 'empty') metrics.substrateFillEmptyMechanisms++;
+              else if (result === 'vacuous') metrics.substrateFillVacuousMechanisms++;
+            },
+          });
+          if (!hit) {
+            metrics.substrateFillEscalations++;
+            escalated.push(h);
+            continue;
+          }
+          trialParts.cases.push({
+            name: h.name,
+            kind: h.kind,
+            body: hit.body,
+            clade: classifyCaseClade({ name: h.name, kind: h.kind, body: hit.body }, h.symbol),
+          });
+          metrics.substrateFillHits++;
+          emit('ir', feature.id,
+            `case "${h.name}" filled from substrate: ${hit.mechanism} (0 tok)`);
+        }
+        batch = escalated;
+      } else {
+        metrics.substrateFillEscalations += batch.length;
+      }
+      if (!batch.length) continue;
       // SET 17 — freeform planned cases get a superbuffer instead of naked draws.
       let irSuperbuffer = '';
+      let irDigestPreamble = '';
       /** SET 34d — whether this batch's superbuffer carried templates. */
       let irSbHadTemplates: boolean | null = null;
       {
@@ -1749,8 +1805,11 @@ export async function runTier1Job(opts: {
         // page, no substrate page, no union page. A draw is a draw.
         const freeHole = batch.find(h => !h.signature || h.kind === 'edge') ?? batch[0];
         if (freeHole) {
-          // SET 76 — trigger: context is about to be submitted for this node.
-          await synthesizeForDraw('ir', feature.id, stubArtifact(spec));
+          // SET 96b canary: default-off. The folded shape uses candidate zero's
+          // deterministic digest rather than spending this standalone watcher call.
+          if (!gates.set96bFoldWatcherIntoCandidate0) {
+            await synthesizeForDraw('ir', feature.id, stubArtifact(spec));
+          }
           const context = assembleContext({
             stage: 'ir',
             featureId: feature.id,
@@ -1773,6 +1832,7 @@ export async function runTier1Job(opts: {
               : null,
           });
           irSuperbuffer = emitSuperbufferAssembly('ir', feature.id, context.assembly, 'fill');
+          irDigestPreamble = context.digestPreamble;
           irSbHadTemplates = context.assembly.templates.length > 0;
         }
       }
@@ -1809,6 +1869,8 @@ export async function runTier1Job(opts: {
         metrics.permBatches++;
         for (let ci = 0; ci < PERMUTATION_TEMPS.length; ci++) {
           const temp = PERMUTATION_TEMPS[ci]!;
+          const isWatcherInfused = gates.set96bFoldWatcherIntoCandidate0 && ci === 0;
+          if (isWatcherInfused) metrics.watcherInfusedCandidates++;
           bail();
           metrics.permutationDraws++;
           metrics.permCandidates++;
@@ -1821,7 +1883,12 @@ export async function runTier1Job(opts: {
             target: feature.id, phase: 'ir',
             startEvidence: { temperature: temp, candidateIndex: ci + 1, holes: batch.map(h => h.name) },
             fn: () => opts.llm.fixTestCases(
-              spec, feature, holeReq, [], trialParts.imports,
+              spec, feature, holeReq.map(hole => ({
+                ...hole,
+                errors: isWatcherInfused
+                  ? [...hole.errors, irDigestPreamble].filter(Boolean)
+                  : hole.errors,
+              })), [], trialParts.imports,
               { temperature: temp, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
             ),
           });
@@ -2489,6 +2556,52 @@ export async function runTier1Job(opts: {
         if (brokenCases.length) {
           emit('ir', feature.id,
             `born-red: ${brokenCases.length} vacuous case(s) → surgery (${VACUOUS_CASE_FINDING})`);
+          // SET 97 — surgery is also a fill path: exhaust deterministic
+          // candidates for each vacuous member before spending a surgery draw.
+          if (opts.runSuite) {
+            let substrateChanged = false;
+            const nextCases = [...parts.cases];
+            for (const broken of brokenCases) {
+              const index = nextCases.findIndex(c => caseNamesMatch(c.name, broken.name));
+              const current = index >= 0 ? nextCases[index]! : null;
+              if (!current) continue;
+              const symbol = feature.exports.find(e => e.symbol === broken.name)?.symbol
+                ?? feature.exports[0]?.symbol;
+              const hit = await substrateFillOne({
+                spec,
+                feature,
+                caseGen: { ...current, symbol },
+                stubs,
+                runSuite: opts.runSuite,
+                imports: parts.imports,
+                onMechanismResult: (_mechanism, result) => {
+                  if (result === 'empty') metrics.substrateFillEmptyMechanisms++;
+                  else if (result === 'vacuous') metrics.substrateFillVacuousMechanisms++;
+                },
+              });
+              if (!hit) {
+                metrics.substrateFillEscalations++;
+                continue;
+              }
+              nextCases[index] = {
+                ...current,
+                body: hit.body,
+                clade: classifyCaseClade({ ...current, body: hit.body }, symbol),
+              };
+              metrics.substrateFillHits++;
+              substrateChanged = true;
+              emit('ir', feature.id,
+                `case "${broken.name}" filled from substrate: ${hit.mechanism} (0 tok)`);
+            }
+            if (substrateChanged) {
+              parts = { imports: parts.imports, cases: nextCases };
+              const substrateContent = assembleTestFile(feature, parts.imports, parts.cases);
+              content = wireSuiteScaffoldImports(substrateContent, feature.testFile, spec).content;
+              trialContent = content;
+              brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
+              br = scoreBornRed(brRun);
+            }
+          }
           // SET 72 — every LLM call gets 3 tries: the surgery walks the
           // decorrelation ladder, re-targets only still-vacuous cases each
           // try, and stops at first red.
@@ -5844,6 +5957,60 @@ await opts.onPhaseGate?.('ir-contract');
           // dozen identical calls appeared out of nowhere.
           emit('ir', feature.id,
             `case-relay: refilling "${entry.name}" against the warm world (K=${PERMUTATION_TEMPS.length}, ${entry.reason})`);
+          // SET 97 — the warm-world relay must not draw before deterministic
+          // substrate has had the same red-vs-stubs opportunity.
+          const relaySymbol = feature.exports.find(e => e.symbol === entry.name)?.symbol
+            ?? feature.exports[0]?.symbol;
+          const substrateHit = await substrateFillOne({
+            spec,
+            feature,
+            caseGen: { name: entry.name, kind: entry.kind, body: '', symbol: relaySymbol },
+            stubs: stubArtifact(spec),
+            runSuite: opts.runSuite!,
+            imports: featParts.imports,
+            onMechanismResult: (_mechanism, result) => {
+              if (result === 'empty') metrics.substrateFillEmptyMechanisms++;
+              else if (result === 'vacuous') metrics.substrateFillVacuousMechanisms++;
+            },
+          });
+          if (substrateHit) {
+            const substrateCase: IRCaseGen = {
+              name: entry.name,
+              kind: entry.kind,
+              body: substrateHit.body,
+              clade: classifyCaseClade(
+                { name: entry.name, kind: entry.kind, body: substrateHit.body },
+                relaySymbol,
+              ),
+            };
+            const substrateParts = {
+              imports: featParts.imports,
+              cases: [...featParts.cases, substrateCase],
+            };
+            const substrateContent = wireSuiteScaffoldImports(
+              assembleTestFile(feature, substrateParts.imports, substrateParts.cases),
+              feature.testFile,
+              spec,
+            ).content;
+            const artifactRun = await opts.runSuite!(artifactFiles(), {
+              path: feature.testFile,
+              content: substrateContent,
+            });
+            if (!artifactRun.crashed
+              && !artifactRun.failures.some(f => f.name.includes(entry.name))) {
+              const substrateRes = await commitFrozenPatch(
+                feature, substrateContent, substrateParts, 'case-relay: substrate adopt',
+              );
+              if (!substrateRes || substrateRes.status !== 'rejected') {
+                metrics.substrateFillHits++;
+                metrics.recoveredCases++;
+                adopted = true;
+                emit('rha', feature.id,
+                  `case "${entry.name}" filled from substrate: ${substrateHit.mechanism} (0 tok)`);
+              }
+            }
+          }
+          if (!adopted) metrics.substrateFillEscalations++;
           // SET 87 — and it drew NAKED. The warm world is precisely what this
           // stage exists to exploit; give it the buffer.
           const relayArtifact = artifactFiles();
@@ -6034,6 +6201,10 @@ await opts.onPhaseGate?.('ir-contract');
     `${artifactState.files().length} files built, ${frozenTests.length} suites frozen, ${problems.length} problems — `
     + `${metrics.passesTotal} cycles, ${metrics.bugsPatched}/${metrics.bugsObserved} bugs patched${faultSuffix}${uncoveredSuffix}, `
     + `${Math.round(metrics.elapsedMs / 1000)}s`);
+  const substrateFillCases = metrics.substrateFillHits + metrics.substrateFillEscalations;
+  emit('done', null,
+    `substrate fill hit-rate: ${metrics.substrateFillHits} of ${substrateFillCases} cases `
+    + `filled at 0 tokens via substrate — approximately ${metrics.substrateFillHits * 3} LLM draws avoided`);
   // SET 38c / 37b — evidence AFTER the summary done line so hosts that
   // `find(phase==='done')` still see the cycle/fault summary first.
   // SET 43e — promote repeated heal shapes to handler-candidate (mutation-oracle later).
