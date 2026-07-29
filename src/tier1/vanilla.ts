@@ -55,6 +55,7 @@ function emptyMetrics(partial?: Partial<Tier1Metrics>): Tier1Metrics {
     irSurgeries: 0,
     irGenAttempts: 0,
     mechanicalFixes: 0,
+    bornRedStubDerivedDrops: 0,
     substrateAttempts: 0,
     substrateFixes: 0,
     substrateRefusals: 0,

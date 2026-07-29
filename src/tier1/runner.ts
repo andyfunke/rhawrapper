@@ -116,6 +116,7 @@ import {
   formatBornRedEvent,
   formatThrowCamouflage,
   hasRedCase,
+  isStubDerivedThrowCase,
   isThrowCamouflaged,
   scoreBornRed,
   stubArtifact,
@@ -304,6 +305,8 @@ export interface Tier1Metrics {
   irGenAttempts: number;
   /** Failures resolved by the substrate with ZERO tokens. */
   mechanicalFixes: number;
+  /** SET 93 — cases dropped before surgery because their entire throw contract derives from a throwing stub. */
+  bornRedStubDerivedDrops: number;
   /**
    * SET 16a / SET 89 §9.1 — substrate attempt partition. Every call to
    * `attemptMechanicalFix` creates exactly ONE attempt record and exactly
@@ -718,6 +721,7 @@ export async function runTier1Job(opts: {
     elapsedMs: 0, passesTotal: 0, passesPerFeature: {},
     repairDraws: 0, freshDraws: 0, irSurgeries: 0, irGenAttempts: 0,
     mechanicalFixes: 0,
+    bornRedStubDerivedDrops: 0,
     substrateAttempts: 0, substrateFixes: 0, substrateRefusals: 0, substrateNoHandler: 0,
     substrateEditsApplied: 0, deterministicEditsOutsideSubstrate: 0,
     templatedCases: 0, permutationDraws: 0, permutationWins: 0,
@@ -2436,6 +2440,28 @@ export async function runTier1Job(opts: {
         const camoCount = parts.cases.filter(c =>
           !brRun.failures.some(f => f.name.includes(c.name)) && isThrowCamouflaged(c.body)).length;
         if (camoCount) emit('ir', feature.id, formatThrowCamouflage(camoCount));
+
+        // SET 93 — a stub-derived throw case cannot be de-vacuum'd: its contract IS
+        // "the stub throws," which becomes permanently false when a real impl lands.
+        // Drop such cases at born-red with disclosure; do not send them to surgery.
+        const stubDerivedDrops = parts.cases.filter(c =>
+          !brRun.failures.some(f => f.name.includes(c.name))
+          && isStubDerivedThrowCase(c.body, feature, spec));
+        if (stubDerivedDrops.length) {
+          metrics.bornRedStubDerivedDrops += stubDerivedDrops.length;
+          emit('ir', feature.id,
+            `born-red: ${stubDerivedDrops.length} stub-derived throw case(s) dropped — cannot be de-vacuum'd (stub is the contract)`);
+          const dropSet = new Set(stubDerivedDrops.map(c => c.name));
+          parts = { imports: parts.imports, cases: parts.cases.filter(c => !dropSet.has(c.name)) };
+          if (!parts.cases.length) {
+            return { status: 'deferred', reason: 'all cases stub-derived-throw dropped at born-red' };
+          }
+          // Re-assemble and re-measure so downstream sees the reduced suite.
+          const asm = assembleTestFile(feature, parts.imports, parts.cases);
+          content = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
+          brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
+          br = scoreBornRed(brRun);
+        }
         const vacuousNames = new Set(
           parts.cases
             .filter(c => !brRun.failures.some(f => f.name.includes(c.name)))

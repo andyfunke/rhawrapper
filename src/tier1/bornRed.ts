@@ -9,8 +9,9 @@
  * survive only as `aggregateRedGate` / `crashed`, and no production freeze
  * decision consults them.
  */
-import type { FeatureSpec, GeneratedFile } from '../core/types';
+import type { FeatureNode, FeatureSpec, GeneratedFile } from '../core/types';
 import type { SuiteRunResult } from './testExec';
+import { analyzeThrowExpectation, isStubDerivedLiteral } from './caseCertification';
 
 /** Stub-only artifact for every feature (bodies throw by construction). */
 export function stubArtifact(spec: FeatureSpec): GeneratedFile[] {
@@ -99,6 +100,24 @@ export function isThrowCamouflaged(body: string): boolean {
 
 export function formatThrowCamouflage(n: number): string {
   return `born-red: ${n} throw-expecting case(s) retained (undecidable vs throwing stubs — verified rejection clade)`;
+}
+
+/**
+ * SET 93 — a case is "stub-derived throw" iff its ENTIRE contract is that
+ * a throwing stub throws. Such a case is trivially green while the stub
+ * exists and impossible to satisfy once the stub is replaced by a real
+ * implementation. Surgery cannot rescue it — drop at born-red.
+ */
+export function isStubDerivedThrowCase(
+  body: string,
+  feature: FeatureNode,
+  spec: FeatureSpec,
+): boolean {
+  const ta = analyzeThrowExpectation(body);
+  if (!ta.hasThrowAssertion) return false;
+  if (!ta.isSoleAssertion) return false;
+  if (ta.negated) return false;
+  return isStubDerivedLiteral(ta.expectedLiteral, spec, feature);
 }
 
 export const VACUOUS_CASE_FINDING =

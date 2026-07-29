@@ -70,6 +70,7 @@ describe('SET 3c TRACEABILITY.md', () => {
       metrics: {
         elapsedMs: 0, passesTotal: 0, passesPerFeature: {},
         repairDraws: 0, freshDraws: 0, irSurgeries: 0, irGenAttempts: 0, mechanicalFixes: 0,
+        bornRedStubDerivedDrops: 0,
         substrateAttempts: 0, substrateFixes: 0, substrateRefusals: 0, substrateNoHandler: 0,
         substrateEditsApplied: 0, deterministicEditsOutsideSubstrate: 0,
         conceptDraws: 0, parsePoisonIncidents: 0,
