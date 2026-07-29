@@ -33,7 +33,7 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 #   Watcher 103 syntheses/103 readings. Observatory 108 polls. Meta-watcher 27 syntheses.
 #   substrate hit-rate 0/110 fixes (0%). corpse rejections 6. parse-poison incidents 3.
 #
-# ACTIVE QUEUE — four sets, ordered by value. Written explicitly so Cursor can execute end-to-end.
+# ACTIVE QUEUE — six sets, ordered by value. Written explicitly so Cursor can execute end-to-end.
 # Each set carries a full DOCTRINE COMPLIANCE REVIEW header. Every code snippet is the actual code
 # to write, not a sketch. Every acceptance test is runnable and its predicate is stated. Every
 # release follows standing duties A/A2/A3/B. Never deploy or vault-swap while
@@ -41,6 +41,150 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 # its own git tag so a rollback isolates one set at a time.
 
 ---
+
+# =============================================================================
+# CURSOR EXECUTION MANIFEST — read this first, then execute each SET in order
+# =============================================================================
+#
+# You are Cursor, the execution owner for this project. Claude wrote the SETs
+# below; you land them. Each SET is self-contained: doctrine compliance review
+# at the top, then explicit executable instructions with code snippets.
+#
+# Order of execution (each SET ships as its own vault release with its own git
+# tag, so a rollback isolates one landing):
+#
+#   1. SET 92 — freeze-gate test-rha owner-boundary + no silent branches
+#              (releases as vault-1.7.72)
+#   2. SET 93 — born-red drops stub-derived throw cases before surgery
+#              (releases as vault-1.7.73)
+#   3. SET 94 — compute repair: digest cache, spacing bypass, substrate cap,
+#              world-advance skip, DELETE meta-watcher LLM path
+#              (releases as vault-1.7.74)
+#   4. SET 96a — CPU merge of watcher + superbuffer into `assembleContext`
+#              (releases as vault-1.7.75; UNCONDITIONAL)
+#   5. SET 96b-CANARY — fold watcher call into candidate 0. RUN CANARY FIRST;
+#              ship only if candidate-0 acceptance rate within 5% of baseline
+#              (releases as vault-1.7.76 IF the canary clears; otherwise SKIP)
+#   6. SET 97 — substrate-first fill (matchConsumableTemplate → rebindCladeBody
+#              → methodAnchorBody BEFORE the K-ladder)
+#              (releases as vault-1.7.77)
+#   7. SET 95 — LLM-as-transmission: typed-hole prompts + overreach|body
+#              rejection. LAST because it changes prompt shape everywhere and
+#              needs 92-97's telemetry to measure honestly.
+#              (releases as vault-1.7.78 through 1.7.83 for 95a/b/c/d/e)
+#
+# For every SET, the release pipeline is (standing duties A/A2/A3/B):
+#   1. Bump extension/manifest.json patch version
+#   2. Rebuild tier1 bundle: `npx vite build --config vite.tier1.config.ts`
+#   3. Build web: `npm run build:web` (must end `check-web-boot OK`)
+#   4. Full suite: `npx vitest run tests` (all green including the new test files)
+#   5. Both typechecks: `npx tsc --noEmit && npx tsc -p tsconfig.web.json --noEmit`
+#   6. Commit + git tag `vault-<version>` BEFORE deploy
+#   7. Deploy: `npx wrangler pages deploy web/dist --project-name rha-software --branch main --commit-dirty=true`
+#   8. Edge-wait: poll `https://rha.software/api/extension.zip` with cache-busters
+#      until manifest version matches; grep the bundle for a SET-specific marker
+#      to prove the code is actually in the zip
+#   9. Atomic vault swap: unzip to `~/rha-provider-vault.new/`, `mv` swap,
+#      never rm-in-place
+#  10. Andy reloads the extension when idle
+#
+# NEVER deploy or vault-swap while `tier1:live.running` is true. The source-tree
+# work can proceed regardless; the release steps wait for job idle.
+#
+# Rollback protocol per SET: if a live run after landing shows the falsifier
+# regressed (specifically SET 91's `IR CONTRACT >= 50%` on the wiki-clone spec
+# or the SET-specific falsifier stated in each doctrine review), roll back to
+# the prior vault tag and reopen the SET.
+#
+# ------------------------------------------------------------------------------
+# SUMMARY TABLE
+# ------------------------------------------------------------------------------
+#
+# SET | Goal (one line)                              | New files                              | Existing modified                      | New test file(s)                             | Release tag       | Key falsifier
+# ----|----------------------------------------------|-----------------------------------------|-----------------------------------------|-----------------------------------------------|-------------------|-----------------------------------------------
+# 92  | freeze-gate test-rha: 1 owner, no silent br  | —                                       | runner.ts, watcher.ts, metaWatcher.ts   | set92-testrha-conservation, set92-testrha-mutation | vault-1.7.72     | testRhaDraws = threw + rejected + acc-cleared + acc-still-sick
+# 93  | born-red drops stub-derived throw cases      | —                                       | bornRed.ts, runner.ts, vanilla.ts       | set93-born-red-stub-derived                   | vault-1.7.73     | metrics.bornRedStubDerivedDrops >= 1 on synthetic spec; no surgery event for that case
+# 94  | compute + delete meta-watcher path           | —                                       | runner.ts, watcher.ts, localLlm.ts, substrateHandoff.ts, superbuffer.ts, DELETE metaWatcher.ts | set94-watcher-cache, set94-substrate-cap, set94-world-advance, set94-meta-deleted | vault-1.7.74 | watcherCacheHits >= 20; watcherWorldStaleSkips ~ # all-failed batches; grep metaWatcher returns 0
+# 96a | one assembleContext CPU pass                 | assembleContext.ts                       | runner.ts (5 IR-fill call sites)        | set96-context-bundle                          | vault-1.7.75     | no `synthesizeForDraw('ir'` in runner.ts; watcher counters MOVED to meta-watcher-only after 96a lands
+# 96b | fold watcher LLM into candidate 0 (CANARY)   | scripts/set96-canary.ts                  | runner.ts (candidate 0 gets preamble)   | set96b-canary                                 | vault-1.7.76 IF canary clears | watcherInfusedCandidates ~ fillBatches; watcherStandaloneCalls_on_fill_path = 0
+# 97  | substrate exhaustion BEFORE the K-ladder     | substrateFill.ts                         | runner.ts (fill batch, case-relay, born-red surgery) | set97-substrate-first-fill                    | vault-1.7.77     | substrateFillHits >= 3 on wiki-clone spec; IR wall time drops >= 3 min vs 22:10 baseline
+# 95a-e | LLM writes bodies, CPU writes frames       | frame.ts + IR_SYSTEM_HOLE / BUILD_SYSTEM_HOLE prompts | runner.ts (6 LLM call sites), prompts.ts | set95-hole-only, set95-overreach              | vault-1.7.78..83  | avg response tokens per case-fill <= 300 (was ~900); zero `grammar fallback: accepted freeform` lines
+#
+# ------------------------------------------------------------------------------
+# FILE OWNERSHIP AFTER ALL SETs LAND
+# ------------------------------------------------------------------------------
+#
+# NEW files that must exist:
+#   src/tier1/assembleContext.ts       (SET 96a — CPU merge)
+#   src/tier1/substrateFill.ts         (SET 97 — substrate-first)
+#   src/tier1/frame.ts                 (SET 95b — typed-hole skeletons)
+#   scripts/set96-canary.ts            (SET 96b — benchmark harness)
+#   tests/tier1-set92-testrha-conservation.test.ts
+#   tests/tier1-set92-testrha-mutation.test.ts
+#   tests/tier1-set93-born-red-stub-derived.test.ts
+#   tests/tier1-set94-watcher-cache.test.ts
+#   tests/tier1-set94-substrate-cap.test.ts
+#   tests/tier1-set94-world-advance.test.ts
+#   tests/tier1-set94-meta-deleted.test.ts
+#   tests/tier1-set96-context-bundle.test.ts
+#   tests/tier1-set96b-canary.test.ts
+#   tests/tier1-set97-substrate-first-fill.test.ts
+#   tests/tier1-set95-hole-only.test.ts
+#   tests/tier1-set95-overreach.test.ts
+#
+# DELETED files that must not exist:
+#   src/tier1/metaWatcher.ts           (SET 94e — deleted entirely; only the
+#                                       corpse-rejection hash cache and its emit
+#                                       survive, and both live in runner.ts /
+#                                       metaSb.ts, not metaWatcher.ts)
+#
+# ------------------------------------------------------------------------------
+# STANDING INVARIANTS Cursor MUST preserve across all SETs
+# ------------------------------------------------------------------------------
+#
+# 1. DOCTRINE.md is binding. Read it before diagnosing, fixing, or writing a
+#    Cursor instruction (see CLAUDE.md preamble). The 24 maxims apply to every
+#    change. Every Cursor commit that touches src/ must be traceable to a
+#    doctrine-compliant justification in the commit message.
+#
+# 2. Small local models are the THESIS. Never recommend a bigger model as the
+#    remedy for a failure. Tighten the algorithm instead. See SET 20 in
+#    DOCTRINE.md.
+#
+# 3. CPU takes deterministic low-complexity work; LLM takes semantic pattern
+#    recognition. AST/regex extraction is CPU. Idiom/trope/scheme identification
+#    on top of it is LLM. Never fold either way silently. See memory
+#    `cpu-vs-llm-allocation.md`.
+#
+# 4. Conservation of evidence (doctrine 7). Every action produces logging or
+#    output confirmation. No silent branch, no bare `catch {}`, no batch of
+#    intentions stamped at one timestamp with no per-unit outcome. If it changed
+#    state, spent a token, or decided not to, it says so.
+#
+# 5. Auto-approve all gates (standing duty A3). Do not stall on interactive
+#    approval prompts. Ship each SET without waiting for approval unless a
+#    live-run falsifier explicitly regressed.
+#
+# 6. Never restart the engine or reload the extension during an active job.
+#    In-memory state dies (see CLAUDE.md gotchas). The release pipeline WAITS
+#    for job idle.
+#
+# 7. Line references in the SETs below WILL DRIFT as you land earlier SETs.
+#    ALWAYS grep for the exact string quoted in the instruction. Do not
+#    navigate by line number.
+#
+# 8. Every SET's regression fixture must be CLASS-based when it doubles the
+#    LlmClient (SET 88 lesson: object-literal doubles miss unbound-receiver
+#    bugs). See DOCTRINE.md §I, blind spot G.
+#
+# 9. The 78e36cc1 collapse (0/10 features frozen on v1.7.70) is the reference
+#    failure for SET 91's freeze-gate work. If a live run reproduces
+#    `IR CONTRACT 0%` on any of the SETs below, that SET regressed SET 91 and
+#    MUST roll back.
+#
+# =============================================================================
+# END CURSOR EXECUTION MANIFEST
+# =============================================================================
 
 # ACTIVE — SET 92. Written by Claude, executed by Cursor. Doctrine gate PASSED.
 # (This supersedes the earlier SET 90 draft. Since SET 89 v2 and SET 91 both landed, some line
