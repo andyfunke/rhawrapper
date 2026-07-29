@@ -451,6 +451,15 @@ function extractExpectedReceived(message: string): {
   return { expected: exp, received: rec };
 }
 
+/** SET 111 — first index where `a` and `b` differ (or min length if one is a prefix). */
+export function firstDivergenceIndex(a: string, b: string): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    if (a[i] !== b[i]) return i;
+  }
+  return n;
+}
+
 /**
  * Terminal certification against the FINAL artifact.
  *
@@ -503,8 +512,19 @@ export async function certifyArtifact(
       ).content;
       if (reassembled !== frozenContent) {
         representationInconsistent.push(feature.id);
+        // SET 111 — capture WHERE they diverge, not just THAT they diverge.
+        const divergeAt = firstDivergenceIndex(reassembled, frozenContent);
+        const window = 60;
+        const reassembledSnippet = reassembled.slice(
+          Math.max(0, divergeAt - window), divergeAt + window,
+        );
+        const frozenSnippet = frozenContent.slice(
+          Math.max(0, divergeAt - window), divergeAt + window,
+        );
         unresolved.push(
-          `${feature.id}: frozen suite bytes disagree with canonical IRParts reassembly`,
+          `${feature.id}: frozen suite bytes disagree with canonical IRParts reassembly `
+          + `(diverge at byte ${divergeAt}/${frozenContent.length}; `
+          + `canonical="${reassembledSnippet}" frozen="${frozenSnippet}")`,
         );
       }
       const ownedSymbols = new Set(feature.exports.map(e => e.symbol));

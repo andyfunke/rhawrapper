@@ -19,6 +19,7 @@
 import {
   _registerDelimiterOracle,
   balanceClosers,
+  healInvalidRegexFlags,
   healUnterminatedRegexLiteral,
   parserGuidedImplRepair,
 } from './substrate';
@@ -28,7 +29,7 @@ import { lookupDelimiterOracle } from './delimiterOracle.generated';
 const MAX_DEPTH = 5;
 
 /** Count unescaped `/` on a line (string/comment-aware). */
-function oddUnescapedSlashes(line: string): boolean {
+export function oddUnescapedSlashes(line: string): boolean {
   let count = 0;
   let inStr: string | null = null;
   for (let i = 0; i < line.length; i++) {
@@ -199,7 +200,11 @@ function scoreContent(content: string, errorHint?: string): number {
   if (parseErr != null) return 2;
   if (errorHint && /Invalid regular expression/i.test(errorHint)) {
     const lines = content.split('\n');
-    const hasBadRegex = lines.some(oddUnescapedSlashes) || /\/\[[^\]]*$/m.test(content);
+    // SET 108 — duplicate/invalid flags are a distinct heal class from
+    // unterminated literals; score them so gatherCandidates can reduce.
+    const hasBadRegex = lines.some(oddUnescapedSlashes)
+      || /\/\[[^\]]*$/m.test(content)
+      || healInvalidRegexFlags(content) != null;
     return hasBadRegex ? 1 : 0;
   }
   return 0;
@@ -216,6 +221,7 @@ function gatherCandidates(current: string, hint?: string): Candidate[] {
   // 1. Structural regex heals — special-cased for the run-57877cb1 shape.
   push(healUnterminatedRegexCharClass(current), 'regex-literal');
   push(healUnterminatedRegexLiteral(current), 'regex-literal');
+  push(healInvalidRegexFlags(current), 'regex-literal-flags'); // SET 108
 
   // 2. Unclosed string / template.
   push(healUnclosedStringLiteral(current), 'quote');
@@ -255,6 +261,28 @@ function gatherCandidates(current: string, hint?: string): Candidate[] {
  * @returns healed content + classKey (of the first accepted edit) + edit count,
  *          or null when no improvement was possible
  */
+/**
+ * SET 105 — best-effort locator for regex crash site line text when the
+ * delimiter oracle cannot heal. Parses a line number from the message when
+ * present; otherwise returns the first suspicious line.
+ */
+export function extractRegexCrashLine(content: string, message?: string): string | null {
+  const lineM = /(?:\((\d+):\d+\)|line\s+(\d+))/i.exec(message ?? '');
+  if (lineM) {
+    const lineNum = Number(lineM[1] ?? lineM[2]) - 1;
+    const lines = content.split('\n');
+    if (lineNum >= 0 && lineNum < lines.length) return lines[lineNum]!.trim();
+  }
+  const lines = content.split('\n');
+  for (const line of lines) {
+    if (oddUnescapedSlashes(line)) return line.trim();
+  }
+  for (const line of lines) {
+    if (/\/\[[^\]]*$/.test(line)) return line.trim();
+  }
+  return null;
+}
+
 export function applyDelimiterOracle(
   content: string,
   errorHint?: string,

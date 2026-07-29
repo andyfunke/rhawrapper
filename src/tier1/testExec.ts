@@ -260,6 +260,32 @@ const fn = (...args) => vi.fn(...args);
 const spyOn = (...args) => vi.spyOn(...args);
 `;
 
+/** SET 110 — shared deep equality oracle (same algorithm as harness __deepEq). */
+export function deepEqualByValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b) return false;
+  if (a == null || b == null) return a === b;
+  if (typeof a !== 'object') return false;
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  }
+  if (a instanceof Map || b instanceof Map) {
+    if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false;
+    for (const [k, v] of a) { if (!b.has(k) || !deepEqualByValue(v, b.get(k))) return false; }
+    return true;
+  }
+  if (a instanceof Set || b instanceof Set) {
+    if (!(a instanceof Set && b instanceof Set) || a.size !== b.size) return false;
+    for (const v of a) { if (![...b].some(x => deepEqualByValue(v, x))) return false; }
+    return true;
+  }
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a as object);
+  const kb = Object.keys(b as object);
+  if (ka.length !== kb.length) return false;
+  return ka.every(k => deepEqualByValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
 /** Normalize a module path: strip ./ ../ prefixes relative to importer dir, drop .ts/.js. */
 const RESOLVER = String.raw`
 function __resolve(from, spec) {

@@ -72,6 +72,7 @@ describe('SET 3c TRACEABILITY.md', () => {
         repairDraws: 0, freshDraws: 0, irSurgeries: 0, irGenAttempts: 0, mechanicalFixes: 0,
         catalogDriftMechanicalFixes: 0,
         regexLiteralGateHeals: 0,
+        regexLiteralGateHealMisses: 0,
         bornRedStubDerivedDrops: 0,
         substrateAttempts: 0, substrateFixes: 0, substrateRefusals: 0, substrateNoHandler: 0,
         substrateEditsApplied: 0, deterministicEditsOutsideSubstrate: 0,

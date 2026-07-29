@@ -200,7 +200,7 @@ import {
   unwrapCaseBody,
 } from './substrate';
 import type { CapabilityHit, ClassifiedFailure, MechanicalFixAttempt, Tier1Lesson } from './substrate';
-import { applyDelimiterOracle } from './delimiterOracle';
+import { applyDelimiterOracle, extractRegexCrashLine } from './delimiterOracle';
 import { formatRepairOracleHint } from './repairOracle.generated';
 import {
   assembleSuperbuffer,
@@ -314,6 +314,8 @@ export interface Tier1Metrics {
    * aggregate so this gate win is auditable (doctrine 11).
    */
   regexLiteralGateHeals: number;
+  /** SET 105 — delimiter-oracle heal attempted at write gate but no fix applied. */
+  regexLiteralGateHealMisses: number;
   /** SET 100a — fill candidates healed then rejected by surface/accept gate. */
   healedButRejected?: number;
   /** SET 100c — assertable lines collapsed to whole-exclude (empty residue). */
@@ -830,6 +832,7 @@ export async function runTier1Job(opts: {
     mechanicalFixes: 0,
     catalogDriftMechanicalFixes: 0,
     regexLiteralGateHeals: 0,
+    regexLiteralGateHealMisses: 0,
     bornRedStubDerivedDrops: 0,
     substrateAttempts: 0, substrateFixes: 0, substrateRefusals: 0, substrateNoHandler: 0,
     substrateEditsApplied: 0, deterministicEditsOutsideSubstrate: 0,
@@ -3655,7 +3658,9 @@ await opts.onPhaseGate?.('ir-contract');
         if (prog.ok && prog.gateUnavailable) noteParseGateUnavailable('build', feature.id);
         // SET 102 — 0-tok delimiter-oracle heal before hotter re-draw.
         if (!prog.ok && /Invalid regular expression/i.test(prog.message)) {
-          const healed = applyDelimiterOracle(file.content, prog.message);
+          const parseMsg = prog.message;
+          const healed = applyDelimiterOracle(file.content, parseMsg);
+          let healMiss = false;
           if (healed) {
             const healedFile = { ...file, content: healed.content };
             const trial2 = [...baseArt.filter(b => b.path !== healedFile.path), healedFile];
@@ -3668,7 +3673,17 @@ await opts.onPhaseGate?.('ir-contract');
               file = healedFile;
               prog = prog2;
               if (prog.gateUnavailable) noteParseGateUnavailable('build', feature.id);
+            } else {
+              healMiss = true;
             }
+          } else {
+            healMiss = true;
+          }
+          if (healMiss) {
+            const siteLine = extractRegexCrashLine(file.content, parseMsg);
+            emit('build', feature.id,
+              `program-parse heal attempted, no fix — delimiterOracle could not close: ${siteLine ?? '(line not isolated)'}`);
+            metrics.regexLiteralGateHealMisses++;
           }
         }
         if (!prog.ok) {
@@ -3685,6 +3700,7 @@ await opts.onPhaseGate?.('ir-contract');
         artifactState.commitWrites({
           files: [file], phase: 'build', target: feature.id, kind: 'build-write',
         });
+        emit('build', feature.id, `write committed: ${file.path} (${file.content.length}B)`);
         noteFileDraw([file.path]);
         baseArt.push(file);
         acceptedCount++;
@@ -4519,7 +4535,9 @@ await opts.onPhaseGate?.('ir-contract');
           if (prog.ok && prog.gateUnavailable) noteParseGateUnavailable('rha', feature.id);
           // SET 102 — 0-tok delimiter-oracle heal before incumbent-kept reject.
           if (!prog.ok && /Invalid regular expression/i.test(prog.message)) {
-            const healed = applyDelimiterOracle(file.content, prog.message);
+            const parseMsg = prog.message;
+            const healed = applyDelimiterOracle(file.content, parseMsg);
+            let healMiss = false;
             if (healed) {
               const healedFile = { ...file, content: healed.content };
               const trial2 = [...base.filter(b => b.path !== healedFile.path), healedFile];
@@ -4532,7 +4550,17 @@ await opts.onPhaseGate?.('ir-contract');
                 file = healedFile;
                 prog = prog2;
                 if (prog.gateUnavailable) noteParseGateUnavailable('rha', feature.id);
+              } else {
+                healMiss = true;
               }
+            } else {
+              healMiss = true;
+            }
+            if (healMiss) {
+              const siteLine = extractRegexCrashLine(file.content, parseMsg);
+              emit('rha', feature.id,
+                `program-parse heal attempted, no fix — delimiterOracle could not close: ${siteLine ?? '(line not isolated)'}`);
+              metrics.regexLiteralGateHealMisses++;
             }
           }
           if (!prog.ok) {
@@ -4549,6 +4577,7 @@ await opts.onPhaseGate?.('ir-contract');
           artifactState.commitWrites({
             files: [file], phase: 'rha', target: feature.id, kind: 'rha-write',
           });
+          emit('rha', feature.id, `write committed: ${file.path} (${file.content.length}B)`);
           noteFileDraw([file.path]);
           return file;
         };
@@ -4582,11 +4611,22 @@ await opts.onPhaseGate?.('ir-contract');
             if (!acceptedFile) { allOk = false; continue; }
             accepted.push(acceptedFile);
           }
+          if (accepted.length) {
+            emit('rha', feature.id,
+              `${applyOpts.label ?? 'draw'} applied: ${accepted.map(f => f.path).join(', ')}`);
+          }
           return allOk;
         }
         let allOk = true;
+        const accepted: GeneratedFile[] = [];
         for (const f of owned) {
-          if (!(await acceptWrite(f, artifactFiles()))) allOk = false;
+          const acceptedFile = await acceptWrite(f, artifactFiles());
+          if (!acceptedFile) { allOk = false; continue; }
+          accepted.push(acceptedFile);
+        }
+        if (accepted.length) {
+          emit('rha', feature.id,
+            `${applyOpts?.label ?? 'draw'} applied: ${accepted.map(f => f.path).join(', ')}`);
         }
         return allOk;
       };

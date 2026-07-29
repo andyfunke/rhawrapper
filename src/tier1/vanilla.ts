@@ -57,6 +57,7 @@ function emptyMetrics(partial?: Partial<Tier1Metrics>): Tier1Metrics {
     mechanicalFixes: 0,
     catalogDriftMechanicalFixes: 0,
     regexLiteralGateHeals: 0,
+    regexLiteralGateHealMisses: 0,
     bornRedStubDerivedDrops: 0,
     substrateAttempts: 0,
     substrateFixes: 0,

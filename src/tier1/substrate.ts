@@ -28,6 +28,7 @@ import {
 } from './errorCatalog.generated';
 import {
   caseSyntaxErrors,
+  deepEqualByValue,
   dynamicEvalLint,
   parseExecutionCrash,
   rewriteJestToVi,
@@ -69,6 +70,12 @@ export interface ClassifiedFailure {
     /** SET 36f — assertion / throw-mismatch expected vs received. */
     expected?: string;
     received?: string;
+    /** SET 110 — parsed object/array values for structural comparison (not string literals). */
+    receivedValue?: unknown;
+    expectedValue?: unknown;
+    /** SET 110 — assertion call site when available. */
+    line?: number;
+    column?: number;
     /** SET 86 — the literal regex source printed by the runtime, used to
      * attribute an invalid-regex crash to the file that contains it. */
     pattern?: string;
@@ -346,6 +353,14 @@ function classifyFailureCore(name: string, message: string): ClassifiedFailure {
     const received = actualM ? actualM[1]!.trim() : undefined;
     const expected = expectedM ? expectedM[1]!.trim() : undefined;
     const detail: ClassifiedFailure['detail'] = { matcher, expected, received };
+    const receivedValue = parseAssertionValue(received);
+    const expectedValue = parseAssertionValue(expected);
+    if (receivedValue !== undefined && typeof receivedValue === 'object') {
+      detail.receivedValue = receivedValue;
+    }
+    if (expectedValue !== undefined && typeof expectedValue === 'object') {
+      detail.expectedValue = expectedValue;
+    }
     if (kind === 'throw-mismatch') {
       const negated = matcher.startsWith('not.');
       detail.expectedThrow = !negated;
@@ -551,6 +566,32 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** SET 110 — parse structured assertion values from harness __fmt output. Skips quoted strings. */
+function parseAssertionValue(token: string | undefined): unknown | undefined {
+  if (token == null) return undefined;
+  const t = token.trim();
+  if (t === 'true') return true;
+  if (t === 'false') return false;
+  if (t === 'null') return null;
+  if (/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(t)) return Number(t);
+  if ((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))) {
+    try {
+      return JSON.parse(t, (_k, v) => {
+        if (v != null && typeof v === 'object' && '__map' in v && Array.isArray(v.__map)) {
+          return new Map(v.__map);
+        }
+        if (v != null && typeof v === 'object' && '__set' in v && Array.isArray(v.__set)) {
+          return new Set(v.__set);
+        }
+        return v;
+      });
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 /** Search forms for a received literal (string quote alternates). */
 function literalSearchForms(token: string): string[] {
   const t = token.trim();
@@ -653,6 +694,87 @@ export function attemptSpecConstantConformance(
       path: hit.path,
       content: next,
       note: `spec-constant: replaced received ${hit.form} → ${replacement} in ${hit.path} (0 tok)`,
+      classKey: failure.classKey,
+    },
+  };
+}
+
+/** SET 110 — locate `.matcher(` token in suite source for matcher rewrite. */
+export function locateMatcherCallSite(
+  content: string,
+  line: number | undefined,
+  column: number | undefined,
+  matcher: string,
+  caseName?: string,
+): { start: number; argsStart: number } | null {
+  const needle = `.${matcher}(`;
+  if (line != null && column != null) {
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    const lineIdx = line - 1;
+    if (lineIdx >= 0 && lineIdx < lines.length) {
+      let offset = 0;
+      for (let i = 0; i < lineIdx; i++) offset += lines[i]!.length + 1;
+      const colIdx = Math.max(0, column - 1);
+      const slice = content.slice(offset + colIdx);
+      const rel = slice.indexOf(needle);
+      if (rel >= 0) {
+        const start = offset + colIdx + rel;
+        return { start, argsStart: start + needle.length };
+      }
+    }
+  }
+  let searchStart = 0;
+  let searchEnd = content.length;
+  if (caseName) {
+    const shortName = caseName.split(' > ').pop() ?? caseName;
+    const caseRe = new RegExp(`\\bit\\s*\\(\\s*['"\`]${escapeRegExp(shortName)}['"\`]`);
+    const hit = caseRe.exec(content);
+    if (hit) {
+      searchStart = hit.index;
+      const rest = content.slice(searchStart);
+      const nextCase = rest.slice(1).search(/\bit\s*\(/);
+      searchEnd = nextCase >= 0 ? searchStart + 1 + nextCase : content.length;
+    }
+  }
+  const idx = content.indexOf(needle, searchStart);
+  if (idx < 0 || idx >= searchEnd) return null;
+  return { start: idx, argsStart: idx + needle.length };
+}
+
+/**
+ * SET 110 — deep-equal but reference-distinct toBe → rewrite suite to toEqual.
+ */
+export function attemptToBeMatcherConformance(
+  failure: ClassifiedFailure,
+  suite: GeneratedFile,
+): MechanicalFixAttempt | null {
+  if (failure.kind !== 'assertion') return null;
+  const matcher = failure.detail.matcher ?? '';
+  if (matcher !== 'toBe') return null;
+  const receivedValue = failure.detail.receivedValue;
+  const expectedValue = failure.detail.expectedValue;
+  if (receivedValue === undefined || expectedValue === undefined) return null;
+  if (!deepEqualByValue(receivedValue, expectedValue)) return null;
+  if (Object.is(receivedValue, expectedValue)) return null;
+  const site = locateMatcherCallSite(
+    suite.content,
+    failure.detail.line,
+    failure.detail.column,
+    'toBe',
+    failure.name,
+  );
+  if (!site) return null;
+  const next = suite.content.slice(0, site.start) + '.toEqual(' + suite.content.slice(site.argsStart);
+  if (next === suite.content) return null;
+  if (suiteSyntaxError(next) != null) {
+    return { fix: null, status: 'refused', reason: 'toBe->toEqual rewrite not parse-clean' };
+  }
+  return {
+    status: 'fixed',
+    fix: {
+      path: suite.path,
+      content: next,
+      note: `assertion: rewrote .toBe → .toEqual (deep-equal, reference-distinct) in ${suite.path} (0 tok)`,
       classKey: failure.classKey,
     },
   };
@@ -1244,6 +1366,29 @@ export function attemptMechanicalFix(
       reason: 'cataloged (stratum: mechanical-first) — empty-draw routes to clade template, not model',
     };
   }
+  // SET 109 — strip named `import { … } from 'vitest'`; sandbox already binds globals.
+  if (failure.classKey === 'harness-vitest-surface') {
+    const targets = [suite, ...artifact];
+    for (const t of targets) {
+      const next = stripVitestImport(t.content);
+      if (next != null && suiteSyntaxError(next) == null) {
+        return {
+          status: 'fixed',
+          fix: {
+            path: t.path,
+            content: next,
+            note: `stripped vitest import in ${t.path} (sandbox globals) (0 tok)`,
+            classKey: failure.classKey,
+          },
+        };
+      }
+    }
+    return {
+      fix: null,
+      status: 'refused',
+      reason: 'harness-vitest-surface: no stripable named vitest import',
+    };
+  }
   // SET 98 — missing-new catalog-drift family: mechanical before tripwire.
   if (
     failure.kind === 'catalog-drift'
@@ -1264,6 +1409,9 @@ export function attemptMechanicalFix(
     // SET 43b(i) — literal toBe conformance before catalog→model.
     const lit = attemptSpecConstantConformance(failure, artifact);
     if (lit) return lit;
+    // SET 110 — object identity toBe → toEqual rewrite in frozen suite.
+    const toBeMatch = attemptToBeMatcherConformance(failure, suite);
+    if (toBeMatch) return toBeMatch;
     const cat = classifyCataloged(failure.message);
     if (cat.templateId === 'catalog-drift' || failure.templateId === 'catalog-drift') {
       return {
@@ -1704,6 +1852,51 @@ export function healUnterminatedRegexLiteral(content: string): string | null {
     return `${trimmed}/`;
   });
   return changed ? next.join('\n') : null;
+}
+
+const VALID_REGEX_FLAGS = new Set(['g', 'i', 'm', 's', 'u', 'y', 'd', 'v']);
+
+/** SET 108 — dedupe + strip invalid characters from a regex literal's flag
+ *  run, preserving first-seen order. Only touches ALREADY-closed literals
+ *  at regex-legal positions so it never mistakes a division chain for a
+ *  regex literal (lead must be operator/opener/keyword, not an identifier). */
+export function healInvalidRegexFlags(content: string): string | null {
+  const re = /\/((?:[^/\\\n]|\\.)+)\/([a-zA-Z]*)/g;
+  let changed = false;
+  let out = '';
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content))) {
+    const slashAt = m.index;
+    const pattern = m[1]!;
+    const flags = m[2]!;
+    const prev = content.slice(0, slashAt).replace(/\s+$/, '');
+    const p = prev[prev.length - 1];
+    const regexPos = p == null
+      || /[=(,\[!&|?:;+\-*<>~%]/.test(p)
+      || /(return|typeof|in|of|void|delete|case|throw|new)$/.test(prev);
+    if (!regexPos) continue;
+    const seen = new Set<string>();
+    let fixed = '';
+    for (const ch of flags) {
+      if (VALID_REGEX_FLAGS.has(ch) && !seen.has(ch)) { seen.add(ch); fixed += ch; }
+    }
+    if (fixed === flags) continue;
+    changed = true;
+    out += content.slice(last, slashAt) + `/${pattern}/${fixed}`;
+    last = slashAt + m[0].length;
+  }
+  if (!changed) return null;
+  return out + content.slice(last);
+}
+
+/** SET 109 — strip `import { ... } from 'vitest'` lines; the sandbox already
+ *  provides it/test/describe/expect/beforeEach/afterEach/vi as globals, and
+ *  no real 'vitest' module exists in the sandboxed execution context. */
+export function stripVitestImport(content: string): string | null {
+  const re = /^\s*import\s*(?:type\s*)?\{[^}]*\}\s*from\s*['"]vitest['"];?\s*\n?/gm;
+  const next = content.replace(re, '');
+  return next === content ? null : next;
 }
 
 // ---------------------------------------------------------------------------

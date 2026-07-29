@@ -72,19 +72,67 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 #              rejection. LAST because it changes prompt shape everywhere and
 #              needs 92-97's telemetry to measure honestly.
 #              (releases as vault-1.7.78 through 1.7.83 for 95a/b/c/d/e)
-#   8. SET 98 + SET 101 — RHA wall-time dominators from live run fab5aeb4:
+#   8. SET 104 — wire the existing stripStringsAndComments into the
+#              wiring-contract fill gate (surfaceConformanceErrors); it is
+#              currently regex-scanning UNSTRIPPED case bodies, so English
+#              comments/strings near parens ("collision resolution(...)")
+#              read as undeclared-symbol calls and reject every candidate at
+#              every temperature identically. EXECUTE FIRST OF THIS GROUP —
+#              98/100/101/102/103 measure acceptance-rate deltas against a
+#              baseline this bug corrupts. (releases as vault-1.7.84)
+#   9. SET 98 + SET 101 — RHA wall-time dominators from live run fab5aeb4:
 #              catalog-drift mechanical handler, stub-not-implemented routing,
 #              observatory poll gate, L2 short-circuit, quarantine terminal.
-#              (releases as vault-1.7.84 through 1.7.87) — EXECUTE BEFORE SET 100.
-#   9. SET 100 — heal-then-reject emit + partial-label honesty + px-only
+#              (releases as vault-1.7.85 through 1.7.88) — EXECUTE BEFORE SET 100.
+#  10. SET 100 — heal-then-reject emit + partial-label honesty + px-only
 #              residue collapse + encode plan-gate refusal for
 #              no-verifiable-residue prompts. Doctrine 7/12/24 + blind spot A.
-#              (releases as vault-1.7.88 through 1.7.91 for 100a/b/c/d)
-#  10. SET 102 — wire the existing 0-token regex-literal healer
+#              (releases as vault-1.7.89 through 1.7.92 for 100a/b/c/d)
+#  11. SET 102 — wire the existing 0-token regex-literal healer
 #              (applyDelimiterOracle) into both program-parse write-acceptance
 #              gates (build + RHA repair) so "Invalid regular expression"
 #              crashes heal deterministically instead of forcing a full re-draw.
-#              (releases as vault-1.7.92)
+#              (releases as vault-1.7.93)
+#  12. SET 103 — fallback persist record (persistSafe.ts) never carries the
+#              raw prompt, only its hash; add it so interrupted/fallback runs
+#              stay identifiable. (releases as vault-1.7.94)
+#  13. SET 105 — SET 102 confirmed landed and running, but its healer only
+#              catches single-line unterminated regexes; a failed heal
+#              attempt currently emits nothing about WHY, so coverage can't
+#              be widened from evidence. Capture the miss, not just the
+#              rejection. (releases as vault-1.7.95)
+#  14. SET 106 — successful artifact-write commits (build + RHA) emit
+#              nothing; only rejections are logged. Reject is loud, accept
+#              is silent — same asymmetry pattern as 100a, now at the write
+#              boundary. (releases as vault-1.7.96)
+#  15. SET 107 — applyFiles (all 6 RHA call sites: reset draw, L2 winner,
+#              repair winner, +3 unlabeled) emits on reject but never on
+#              accept, so a multi-candidate ladder's WINNING candidate is
+#              never named — only inferable from silence + the next phase's
+#              output. One fix at the shared owner covers all 6 callers.
+#              (releases as vault-1.7.97, after SET 106)
+#  16. SET 108 — new deterministic healer for "Invalid regular expression
+#              flags" (duplicate/invalid flag chars, e.g. /pattern/gg) — a
+#              DISTINCT crash shape from SET 102's "missing /" case, zero
+#              existing coverage, currently the #1 UNCOVERED transpile
+#              failure (21 sightings on src/response_handler.ts one run).
+#              (releases as vault-1.7.98)
+#  17. SET 109 — harness-vitest-surface classified "mechanical-first" in the
+#              catalog but never implemented; strip `import {...} from
+#              'vitest'` (sandbox provides those as globals, no real vitest
+#              module exists in the sandboxed execution context).
+#              (releases as vault-1.7.99)
+#  18. SET 110 — assertion|toBe mechanical handler exists but only covers
+#              primitive literals; the classic object-identity mistake
+#              (toBe used where toEqual belongs) falls through to "prefer
+#              surgery" by default. Widen with a deep-equal-gated rewrite.
+#              (releases as vault-1.7.100)
+#  19. SET 111 — "frozen suite bytes disagree with canonical IRParts
+#              reassembly" is a REAL, ACTIVE integrity check (do not
+#              disable) but fires with zero diff detail. Instrument only —
+#              capture the byte offset + snippet so the actual mutation
+#              site can be found on the next occurrence instead of guessed.
+#              (releases as vault-1.7.101)
 #
 # For every SET, the release pipeline is (standing duties A/A2/A3/B):
 #   1. Bump extension/manifest.json patch version
@@ -2119,8 +2167,8 @@ Release blockers:
   `certified`). Verify `statsAggregate` counts it under `runs.failed` OR add a `runs.refused`
   bucket if that lie would be worse than the counter drift; pick ONE, document in the SET.
 - Ordering: 100a → 100b → 100c → 100d. 100d depends on 100c's `hasAssertableResidue` predicate.
-- Ships as vault-1.7.88 → 1.7.91 (one release per sub-set, standing duties A/A2/A3/B;
-  renumbered — SET 98/101 land first as 1.7.84–1.7.87).
+- Ships as vault-1.7.89 → 1.7.92 (one release per sub-set, standing duties A/A2/A3/B;
+  renumbered — SET 104 lands first as 1.7.84, then SET 98/101 as 1.7.85–1.7.88).
 
 §16 note (invented eligibility thresholds):
 - `ASSERTABLE_RESIDUE_MIN` is NOT a magic number gating certification; it's a spelling
@@ -2406,7 +2454,7 @@ Causal note (maxim 24 — one real cause does not end the search): catalog-drift
 cause but NOT the only one; stub-not-implemented and the poll overhead are independent sinks,
 which is why they are separate sub-sets with separate falsifiers, not riders.
 
-### SET 98 — catalog-drift mechanical handler (releases vault-1.7.84)
+### SET 98 — catalog-drift mechanical handler (releases vault-1.7.85)
 In `src/tier1/substrate.ts` `mechanicalFix` (grep `export function mechanicalFix`), add a
 handler keyed on the two message shapes above. Fix direction, in order of preference:
 1. If the failing call site in the TEST body is `X(...)` and the impl exports `class X`:
@@ -2418,34 +2466,35 @@ handler keyed on the two message shapes above. Fix direction, in order of prefer
 Both are AST/regex-deterministic — CPU work per the allocation doctrine. Catalog the classKey
 as `catalog-drift|missing-new|<Sym>` so sightings stop pooling in the generic bucket.
 
-### SET 101a — stub-not-implemented routing (vault-1.7.85)
+### SET 101a — stub-not-implemented routing (vault-1.7.86)
 Before an L2 loop starts for classKey `runtime|stub-not-implemented`, compare the owned
 symbol's current body to its stub. Byte-equal ⇒ the failure is ABSENCE, not defect — skip L2
 (repair-in-place of a stub is regeneration wearing a costume) and route directly to entropy
 reset / IR surgery. Emit `stub-route: <symbol> unimplemented — L2 skipped (absence, not defect)`.
 
-### SET 101b — observatory poll gate (vault-1.7.86)
+### SET 101b — observatory poll gate (vault-1.7.87)
 Wrap the `OBSERVATION_POLLS` loop in the same world-advance predicate the watcher-synthesis
 skip already computes (grep `no world advancement since node`). Unchanged world ⇒ emit ONE
 `observatory: polls skipped — world unchanged since node <n>` and spend zero LLM calls.
 
-### SET 101c — L2 short-circuit (vault-1.7.86, same release as 101b)
+### SET 101c — L2 short-circuit (vault-1.7.87, same release as 101b)
 In the L2 loop: after pass 1 `no improvement`, recompute the finding hash; if identical to
 pre-pass, break to the next rung instead of passes 2/3. The corpse cache already carries the
 evidence; the extra passes are the same defect the SET 88f backoff ladder was.
 
-### SET 101d — quarantine terminal (vault-1.7.87)
+### SET 101d — quarantine terminal (vault-1.7.88)
 Track a per-file draw epoch. When substrate refuses `transpile|<file>` with "impl repair
 exhausted", suspend that file's ladder until the epoch advances (entropy reset or fresh build
 draw produces a new artifact). F6 burned ~7 min re-laddering a file that was provably
 unparseable at entry.
 
 ### Gates
-Standing duties A/A2/A3/B. Order: 98 → 101a → 101b+c → 101d, one vault release each with its
-own tag. All existing tests plus the five new files green (`npx vitest run tests`). Never
-deploy or vault-swap while a run is live. SET 99 (per-case fill exhaustion cap) and SET 100
-(heal-reject emit + label honesty + encode refusal) remain queued as written; execution order
-relative to them: 98/101 FIRST — they are the measured wall-time dominators.
+Standing duties A/A2/A3/B. Order: 104 (must land first — see SET 104) → 98 → 101a → 101b+c →
+101d, one vault release each with its own tag. All existing tests plus the five new files
+green (`npx vitest run tests`). Never deploy or vault-swap while a run is live. SET 99
+(per-case fill exhaustion cap) and SET 100 (heal-reject emit + label honesty + encode refusal)
+remain queued as written; execution order relative to them: 104 first, then 98/101 — they are
+the measured wall-time dominators, but 104 fixes the gate their own falsifiers measure against.
 
 # ACTIVE — SET 102. Written by Claude, executed by Cursor. Doctrine gate PASSED.
 # Trigger: live run fab5aeb4, F7 (markdown_processor.ts) crashed twice on
@@ -2536,8 +2585,644 @@ is a different failure mechanism (structural, not a regex literal) and is alread
 SET 101d (quarantine terminal), not this SET.
 
 ### Gates
-Standing duties A/A2/A3/B. Single release, vault-1.7.92 (lands after SET 98/101/100). Can ship
+Standing duties A/A2/A3/B. Single release, vault-1.7.93 (lands after SET 104/98/101/100). Can ship
 independently of those — no shared files beyond runner.ts, and the falsifier is self-contained.
+
+# ACTIVE — SET 103. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Trigger: `buildMinimalFallbackRecord` (src/tier1/persistSafe.ts:140, SET 41/51) persists
+# `promptHash` but never the raw `prompt` string. Any run whose primary checkpoint/finalize
+# write fails and falls back to this minimal record permanently loses the prompt that produced
+# it — no reverse promptHash→prompt lookup exists anywhere in the extension.
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome: a run that falls back to the minimal persist record still exposes the prompt
+that produced it (doctrine 7 — conservation of evidence; SET 41/51's premise was "never saved
+is structurally impossible," which this closes for events but not for the one field that makes
+a fallback run identifiable to a human).
+
+Work unit / owner: ONE fallback-record construction → `buildMinimalFallbackRecord` in
+`src/tier1/persistSafe.ts`. Sole owner of this record shape (doctrine 6).
+
+Change: add `prompt?: string | null` to the input type and output shape, alongside the
+existing `promptHash`. Every call site that builds a `buildMinimalFallbackRecord(...)` input
+(grep `buildMinimalFallbackRecord(` across extension/background.js and offscreen call sites)
+must be updated to pass the raw prompt string it already has in scope at that point — do not
+compute a NEW hash-to-prompt reverse lookup; the raw prompt is available at every call site
+that currently only forwards the hash.
+
+Falsifier: `tests/tier1-set103-fallback-record-prompt.test.ts` — call
+`buildMinimalFallbackRecord({ id: 'x', prompt: 'feature: foo\nbar', promptHash: 'abc' })`;
+assert the returned record's `.prompt === 'feature: foo\nbar'`. RED before (field doesn't
+exist / is dropped), GREEN after.
+
+Non-scope: this does NOT touch Sidebar.tsx `runTitle()` or how titles are derived from
+whatever prompt text is stored — only whether the fallback path preserves the field at all.
+
+### Gates
+Standing duty A/A2/A3/B. Single release, vault-1.7.94.
+
+# ACTIVE — SET 104. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# EXECUTE FIRST — ahead of 98/100/101/102/103. Trigger: live probe run, F1 case "Article":
+# all 3 candidates rejected identically — `undeclared symbol "Article" — not in wiring
+# contract`. F3 case "Slug generation and collision resolution (47)": candidate 3 rejected as
+# `undeclared symbol "resolution"` — the LAST WORD OF THE CASE'S OWN NAME. "resolution" is not
+# a plausible function call; it can only be flagged this way if the gate is scanning
+# UNSTRIPPED source, where an English comment/string like "handles collision resolution(...)"
+# reads as a call to symbol `resolution`. This explains why rejection is IDENTICAL across every
+# temperature (0.3/0.7/1.0) — the defect is textual-shape, not sampling variance, so retrying
+# can never pass (maxim 2: the model supplies permutations, never validity).
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome: the wiring-contract gate (`surfaceConformanceErrors`, src/tier1/planSuite.ts:303)
+scans code, not English. A comment or string literal containing `word(` is never mistaken for
+a call to an undeclared symbol `word` (doctrine 15 — tests must model the failure mechanism;
+this gate's OWN job is symbol-call detection, and detecting a call requires excluding the
+places calls cannot syntactically occur).
+
+Work unit / owner: ONE case-body wiring-contract scan → sole owner
+`surfaceConformanceErrors` in `src/tier1/planSuite.ts`. The stripping utility already has a
+canonical owner: `stripStringsAndComments` in `src/tier1/caseBodyConformance.ts:57` — built for
+exactly this class ("because JS strings and comments can legitimately contain the word `it(`
+or `test(`"), already used at the registration-call intake boundary, never wired into this
+sibling gate that does the identical kind of raw-text bare-call regex scan (doctrine 6 — one
+invariant ["a bare call in TEXT is only a real call when it's in CODE"], currently two owners:
+caseBodyConformance's intake path enforces it, planSuite's wiring gate does not).
+
+Deterministic predicate / fix: in `surfaceConformanceErrors`, strip before scanning:
+```ts
+import { stripStringsAndComments } from './caseBodyConformance';
+
+export function surfaceConformanceErrors(
+  body: string,
+  allowed: Set<string>,
+): string[] {
+  const scanText = stripStringsAndComments(body);
+  // ...same reserved set...
+  const re = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g;
+  let m: RegExpExecArray | null;
+  const seen = new Set<string>();
+  while ((m = re.exec(scanText))) {
+    // unchanged — offsets still line up, stripStringsAndComments preserves length/position
+    ...
+  }
+  return errs;
+}
+```
+`stripStringsAndComments` replaces strings/comments with same-length whitespace, so no other
+offset or length-dependent logic in this function needs to change.
+
+Falsifier BEFORE fix: `tests/tier1-set104-wiring-gate-strips-comments.test.ts` — reproduce the
+exact live-run shape: a case body whose only "violation" is a comment/string containing
+`resolution(` or `slug(` in English prose (e.g.
+`// handles collision resolution(when duplicates occur)\n return computeSlug(title);` where
+`computeSlug` IS in `allowed` but `resolution`/`slug` are not real calls). Assert
+`surfaceConformanceErrors` returns `[]` (no false positive) when the only real call
+(`computeSlug`) is allowed. RED before the fix (currently flags `resolution` and/or `slug` as
+undeclared), GREEN after. Add a second fixture pinning the "Article" shape: a genuine
+undeclared bare call OUTSIDE any string/comment (e.g. `fetchArticle(id)` where `fetchArticle`
+is not in `allowed`) still correctly flags — proves the fix narrows false positives without
+widening false negatives (doctrine 13 — exceptions require stronger oracles, not weaker ones).
+
+Metric: `metrics.wiringGateFalsePositivesAvoided` — increment when stripping changes the
+scan result (i.e., `surfaceConformanceErrors(body, allowed)` vs
+`surfaceConformanceErrors(stripStringsAndComments(body), allowed)` differ) — instrumented
+temporarily in the same PR via a debug counter so the live-run proof (below) is measurable;
+remove before merge if it's not wanted as a permanent metric, but the falsifier test does not
+depend on it either way.
+
+Production-shaped proof: rerun the same probe spec (or wiki-clone). Prediction: cases whose
+rejection reason was `undeclared symbol "<word-from-case-name-or-comment>"` drop sharply;
+overall fill-ladder acceptance rate (`BOUNDED LOOPS → acceptance (all layers)`, was ~50% this
+run) rises measurably, since this gate runs on EVERY fill candidate and the false-positive
+shape (natural-language comment near parens) is common in LLM-authored test bodies, not rare.
+Falsifier: if acceptance doesn't move and the specific "Article"/"resolution"-shaped rejections
+still appear verbatim in a rerun, the strip didn't land at this call site — check for other
+`surfaceConformanceErrors(` call sites in runner.ts that might bypass the same fix if the
+function is ever inlined/duplicated rather than imported (grep confirms today there is exactly
+ONE definition and multiple CALLERS, all passing raw `body` — the fix at the definition covers
+all callers, but re-verify after any future refactor).
+
+Causal note (maxim 24 — one real cause does not end the search): this explains the "Article"
+and "resolution"/"slug" rejections specifically. It does NOT explain every wiring-contract
+rejection in every run — a case can still legitimately call a real undeclared symbol (that's
+the gate's actual job). SET 100a's per-candidate rejection emit (already landed) remains the
+correct mechanism for surfacing genuine undeclared-symbol rejections after this fix; this SET
+only removes the FALSE ones.
+
+### Gates
+Standing duty A/A2/A3/B. Single release, vault-1.7.84. **Land before 98/100/101/102/103** —
+those SETs measure "unresolved defects" and "acceptance rate" deltas against a baseline that is
+itself corrupted by this gate's false positives; landing this first gives every later SET's
+falsifier a clean baseline to measure against.
+
+# ACTIVE — SET 105. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Trigger: live run, F2 (src/auth.ts) — 3/3 build attempts crashed identically on
+# "Invalid regular expression: missing /"; SET 102's heal attempt (runner.ts:3656) ran on all
+# three and returned null each time (no `healed via delimiterOracle` emit) — the node went
+# INCOMPLETE (0/1 files accepted). SET 102 is confirmed landed and running; its healer
+# (`healUnterminatedRegexLiteral`, substrate.ts:1696) only detects a single LINE with an odd
+# unescaped-slash count — a regex malformed ACROSS a line break is invisible to it. We cannot
+# widen the healer without seeing the actual offending text, and nothing captures it: the emit
+# only fires on heal SUCCESS, so a failed attempt is indistinguishable from no attempt.
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome: a failed delimiter-oracle heal attempt leaves evidence — the actual crash-site
+line(s) — so the healer's coverage can be widened from REAL observed shapes instead of guesses
+(doctrine 14 — falsifier before fix; doctrine 5 — a crash is absence of evidence, and right now
+so is a failed heal).
+
+Work unit / owner: ONE failed heal attempt → same owner as SET 102, the two
+`applyDelimiterOracle` call sites in runner.ts (build ~3656, RHA repair ~4522).
+
+Change (both sites): when `applyDelimiterOracle` returns null (or returns a heal whose re-vet
+`prog2` still fails), emit the crash line context instead of falling straight to the generic
+rejection:
+```ts
+if (!prog.ok && /Invalid regular expression/i.test(prog.message)) {
+  const healed = applyDelimiterOracle(file.content, prog.message);
+  if (healed) {
+    // ...existing success path...
+  } else {
+    // SET 105 — capture what the healer couldn't fix, not just that it failed.
+    const siteLine = extractRegexCrashLine(file.content, prog.message); // new helper
+    emit('build', feature.id,
+      `program-parse heal attempted, no fix — delimiterOracle could not close: ${siteLine ?? '(line not isolated)'}`);
+    metrics.regexLiteralGateHealMisses = (metrics.regexLiteralGateHealMisses ?? 0) + 1;
+  }
+}
+```
+`extractRegexCrashLine(content, message)` — new small helper in delimiterOracle.ts: parse the
+line number out of `message` if present, else fall back to the FIRST line matched by
+`oddUnescapedSlashes` OR the first line containing an unescaped `/[` without a closing `]`
+before EOL — best-effort locator, not required to be perfect; its only job is to put the actual
+offending text into the log instead of nothing.
+
+Falsifier: `tests/tier1-set105-heal-miss-emit.test.ts` — construct a candidate whose malformed
+regex spans two lines (so `healUnterminatedRegexLiteral`'s single-line check misses it); assert
+the emit log contains `program-parse heal attempted, no fix` AND the offending line text
+appears in the event (not just the generic crash message). RED before (falls straight to
+`program-parse rejection — incumbent kept` with no site detail), GREEN after.
+
+Non-scope: this does NOT widen `healUnterminatedRegexLiteral` to cover multi-line regexes —
+that requires seeing a real captured instance first (maxim 14). Once SET 105 ships and a live
+run captures an actual multi-line malformed-regex site, THAT becomes the falsifier fixture for
+a follow-up SET widening the healer itself. Do not guess the multi-line shape now.
+
+### Gates
+Standing duty A/A2/A3/B. Single release, vault-1.7.95 (lands after SET 104, independent of
+98-103). Land it, run one more live probe, and the next SET writes itself from what gets
+captured.
+
+# ACTIVE — SET 106. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Trigger: Andy watching a live build phase — F9's src/response_handler.ts is written and
+# committed with zero pipeline-log confirmation; the only visible line is the aggregate
+# "node 9 of 12 built" summary AFTER the per-file loop already finished. Verified in source:
+# both `artifactState.commitWrites` write-acceptance sites (build runner.ts:3685, RHA
+# runner.ts:4549) emit on REJECTION (`emit(phase, feature.id, prog.event)`, lines 3677/4541)
+# but emit NOTHING on the successful commit right next to it (lines 3685-3690 / 4549-4553).
+# The ledger records the action pair per SET 89 §9.4 (doctrine-compliant at the machine layer)
+# but the human-readable pipeline log — what Andy is actually watching — shows nothing.
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome: every accepted write emits a confirmation line at the moment it commits, not
+only inferable later from an aggregate node-level summary (doctrine 7 — conservation of
+evidence: "every action produces logging/output confirmation; nothing happens silently" is
+already satisfied at the ledger layer per SET 89 §9.4, but the log stream itself — the thing a
+human watches live — has the asymmetry: reject is loud, accept is silent).
+
+Work unit / owner: ONE successful `artifactState.commitWrites` call for ONE file → same two
+owners as SET 102/105 inventory (doctrine 9): the build-time accept loop (runner.ts:3685) and
+the RHA `acceptWrite` closure (runner.ts:4549). Both call sites, not one (blind spot B).
+
+Change (both sites, immediately after the existing `commitWrites` call):
+```ts
+artifactState.commitWrites({
+  files: [file], phase: 'build', target: feature.id, kind: 'build-write',
+});
+emit('build', feature.id, `write committed: ${file.path} (${file.content.length}B)`);
+noteFileDraw([file.path]);
+baseArt.push(file);
+acceptedCount++;
+```
+(RHA site: `emit('rha', feature.id, ...)`, same shape, no `baseArt.push`/`acceptedCount` since
+that loop's structure differs — mirror what's already there, only add the one emit line.)
+
+Falsifier: `tests/tier1-set106-write-commit-emit.test.ts` — run a build cycle where a file is
+accepted on the first candidate (no heal, no retry — the common/silent case); assert the event
+log contains a `write committed: <path>` line for that file BEFORE the aggregate
+`node N of M built` summary line. Second assertion for the RHA `acceptWrite` path with the
+same shape. RED before (no such line exists in either path), GREEN after.
+
+Non-scope: does not touch `export-conformance` writes (runner.ts:3710) — those already emit
+per-symbol. Does not change the aggregate "node N of M built" summary (SET 81) — that line
+stays; this adds the per-file granularity underneath it, doesn't replace it.
+
+### Gates
+Standing duty A/A2/A3/B. Single release, vault-1.7.96 (lands after SET 105; independent of
+98-104, no shared files beyond runner.ts touched by those SETs at different call sites —
+verify no merge conflict against SET 105's changes at the same two loops before landing).
+
+# ACTIVE — SET 107. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Trigger: Andy watching entropy-reset for F1/src/data_model.ts — candidates 1 and 2 get
+# explicit corpse-rejection messages ("forced escalation — reset retry N/3"), candidate 3 gets
+# NOTHING; the log jumps straight to `[auth] F1 · 0/1 passing`, leaving the reader to INFER
+# candidate 3 was the one committed. Traced to `applyFiles` (runner.ts:4505) — six call sites
+# (reset draw, L2 winner, repair winner, and 3 unlabeled) all pass a `label` describing the
+# calling rung; `applyFiles` already emits `${label} rejected: ...` on failure (line 4575) but
+# has NO symmetric `${label} applied: ...` on success anywhere in the function. Reject is loud,
+# accept is silent — same shape as SET 106, but SET 106 only adds a per-FILE "write committed"
+# line inside the shared `acceptWrite` helper; it does not carry the ladder-level context
+# (which candidate, which rung) that only `applyFiles`'s caller-supplied `label` has.
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome: every `applyFiles` call that successfully commits files emits ONE summary line
+naming which rung won (via `label`) and which files it applied to — symmetric to the existing
+rejection line, so a multi-candidate ladder's outcome is legible without inferring it from
+silence (doctrine 7; doctrine 12 — names do not confer semantics, but their ABSENCE shouldn't
+either — right now "nothing happened" and "commit succeeded" render identically).
+
+Work unit / owner: ONE `applyFiles` invocation → sole owner `applyFiles` itself
+(runner.ts:4505). Doctrine 6 — fix once, at the one function all six call sites route through,
+not six separate call-site patches (the anti-pattern named explicitly in SET 104/98's
+blind-spot-B write-ups this same session).
+
+Change — vetted branch (~line 4577-4585, after the accept loop):
+```ts
+let allOk = rejected.length === 0;
+const accepted: GeneratedFile[] = [];
+for (const f of ok) {
+  const trialBase = [...base, ...accepted];
+  const acceptedFile = await acceptWrite(f, trialBase);
+  if (!acceptedFile) { allOk = false; continue; }
+  accepted.push(acceptedFile);
+}
+if (accepted.length) {
+  emit('rha', feature.id,
+    `${applyOpts.label ?? 'draw'} applied: ${accepted.map(f => f.path).join(', ')}`);
+}
+return allOk;
+```
+Change — non-vetted branch (~line 4587-4591), same shape, currently doesn't even track which
+files succeeded:
+```ts
+let allOk = true;
+const accepted: GeneratedFile[] = [];
+for (const f of owned) {
+  const acceptedFile = await acceptWrite(f, artifactFiles());
+  if (!acceptedFile) { allOk = false; continue; }
+  accepted.push(acceptedFile);
+}
+if (accepted.length) {
+  emit('rha', feature.id,
+    `${applyOpts?.label ?? 'draw'} applied: ${accepted.map(f => f.path).join(', ')}`);
+}
+return allOk;
+```
+Note: the non-vetted branch's `acceptWrite` currently returns `boolean` per its call signature
+in this branch (`if (!(await acceptWrite(...)))`) — verify against the vetted branch's
+`GeneratedFile | null` return shape (line 4512-4515 defines `acceptWrite` returning
+`Promise<GeneratedFile | null>` uniformly); if the non-vetted branch was written against a
+stale boolean-returning signature, align it to the real return type as part of this change
+(doctrine 10 — canonical state is explicit; don't leave two branches assuming different
+contracts for the same helper).
+
+Falsifier: `tests/tier1-set107-applyfiles-label-emit.test.ts` — call the entropy-reset path (or
+`applyFiles` directly with a fake `feature`/`opts`) with `label: 'reset draw'` and a file that
+passes vet; assert the event log contains `reset draw applied: <path>`. Second case: repeat
+with `label: 'L2 winner'`; assert `L2 winner applied: <path>`. Third case: an `ok:false` result
+(nothing accepted) emits NO "applied" line (doctrine — don't claim success for zero commits).
+RED before (no such line exists in any case), GREEN after.
+
+Interaction with SET 106: land SET 106 first (per-file `write committed: <path>` inside
+`acceptWrite`) — this SET's summary line is emitted AFTER `acceptWrite` returns, so both lines
+appear in the log for a successful applyFiles call: the per-file commit confirmation, then the
+per-call ladder-level summary naming which rung won. Not redundant — different granularity,
+different reader question answered by each.
+
+### Gates
+Standing duty A/A2/A3/B. Single release, vault-1.7.97 (lands after SET 106 — same function
+region, avoid a merge conflict by landing 106's `acceptWrite` change first, then 107's
+`applyFiles`-level change on top).
+
+# ACTIVE — SET 108. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Trigger: live run — `transpile|src/response_handler.ts: 21 · UNCOVERED`, crash message
+# "Invalid regular expression flags" (duplicate or unknown flag character, e.g. `/pattern/gg`
+# or an unsupported flag letter) — a DISTINCT shape from SET 102/105's "missing /" case, zero
+# existing handling anywhere in the codebase (grepped: no hits for "flag" in any regex healer).
+# SET 98's catalog-drift mechanical fixes ARE landed and working this same run (6+4 hits,
+# 0 tokens) — this is not a regression of prior work, it's a new failure class the prior work
+# never claimed to cover (maxim 24 — one real cause does not end the search).
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome: a regex literal with duplicate or invalid flag characters heals deterministically
+at 0 tokens through the SAME gate SET 102 already wired (the trigger condition
+`/Invalid regular expression/i.test(prog.message)` at runner.ts:3657/4521 already matches this
+message as a substring — only `applyDelimiterOracle`'s candidate set needs a new healer, no new
+wiring).
+
+Work unit / owner: ONE malformed-flags regex literal → new function
+`healInvalidRegexFlags` in `src/tier1/substrate.ts`, alongside `healUnterminatedRegexLiteral`
+(same file, same owner class). Registered into `gatherCandidates` in
+`src/tier1/delimiterOracle.ts` (grep `push(healUnterminatedRegexLiteral(current)` — add the new
+push immediately after it, same pattern).
+
+Deterministic fix:
+```ts
+const VALID_REGEX_FLAGS = new Set(['g', 'i', 'm', 's', 'u', 'y', 'd', 'v']);
+
+/** SET 108 — dedupe + strip invalid characters from a regex literal's flag
+ *  run, preserving first-seen order. Only touches ALREADY-closed literals
+ *  (a `/…/` immediately followed by a bare letter run) so it never mistakes
+ *  a division chain for a regex literal. */
+export function healInvalidRegexFlags(content: string): string | null {
+  const re = /(^|[\s(,=:!&|?[])\/((?:[^/\\\n]|\\.)+)\/([a-zA-Z]*)/g;
+  let changed = false;
+  const next = content.replace(re, (whole: string, lead: string, pattern: string, flags: string) => {
+    const seen = new Set<string>();
+    let fixed = '';
+    for (const ch of flags) {
+      if (VALID_REGEX_FLAGS.has(ch) && !seen.has(ch)) { seen.add(ch); fixed += ch; }
+    }
+    if (fixed === flags) return whole;
+    changed = true;
+    return `${lead}/${pattern}/${fixed}`;
+  });
+  return changed ? next : null;
+}
+```
+Wire into `gatherCandidates` (delimiterOracle.ts):
+```ts
+push(healUnterminatedRegexLiteral(current), 'regex-literal');
+push(healInvalidRegexFlags(current), 'regex-literal-flags');   // SET 108
+```
+
+Falsifier: `tests/tier1-set108-regex-flags-heal.test.ts` — TWO fixtures required (doctrine 13 —
+exceptions require stronger oracles, not weaker ones):
+1. Positive: `/foo/gg` → assert `healInvalidRegexFlags` returns content with `/foo/g` (dedupe).
+   Also `/foo/gz` (invalid `z`) → `/foo/g` (strip unknown).
+2. Negative (division false-positive guard): a plausible division chain like
+   `const rate = total / count / weight;` → assert `healInvalidRegexFlags` returns `null`
+   (unchanged) — the lookbehind context (`lead` must be a regex-legal preceding token) must not
+   fire on `count / weight` since `/` after an identifier without an operator/paren/comma
+   before the FIRST `/` is division, not a regex open. If the negative fixture fails, the lead
+   character class in the regex needs tightening before this ships — do not skip this test to
+   land the positive case faster.
+
+Production-shaped proof: rerun the same probe spec. Prediction:
+`transpile|src/response_handler.ts` UNCOVERED sightings (21 this run) drop sharply or move to
+`classKey: catalog-drift|...` / resolve mechanically instead; F9-equivalent node moves off
+"missing or unvetted owned file" in the artifact-uncertified list.
+
+### Non-scope (explicit, do not guess-fix now)
+`frozen suite bytes disagree with canonical IRParts reassembly` (F3, same run) — a distinct,
+previously-unseen integrity-gate failure. Per maxim 14 (falsifier before fix), this needs its
+own live-run capture with the actual byte-diff before a fix is written — do not bundle a guess
+into this SET. Flag for a follow-up SET once it recurs with more evidence attached (or add an
+emit capturing the actual diff the NEXT time this gate fires, mirroring the SET 105 pattern —
+capture-before-fix, not guess-before-fix).
+
+### Gates
+Standing duty A/A2/A3/B. Single release, vault-1.7.98 (independent of 104-107; touches
+substrate.ts + delimiterOracle.ts, not runner.ts, so no ordering dependency on the write-commit
+SETs).
+
+# ACTIVE — SET 109. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Trigger: `harness-vitest-surface: 3 · UNCOVERED`. Traced: the catalog entry
+# (errorCatalog.generated.ts:100) matches `_vitest.(it|test|describe).call(...) is not a
+# function`, labeled `"stratum": "mechanical-first"` — but grepped repairOracle.generated.ts,
+# substrate.ts, and solutionStrata.generated.ts: ZERO implementation anywhere. The name promises
+# a fix that was never built (doctrine 12 — names do not confer semantics). Root cause: the
+# sandbox (extension/sandbox.js → testExec.ts preamble) provides `it`/`test`/`describe`/`expect`
+# as GLOBALS with full `.skip/.todo/.only/.each` support (SET 40e already covers that half). If
+# generated code instead does `import { it, expect } from 'vitest';`, there is no real `vitest`
+# module in the sandboxed `new Function()` context — the import resolves to `undefined`,
+# transpiles to a `_vitest.it` property access, and crashes on first use.
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome: a generated file that imports test globals from `'vitest'` instead of relying on
+the sandbox's ambient bindings heals deterministically — the import is stripped, not repaired
+around, since the globals it would import are already present and importing them is what
+crashes (doctrine 1 — substrate before model; this needs zero LLM judgment, it's a textual
+fact: no `vitest` module exists in this runtime, ever, by construction).
+
+Work unit / owner: ONE generated file containing an `import ... from 'vitest'` statement → new
+function in `src/tier1/substrate.ts`, alongside the other mechanical strip/heal functions.
+Wired wherever `harness-vitest-surface` classKey is currently classified but unhandled — grep
+`classifyFailure` for where `kind`/`classKey` get set from the errorCatalog match and add this
+as an `attemptMechanicalFix` branch (same dispatch pattern as `attemptSpecConstantConformance`,
+`attemptMemberConformance`).
+
+Deterministic fix:
+```ts
+/** SET 109 — strip `import { ... } from 'vitest'` lines; the sandbox already
+ *  provides it/test/describe/expect/beforeEach/afterEach/vi as globals, and
+ *  no real 'vitest' module exists in the sandboxed execution context. */
+export function stripVitestImport(content: string): string | null {
+  const re = /^\s*import\s*(?:type\s*)?\{[^}]*\}\s*from\s*['"]vitest['"];?\s*\n?/gm;
+  if (!re.test(content)) return null;
+  return content.replace(re, '');
+}
+```
+Guard: only strip named imports (`import { X } from 'vitest'`), not a namespace/default import
+shape (`import * as vitest from 'vitest'` or `import vitest from 'vitest'`) — those change the
+reference shape more than a simple line delete can safely fix; leave those to fall through to
+the existing (currently absent, becomes explicit) refusal/surgery path rather than guessing.
+
+Falsifier: `tests/tier1-set109-vitest-import-strip.test.ts` — fixture: a generated case file
+with `import { it, expect } from 'vitest';\n\nit('...', () => { expect(1).toBe(1); });`; assert
+`stripVitestImport` removes the import line and the remaining content still parses AND still
+references `it`/`expect` as bare identifiers (which the sandbox provides). Second fixture: a
+namespace import (`import * as vitest from 'vitest';`) → assert `stripVitestImport` returns
+`null` (does not attempt a fix it can't safely make).
+
+### Gates
+Standing duty A/A2/A3/B. Single release, vault-1.7.99. Independent of 104-108 (different file,
+substrate.ts additions only).
+
+# ACTIVE — SET 110. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Trigger: `assertion|toBe: 13 · UNCOVERED`. Traced: `attemptSpecConstantConformance`
+# (substrate.ts:619) DOES exist as a mechanical `toBe` handler, but gates on `isSpecLiteral`
+# (substrate.ts:533), which only accepts booleans/null/numbers/quoted strings — never objects
+# or arrays. The single most common `toBe` authoring mistake — comparing two structurally-equal
+# objects with `.toBe` instead of `.toEqual`, which fails on reference identity even though the
+# values match — falls through this literal-only gate entirely and lands in "prefer surgery"
+# by default. Not a semantic-difficulty case; a coverage hole in an existing fixer that was
+# scoped too narrowly (doctrine 24 — one real cause, the literal-match handler, does not end
+# the search for what else "assertion|toBe" contains).
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome: a `toBe` failure where `received` and `expected` are deep-equal but
+reference-distinct rewrites the matcher to `.toEqual` in the FROZEN TEST (never the impl —
+this is a test-authoring correction, not a behavior change) at 0 tokens, using the harness's
+own already-existing deep-equality function as the oracle (doctrine 18 — repair requires
+confirming measurement; `__deepEq` in testExec.ts:131 is the SAME equality the harness itself
+uses to grade `.toEqual`, so this fix can't disagree with what would happen at runtime anyway).
+
+Work unit / owner: ONE `assertion|toBe` failure whose received/expected are structurally equal
+→ new function in `src/tier1/substrate.ts`, sibling to `attemptSpecConstantConformance`, same
+dispatch site.
+
+Deterministic fix — requires the actual received/expected VALUES (not just their string forms;
+`isSpecLiteral` worked on string tokens because literals round-trip through text safely, but
+object equality needs real structural comparison):
+```ts
+/** SET 110 — a toBe failure whose received/expected are deep-equal but
+ *  reference-distinct is a matcher-choice mistake, not a value mismatch.
+ *  Rewrite `.toBe(` to `.toEqual(` at the exact call site in the frozen
+ *  suite. Requires the call site to be locatable unambiguously by the
+ *  failure's line/column (already carried on ClassifiedFailure detail for
+ *  assertion failures — reuse it, do not re-search by literal text). */
+export function attemptToBeMatcherConformance(
+  failure: ClassifiedFailure,
+  suite: GeneratedFile,
+): MechanicalFixAttempt | null {
+  if (failure.kind !== 'assertion') return null;
+  const matcher = failure.detail.matcher ?? '';
+  if (matcher !== 'toBe') return null;
+  if (!deepEqualByValue(failure.detail.receivedValue, failure.detail.expectedValue)) return null;
+  const site = locateMatcherCallSite(suite.content, failure.detail.line, failure.detail.column, 'toBe');
+  if (!site) return null;
+  const next = suite.content.slice(0, site.start) + '.toEqual(' + suite.content.slice(site.argsStart);
+  if (suiteSyntaxError(next) != null) {
+    return { fix: null, status: 'refused', reason: 'toBe->toEqual rewrite not parse-clean' };
+  }
+  return {
+    status: 'fixed',
+    fix: {
+      path: suite.path, content: next,
+      note: `assertion: rewrote .toBe → .toEqual (deep-equal, reference-distinct) in ${suite.path} (0 tok)`,
+      classKey: failure.classKey,
+    },
+  };
+}
+```
+`deepEqualByValue` must be the SAME algorithm as the harness's `__deepEq` (testExec.ts:131) —
+do not reimplement independently; port it or share it, so this fixer's judgment of "deep equal"
+can never diverge from what `.toEqual` would actually grade at measurement time (doctrine 18).
+`locateMatcherCallSite` and whether `ClassifiedFailure.detail` already carries received/expected
+as VALUES (not just formatted strings) needs verification against the actual failure-classifier
+output shape before this can be implemented — if only string forms are currently captured,
+that's a prerequisite change to the classifier, not a shortcut to skip (do not approximate
+object equality by string comparison of `__fmt()` output — JSON key order and Map/Set
+formatting can make equal objects format differently; false negatives are safe here, false
+positives are not).
+
+Falsifier: `tests/tier1-set110-tobe-object-identity.test.ts` — fixture: a suite with
+`expect(result).toBe({ a: 1 })` failing against an impl that returns a NEW object `{ a: 1 }`
+each call (deep-equal, reference-distinct); assert the fixer rewrites to
+`expect(result).toEqual({ a: 1 })` and the rewritten suite subsequently passes. Negative
+fixture: `expect(result).toBe(2)` where impl returns `3` (genuine value mismatch, not an
+identity mismatch) → assert the fixer returns `null` (must not silently "fix" a real bug by
+loosening the matcher).
+
+### Gates
+Standing duty A/A2/A3/B. Single release, vault-1.7.100. Independent of 104-109.
+
+# ACTIVE — SET 111. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Trigger: `frozen suite bytes disagree with canonical IRParts reassembly` (F3, live run).
+# Traced: frozenSuiteGateway.ts:500-508 — a real, active, load-bearing integrity check. At
+# artifact-certification time it reassembles each frozen feature's test file FROM the canonical
+# `IRParts` (imports + cases) via `assembleTestFile` + `wireSuiteScaffoldImports`, and
+# byte-compares the result against `state.frozenByFeature.get(feature.id)` — the bytes that
+# actually got frozen earlier in the run. A mismatch means the frozen bytes and the IRParts
+# record have DRIFTED APART: something mutated one without keeping the other in sync. This is
+# doctrine-10 canonical-state integrity, the exact class of bug this session has hunted
+# elsewhere (blind spot I). ANDY: DO NOT DISABLE THIS CHECK — silencing it would hide real
+# state drift, not fix it; it is doing its job by refusing to certify a suite that no longer
+# matches its own canonical record. The problem is upstream: it fires with zero diff detail
+# (a flat string, no byte offset, no which-mutation-site attribution), so we cannot find which
+# of the many post-freeze mutation paths (IR-case-surgery rebind, clade rebind, entropy reset,
+# case-relay) is the actual cause without guessing (maxim 14 — falsifier before fix).
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome: the NEXT time this check fires, the log carries enough to find the actual
+mutation site on the first try — not a guess-and-check hunt through every post-freeze code
+path (doctrine 5 — a crash is absence of evidence; right now so is this drift detection).
+
+Work unit / owner: ONE representation-inconsistency detection → sole owner
+frozenSuiteGateway.ts:500-508 (doctrine 6 — this is the ONE place canonical vs. frozen gets
+compared; instrument here, do not add parallel checks elsewhere).
+
+Change:
+```ts
+if (reassembled !== frozenContent) {
+  representationInconsistent.push(feature.id);
+  // SET 111 — capture WHERE they diverge, not just THAT they diverge.
+  const divergeAt = firstDivergenceIndex(reassembled, frozenContent);
+  const window = 60;
+  const reassembledSnippet = reassembled.slice(Math.max(0, divergeAt - window), divergeAt + window);
+  const frozenSnippet = frozenContent.slice(Math.max(0, divergeAt - window), divergeAt + window);
+  unresolved.push(
+    `${feature.id}: frozen suite bytes disagree with canonical IRParts reassembly `
+    + `(diverge at byte ${divergeAt}/${frozenContent.length}; `
+    + `canonical="${reassembledSnippet}" frozen="${frozenSnippet}")`,
+  );
+}
+```
+`firstDivergenceIndex(a, b)`: simple linear scan returning the first index where `a[i] !== b[i]`
+(or `Math.min(a.length, b.length)` if one is a prefix of the other — a length mismatch is
+itself diagnostic and should be distinguishable in the message from a content mismatch at the
+same length).
+
+Falsifier: `tests/tier1-set111-drift-diagnostic.test.ts` — construct a `state.frozenByFeature`
+entry that differs from its `state.irPartsByFeature` reassembly by a single inserted character
+partway through; assert the emitted `unresolved` entry contains the byte offset AND a snippet
+of both sides showing the actual differing text, not just the flat sentence.
+
+Non-scope (explicit): this does NOT fix the drift, does NOT guess which mutation site causes
+it, and does NOT touch any of the IR-surgery/clade-rebind/entropy-reset/case-relay code paths.
+Once a live run captures a real divergence with this instrumentation, THAT becomes the
+falsifier fixture for a follow-up SET that fixes the actual mutation site — named once it's
+known, not before.
+
+### Gates
+Standing duty A/A2/A3/B. Single release, vault-1.7.101. Independent of all other queued SETs —
+touches only frozenSuiteGateway.ts.
 
 ## SET 91 — SHIPPED in 1.7.71 — freeze-gate collapse repair (executed by Claude at Andy's "execute everything yourself fuck it")
 
