@@ -60,7 +60,9 @@ describe('SET 66 — test-RHA at freeze', () => {
     const res = await runTier1Job({ prompt: 'adder', llm: makeLlm(GOOD_B), runSuite: makeEvalSuiteRunner() });
     const msgs = res.log.map(e => e.message);
     expect(msgs.some(m => /^test-rha: \d+ sick-red/.test(m))).toBe(true);
-    expect(msgs.some(m => /test-rha: case "zero" redrawn at freeze-gate/.test(m))).toBe(true);
+    // SET 92 — per-attempt disposition lines replace the opaque "redrawn" line.
+    expect(msgs.some(m => /test-rha: draft accepted \(try \d+\/\d+/.test(m))).toBe(true);
+    expect(msgs.some(m => /test-rha: case "zero" cleared/.test(m))).toBe(true);
     expect(res.metrics.sickRedCases).toBeGreaterThanOrEqual(1);
     expect(res.metrics.testRhaDraws).toBeGreaterThanOrEqual(1);
     // The frozen contract carries the healthy body, not the sick one.

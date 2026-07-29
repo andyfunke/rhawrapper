@@ -417,6 +417,16 @@ export interface Tier1Metrics {
   sickRedCases: number;
   testRhaSubstrateFixes: number;
   testRhaDraws: number;
+  /** SET 92 — freeze-gate test-rha conservation partition (doctrine 7/11). */
+  testRhaSuperbufferAssemblies: number;
+  testRhaDrawThrew: number;
+  testRhaDraftRejected: number;
+  testRhaDraftAcceptedCleared: number;
+  testRhaDraftAcceptedStillSick: number;
+  testRhaSkippedNoHandle: number;
+  testRhaSkippedAlreadyRedrawn: number;
+  testRhaCaseExhausted: number;
+  testRhaCaseCleared: number;
   irSurgeriesInRha: number;
   /** SET 70 — dropped-at-fill cases re-enqueued for the warm-world case-relay,
    * and how many it recovered into the frozen contract. */
@@ -668,6 +678,12 @@ export async function runTier1Job(opts: {
   runSuite?: SuiteRunner;
   onEvent?: (e: Tier1Event) => void;
   /**
+   * SET 92g — test-only: suppress emit lines matching this regex (log/onEvent
+   * only; counter increments at call sites still fire). Mutation harness uses
+   * this to prove each new test-rha disposition line is load-bearing.
+   */
+  _suppressEmit?: RegExp;
+  /**
    * SET 34c — prior encode-output hashes for the same prompt lineage.
    * When the current sha256-8 matches, the report says `matches run <id>`;
    * otherwise `NEW carve`.
@@ -717,7 +733,12 @@ export async function runTier1Job(opts: {
     fillCandidatesDrawn: 0, repairCandidatesDrawn: 0,
     fillCandidatesAccepted: 0, repairCandidatesAccepted: 0,
     salvagedCases: 0,
-    sickRedCases: 0, testRhaSubstrateFixes: 0, testRhaDraws: 0, irSurgeriesInRha: 0,
+    sickRedCases: 0, testRhaSubstrateFixes: 0, testRhaDraws: 0,
+    testRhaSuperbufferAssemblies: 0, testRhaDrawThrew: 0, testRhaDraftRejected: 0,
+    testRhaDraftAcceptedCleared: 0, testRhaDraftAcceptedStillSick: 0,
+    testRhaSkippedNoHandle: 0, testRhaSkippedAlreadyRedrawn: 0,
+    testRhaCaseExhausted: 0, testRhaCaseCleared: 0,
+    irSurgeriesInRha: 0,
     reEnqueuedCases: 0, recoveredCases: 0,
     l2Draws: 0, l2Wins: 0, l2Bullseyes: 0,
     fixesL1: 0, fixesL2: 0, fixesL3: 0, fixesL4: 0,
@@ -1027,6 +1048,10 @@ export async function runTier1Job(opts: {
   };
 
   const emit = (phase: Tier1Event['phase'], featureId: string | null, message: string) => {
+    // SET 92g — test-only suppress hook: counters still increment at call sites;
+    // only the log/onEvent line is dropped so mutation coverage can prove emits
+    // are load-bearing for the conservation assertions.
+    if (opts._suppressEmit?.test(message)) return;
     const e: Tier1Event = { ts: new Date().toISOString(), phase, featureId, message };
     log.push(e);
     // SET 64 — L1 attribution is definitionally the substrate; derived at the
@@ -1042,6 +1067,19 @@ export async function runTier1Job(opts: {
         elapsedMs: Date.now() - startedAt,
       }));
     }
+  };
+  // SET 92a — one owner for every superbuffer assembly emission (doctrine 6).
+  type SbStageContext = 'fill' | 'repair' | 'test-rha' | 'case-relay' | 'born-red';
+  const emitSuperbufferAssembly = (
+    stage: 'ir' | 'build' | 'rha',
+    featureId: string,
+    assembly: { logLine: string },
+    ctx: SbStageContext,
+  ): string => {
+    emit(stage, featureId, assembly.logLine);
+    metrics.superbufferDraws++;
+    if (ctx === 'test-rha') metrics.testRhaSuperbufferAssemblies++;
+    return formatSuperbufferForPrompt(assembly as Parameters<typeof formatSuperbufferForPrompt>[0]);
   };
   // SET 74 — supergit L3 in Tier 1: the append-only decision ledger. Same
   // schema as the Tier 2 substrate; held in memory, serialized into the run
@@ -1722,9 +1760,7 @@ export async function runTier1Job(opts: {
               }
               : null,
           });
-          emit('ir', feature.id, assembly.logLine);
-          irSuperbuffer = formatSuperbufferForPrompt(assembly);
-          metrics.superbufferDraws++;
+          irSuperbuffer = emitSuperbufferAssembly('ir', feature.id, assembly, 'fill');
           irSbHadTemplates = assembly.templates.length > 0;
         }
       }
@@ -1999,9 +2035,7 @@ export async function runTier1Job(opts: {
           ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
           : null,
       });
-      emit('ir', feature.id, fbSb.logLine);
-      metrics.superbufferDraws++;
-      const fbBuffer = formatSuperbufferForPrompt(fbSb);
+      const fbBuffer = emitSuperbufferAssembly('ir', feature.id, fbSb, 'fill');
       const fbTries = Math.max(gates.irAttempts, PERMUTATION_TEMPS.length);
       for (let attempt = 0; attempt < fbTries; attempt++) {
         bail();
@@ -2434,9 +2468,7 @@ export async function runTier1Job(opts: {
             conceptText: conceptByFeature.get(feature.id) ?? null,
             substrateHandoff: substrateHandoffFor(feature.id),
           });
-          emit('ir', feature.id, surgerySb.logLine);
-          metrics.superbufferDraws++;
-          const surgeryBuffer = formatSuperbufferForPrompt(surgerySb);
+          const surgeryBuffer = emitSuperbufferAssembly('ir', feature.id, surgerySb, 'born-red');
           for (let attempt = 0; attempt < PERMUTATION_TEMPS.length && !hasRedCase(brRun); attempt++) {
             const stillVacuous = parts.cases
               .filter(c => !brRun.failures.some(f => f.name.includes(c.name)))
@@ -2585,13 +2617,17 @@ export async function runTier1Job(opts: {
         }
         return best;
       };
-      const redrawnAtGate = new Set<string>();
+      // SET 92 — per test-rha invocation: every entered case gets ONE terminal
+      // disposition before the drop loop may misreport it (doctrine 5/7).
+      const caseDisposition = new Map<string, string>();
       if (sick.length) {
         metrics.sickRedCases += sick.length;
         emit('ir', feature.id,
           `test-rha: ${sick.length} sick-red case(s) [${[...new Set(sick.map(s => s.cls.classKey))].join(', ')}] — freeze-gate repair`);
       }
       for (let trPass = 0; trPass < 2 && sick.length; trPass++) {
+        // SET 92c — per-pass set (was lifetime `redrawnAtGate` outside the loop).
+        const redrawnThisPass = new Set<string>();
         // L1 — suite-side mechanical repair; the stub contract is the truth
         // and is NEVER mutated at the freeze gate.
         let changed = false;
@@ -2611,71 +2647,117 @@ export async function runTier1Job(opts: {
         // Guided redraw per still-sick case when L1 is out.
         // SET 72 — every LLM call gets 3 tries: the redraw walks the
         // decorrelation ladder, stopping when the case stops being sick.
+        // SET 92d — honest ladder label (doctrine 12): miser, not N-of-K batch.
         if (!changed && sick[0]) {
+          emit('ir', feature.id,
+            `test-rha: miser ladder [K=${PERMUTATION_TEMPS.length}] (stops on first cleared redraw)`);
           const target = sick.find(s => {
             const hit = caseForFailure(s.caseName);
-            return hit && !redrawnAtGate.has(hit.name);
+            return hit && !redrawnThisPass.has(hit.name);
           }) ?? sick[0];
           const caseHit: IRCaseGen | undefined = caseForFailure(target.caseName);
-          if (caseHit && !redrawnAtGate.has(caseHit.name)) {
-            redrawnAtGate.add(caseHit.name);
+          // SET 92c — no silent skip (doctrine 5/7).
+          if (!caseHit) {
+            emit('ir', feature.id,
+              `test-rha: case "${target.caseName}" skipped — no case handle`);
+            metrics.testRhaSkippedNoHandle++;
+            caseDisposition.set(target.caseName ?? '__no-handle__', 'skipped-no-handle');
+          } else if (redrawnThisPass.has(caseHit.name)) {
+            emit('ir', feature.id,
+              `test-rha: case "${caseHit.name}" skipped — already redrawn this pass`);
+            metrics.testRhaSkippedAlreadyRedrawn++;
+            caseDisposition.set(caseHit.name, 'skipped-already-redrawn');
+          } else {
+            redrawnThisPass.add(caseHit.name);
+            // SET 92b — legible per-attempt outcomes (doctrine 7).
             for (let attempt = 0; attempt < PERMUTATION_TEMPS.length; attempt++) {
               metrics.testRhaDraws++;
+              const temp = PERMUTATION_TEMPS[attempt]!;
+              const label = `try ${attempt + 1}/${PERMUTATION_TEMPS.length}, t=${temp}`;
+              const trSb = assembleSuperbuffer({
+                spec, feature, parts: parts ?? null,
+                stubs: feature.stubs,
+                lessons: opts.lessons ?? [],
+                siblingParts: irPartsByFeature,
+                target: target.cls.classKey,
+                stage: 'fill',
+                substrateHandoff: substrateHandoffFor(feature.id),
+              });
+              const trBuffer = emitSuperbufferAssembly('ir', feature.id, trSb, 'test-rha');
+              let fixed: Awaited<ReturnType<typeof opts.llm.fixTestCases>>;
               try {
-                const fixed = await runLlmAction({
+                fixed = await runLlmAction({
                   method: 'fixTestCases:test-rha-rescue',
                   target: feature.id, phase: 'ir',
                   startEvidence: {
-                    temperature: PERMUTATION_TEMPS[attempt],
+                    temperature: temp,
                     attempt: attempt + 1,
                     caseName: caseHit.name,
                     classKey: target.cls.classKey,
                   },
                   fn: () => opts.llm.fixTestCases(
-                  spec, feature,
-                  [{
-                    name: caseHit.name,
-                    kind: caseHit.kind as IRCaseGen['kind'],
-                    errors: [
-                      `Sick-red at freeze: ${target.cls.classKey} — ${target.cls.message.split('\n')[0]}`,
-                      'The frozen contract is the stub: call ONLY symbols and shapes the stubs export.',
-                      // SET 87 — the freeze-gate redraw drew naked too.
-                      formatSuperbufferForPrompt(assembleSuperbuffer({
-                        spec, feature, parts: parts ?? null,
-                        stubs: feature.stubs,
-                        lessons: opts.lessons ?? [],
-                        siblingParts: irPartsByFeature,
-                        target: target.cls.classKey,
-                        stage: 'fill',
-                        substrateHandoff: substrateHandoffFor(feature.id),
-                      })),
-                    ].filter(Boolean),
-                  }],
-                  [], parts!.imports,
-                  {
-                    purpose: `test-rha: ${feature.id}`,
-                    rescue: true,
-                    temperature: PERMUTATION_TEMPS[attempt],
-                    candidate: { n: attempt + 1, k: PERMUTATION_TEMPS.length },
-                  },
-                ),
+                    spec, feature,
+                    [{
+                      name: caseHit.name,
+                      kind: caseHit.kind as IRCaseGen['kind'],
+                      errors: [
+                        `Sick-red at freeze: ${target.cls.classKey} — ${target.cls.message.split('\n')[0]}`,
+                        'The frozen contract is the stub: call ONLY symbols and shapes the stubs export.',
+                        trBuffer,
+                      ].filter(Boolean),
+                    }],
+                    [], parts!.imports,
+                    {
+                      purpose: `test-rha: ${feature.id}`,
+                      rescue: true,
+                      temperature: temp,
+                      candidate: { n: attempt + 1, k: PERMUTATION_TEMPS.length },
+                    },
+                  ),
                 });
-                const body = fixed.cases[0]?.body ?? '';
-                if (!body.trim() || !acceptCaseBody(body)) continue;
-                parts = {
-                  imports: parts.imports,
-                  cases: parts.cases.map(c => (c.name === caseHit.name ? { ...c, body } : c)),
-                };
-                const asm = assembleTestFile(feature, parts.imports, parts.cases);
-                content = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
-                emit('ir', feature.id,
-                  `test-rha: case "${caseHit.name}" redrawn at freeze-gate (try ${attempt + 1}/${PERMUTATION_TEMPS.length})`);
-                // Re-measure: stop the ladder once this case is no longer sick.
-                brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
-                br = scoreBornRed(brRun);
-                sick = partitionSick();
-                if (!sick.some(s => caseForFailure(s.caseName)?.name === caseHit.name)) break;
-              } catch { /* draw failed — next try, next pass, or honest drop */ }
+              } catch (err) {
+                metrics.testRhaDrawThrew++;
+                const msg = err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200);
+                emit('ir', feature.id, `test-rha: draw threw (${label}) — ${msg}`);
+                caseDisposition.set(caseHit.name, 'attempt-threw');
+                continue;
+              }
+              const body = fixed.cases[0]?.body ?? '';
+              if (!body.trim() || !acceptCaseBody(body)) {
+                metrics.testRhaDraftRejected++;
+                const reason = !body.trim() ? 'empty body' : 'failed acceptCaseBody';
+                emit('ir', feature.id, `test-rha: draft rejected (${label}) — ${reason}`);
+                caseDisposition.set(caseHit.name, 'attempt-rejected');
+                continue;
+              }
+              parts = {
+                imports: parts.imports,
+                cases: parts.cases.map(c => (c.name === caseHit.name ? { ...c, body } : c)),
+              };
+              const asm = assembleTestFile(feature, parts.imports, parts.cases);
+              content = wireSuiteScaffoldImports(asm, feature.testFile, spec).content;
+              emit('ir', feature.id, `test-rha: draft accepted (${label})`);
+              brRun = await opts.runSuite(stubs, { path: feature.testFile, content });
+              br = scoreBornRed(brRun);
+              sick = partitionSick();
+              const stillSick = sick.some(s => caseForFailure(s.caseName)?.name === caseHit.name);
+              if (!stillSick) {
+                metrics.testRhaDraftAcceptedCleared++;
+                metrics.testRhaCaseCleared++;
+                emit('ir', feature.id, `test-rha: case "${caseHit.name}" cleared`);
+                caseDisposition.set(caseHit.name, 'case-cleared');
+                break;
+              }
+              metrics.testRhaDraftAcceptedStillSick++;
+              emit('ir', feature.id, `test-rha: case "${caseHit.name}" still sick — continuing ladder`);
+              caseDisposition.set(caseHit.name, 'attempt-accepted-still-sick');
+            }
+            // Ladder exhausted without cleared.
+            if (caseDisposition.get(caseHit.name) !== 'case-cleared') {
+              metrics.testRhaCaseExhausted++;
+              emit('ir', feature.id,
+                `test-rha: case "${caseHit.name}" exhausted after ${PERMUTATION_TEMPS.length} attempts`);
+              caseDisposition.set(caseHit.name, 'case-exhausted');
             }
           }
         }
@@ -2684,14 +2766,22 @@ export async function runTier1Job(opts: {
         sick = partitionSick();
       }
       // Still sick → the contract never freezes a lie: drop those cases now.
+      // SET 92c — drop loop may only say "unrepairable" for case-exhausted.
       if (sick.length) {
         const dropNames = new Set(
           sick.map(s => caseForFailure(s.caseName)?.name)
             .filter((n): n is string => !!n),
         );
         for (const nm of dropNames) {
-          problems.push(`${feature.id}: case "${nm}" dropped at freeze-gate — sick-red unrepairable`);
-          emit('ir', feature.id, `test-rha: case "${nm}" dropped at freeze-gate — sick-red unrepairable`);
+          const disp = caseDisposition.get(nm) ?? 'case-exhausted';
+          if (disp === 'case-exhausted') {
+            problems.push(`${feature.id}: case "${nm}" dropped at freeze-gate — sick-red unrepairable`);
+            emit('ir', feature.id, `test-rha: case "${nm}" dropped at freeze-gate — sick-red unrepairable`);
+            caseDisposition.set(nm, 'case-dropped-unrepairable');
+          } else {
+            problems.push(`${feature.id}: case "${nm}" dropped at freeze-gate — ${disp}`);
+            emit('ir', feature.id, `test-rha: case "${nm}" dropped at freeze-gate — ${disp}`);
+          }
         }
         if (dropNames.size) {
           parts = { imports: parts.imports, cases: parts.cases.filter(c => !dropNames.has(c.name)) };
@@ -3057,8 +3147,7 @@ await opts.onPhaseGate?.('ir-contract');
         ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
         : null,
     });
-    emit('build', feature.id, buildSb.logLine);
-    metrics.superbufferDraws++;
+    const buildBuffer = emitSuperbufferAssembly('build', feature.id, buildSb, 'fill');
     // SET 72 — every LLM call gets 3 tries: a build draw whose owned files
     // ALL die at the vet/parse gates redraws hotter instead of condemning
     // the feature to build-failed on one bad sample.
@@ -3076,7 +3165,7 @@ await opts.onPhaseGate?.('ir-contract');
           files: feature.files,
         },
         fn: () => opts.llm.generateImplementation(spec, feature, frozen, depContext, {
-          context: formatSuperbufferForPrompt(buildSb),
+          context: buildBuffer,
           purpose: `build: ${feature.files.join(', ')}`,
           temperature: BUILD_TRY_TEMPS[buildTry],
           attempt: buildTry + 1,
@@ -4616,9 +4705,7 @@ await opts.onPhaseGate?.('ir-contract');
                 }
                 : null,
             });
-            emit('rha', feature.id, assembly.logLine);
-            superbufferBlock = formatSuperbufferForPrompt(assembly);
-            metrics.superbufferDraws++;
+            superbufferBlock = emitSuperbufferAssembly('rha', feature.id, assembly, 'repair');
             if (!focusIsCrash) {
               rhaSbHadTemplates = assembly.templates.length > 0;
               rhaSbHadSubstratePage = !!assembly.pages.substrate;
@@ -5728,9 +5815,7 @@ await opts.onPhaseGate?.('ir-contract');
             substrateHandoff: substrateHandoffFor(feature.id),
             unionText: await synthesizeForDraw('ir', feature.id, artifactFiles()),
           });
-          emit('ir', feature.id, relaySb.logLine);
-          metrics.superbufferDraws++;
-          const relayBuffer = formatSuperbufferForPrompt(relaySb);
+          const relayBuffer = emitSuperbufferAssembly('ir', feature.id, relaySb, 'case-relay');
           try {
             for (let ci = 0; ci < PERMUTATION_TEMPS.length && !adopted; ci++) {
               const temp = PERMUTATION_TEMPS[ci]!;
