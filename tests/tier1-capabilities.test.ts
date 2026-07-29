@@ -129,7 +129,7 @@ describe('SET 15 capability scanner', () => {
     expect(throttle.behavioralSplit?.behavior).not.toMatch(/ioredis/i);
   });
 
-  it('plan-gate keeps partial items and emits partially excluded; full still drops', async () => {
+  it('plan-gate keeps partial items and emits excluded honestly; full still drops', async () => {
     const edges = [
       'Sidebar renders `<nav class="toc">` links and collapses when viewport ≤ 768px.',
       'CREATE TABLE pages (id BIGSERIAL PRIMARY KEY, body tsvector);',
@@ -143,13 +143,14 @@ describe('SET 15 capability scanner', () => {
       runSuite: makeEvalSuiteRunner(),
       onEvent: e => events.push(e.message),
     });
-    expect(events.some(m => m.includes('partially excluded:') && /viewport/i.test(m))).toBe(true);
+    expect(events.some(m => m.includes('partially excluded:'))).toBe(false);
+    expect(events.some(m => m.includes('excluded:') && /viewport/i.test(m))).toBe(true);
     expect(events.some(m => m.includes('excluded:') && m.includes('database'))).toBe(true);
     // Partial case kept in provenance; CREATE TABLE dropped.
     expect(res.provenance.some(p => /nav class="toc"/i.test(p.license))).toBe(true);
     expect(res.provenance.some(p => /CREATE TABLE/i.test(p.license))).toBe(false);
     // Original prompt line carried (not lying with line 1).
-    const partialEvt = events.find(m => m.includes('partially excluded:'));
+    const partialEvt = events.find(m => m.includes('excluded:') && /viewport/i.test(m));
     expect(partialEvt).toMatch(/\(line \d+\)/);
     expect(partialEvt).not.toMatch(/\(line 1\)/);
   });

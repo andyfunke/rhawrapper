@@ -850,10 +850,26 @@ export const ERROR_CATALOG: ErrorCatalogTemplate[] = [
     "fixture": "Cannot set properties of null (setting 'x')"
   },
   {
+    "id": "v8-class-needs-new",
+    "pattern": "Class constructor (\\w+) cannot be invoked without 'new'",
+    "stratum": "mechanical-first",
+    "classKey": "catalog-drift|missing-new|$1",
+    "source": "v8-runtime",
+    "fixture": "Class constructor Widget cannot be invoked without 'new'"
+  },
+  {
+    "id": "v8-interop-not-constructor",
+    "pattern": "\\(0\\s*,\\s*_\\w+\\.(\\w+)\\)\\s+is not a constructor",
+    "stratum": "mechanical-first",
+    "classKey": "catalog-drift|missing-new|$1",
+    "source": "v8-runtime",
+    "fixture": "(0 , _widget.Widget) is not a constructor"
+  },
+  {
     "id": "v8-not-constructor",
     "pattern": "([A-Za-z_$][\\w$]*) is not a constructor",
-    "stratum": "playbook",
-    "classKey": "runtime|not-constructor|$1",
+    "stratum": "mechanical-first",
+    "classKey": "catalog-drift|missing-new|$1",
     "source": "v8-runtime",
     "fixture": "Foo is not a constructor"
   },

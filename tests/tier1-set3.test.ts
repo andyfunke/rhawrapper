@@ -70,6 +70,8 @@ describe('SET 3c TRACEABILITY.md', () => {
       metrics: {
         elapsedMs: 0, passesTotal: 0, passesPerFeature: {},
         repairDraws: 0, freshDraws: 0, irSurgeries: 0, irGenAttempts: 0, mechanicalFixes: 0,
+        catalogDriftMechanicalFixes: 0,
+        regexLiteralGateHeals: 0,
         bornRedStubDerivedDrops: 0,
         substrateAttempts: 0, substrateFixes: 0, substrateRefusals: 0, substrateNoHandler: 0,
         substrateEditsApplied: 0, deterministicEditsOutsideSubstrate: 0,
@@ -109,6 +111,7 @@ describe('SET 3c TRACEABILITY.md', () => {
     watcherEngineFailures: 0, observatoryEngineFailures: 0,
         nodeRepairDraws: 0, nodeRepairWins: 0,
         observationPolls: 0, observationsNew: 0, observationsCorroborated: 0,
+        stubRouteShortcuts: 0, observatoryPollsSkipped: 0, l2ShortCircuits: 0, quarantineSuspensions: 0,
         errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
         findingOccurrencesTotal: 0, findingOccurrencesParse: 0,
         findingOccurrencesConformance: 0, findingOccurrencesExecution: 0,

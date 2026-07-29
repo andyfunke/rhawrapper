@@ -106,7 +106,7 @@ describe('SET 64 — L2 rung + corpse + attribution', () => {
     expect(res.metrics.classifyCataloged).toBe(res.metrics.classifyAttempts);
   });
 
-  it('corpse: identical draws are rejected without execution; L2 exhausts to L3', async () => {
+  it('corpse / SET 101c: pass-1 no-improvement short-circuits L2; escalate without passes 2/3', async () => {
     const res = await runTier1Job({
       prompt: 'adder',
       llm: makeLlm({ repairBodies: [WRONG] }), // always the incumbent, verbatim
@@ -114,12 +114,11 @@ describe('SET 64 — L2 rung + corpse + attribution', () => {
       gates: { maxPasses: 6, stallLimit: 5, progressStall: 5 },
     });
     const msgs = res.log.map(e => e.message);
-    // Loop 1 executed (not a corpse yet — first sighting), loops 2/3 corpse.
-    expect(res.metrics.l2Draws).toBe(3);
+    // SET 101c — pass 1 no-improvement + unchanged finding hash skips loops 2/3.
+    expect(res.metrics.l2Draws).toBe(1);
+    expect(res.metrics.l2ShortCircuits).toBeGreaterThanOrEqual(1);
     expect(res.metrics.l2Wins).toBe(0);
-    expect(res.metrics.corpseRejections).toBeGreaterThanOrEqual(2);
-    expect(msgs.some(m => /^corpse detected \[assertion.*this run/.test(m))).toBe(true);
-    expect(msgs.some(m => /L2 exhausted → L3 permutation next/.test(m))).toBe(true);
+    expect(msgs.some(m => /L2 short-circuit: world unchanged — escalating/.test(m))).toBe(true);
     // Feature stays red honestly; nothing was accepted at any layer.
     expect(res.metrics.fixesL2).toBe(0);
     expect(res.metrics.fixesL3).toBe(0);

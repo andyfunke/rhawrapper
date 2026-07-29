@@ -117,8 +117,13 @@ describe('SET 68 — judgment gates e2e', () => {
       },
     });
     const msgs = res.log.map(e => e.message);
-    // Trigger discipline: L2 exhausted its loops BEFORE the gate fired.
-    expect(res.metrics.l2Draws).toBe(3);
+    // Trigger discipline: L2 must finish (exhaust or SET 101c short-circuit) BEFORE the gate.
+    expect(res.metrics.l2Draws).toBeGreaterThanOrEqual(1);
+    expect(
+      res.metrics.l2Draws === 3
+      || (res.metrics.l2ShortCircuits ?? 0) >= 1
+      || msgs.some(m => /L2 short-circuit: world unchanged — escalating/.test(m)),
+    ).toBe(true);
     expect(gatesSeen).toHaveLength(1);
     expect(gatesSeen[0]!.caseName).toMatch(/mystery/);
     expect(gatesSeen[0]!.licenseSearch).toMatch(/NO licensing chain/);

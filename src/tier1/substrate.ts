@@ -146,6 +146,61 @@ export function refusesModelDraw(classKey: string | undefined | null): boolean {
   return MOCK_API_CLASSKEY_RE.test(classKey) || classKey === 'empty-draw';
 }
 
+/** SET 101a — classKey is the stub-not-implemented absence class. */
+export function isStubNotImplementedClass(classKey: string | undefined | null): boolean {
+  if (!classKey) return false;
+  return classKey === 'runtime|stub-not-implemented'
+    || /(^|\|)stub-not-implemented(\||$)/.test(classKey);
+}
+
+/**
+ * SET 101a — owned symbol body is still the stub (byte-equal body or whole file).
+ * Absence of implementation, not a defective implementation.
+ */
+export function isOwnedSymbolStillStub(
+  implContent: string,
+  stubContent: string,
+  symbol?: string | null,
+): boolean {
+  if (implContent.trim() === stubContent.trim()) return true;
+  if (!symbol) {
+    return /stub:\s*not implemented/i.test(implContent)
+      && /stub:\s*not implemented/i.test(stubContent);
+  }
+  const bodyOf = (src: string): string | null => {
+    const esc = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const fn = new RegExp(
+      `export\\s+(?:async\\s+)?function\\s+${esc}\\s*\\([^)]*\\)[^{]*\\{`,
+    ).exec(src);
+    const arrow = !fn
+      ? new RegExp(`(?:export\\s+)?const\\s+${esc}\\s*=[^=>{;\\n]*=>\\s*`).exec(src)
+      : null;
+    const classCtor = !fn && !arrow
+      ? new RegExp(
+        `(?:export\\s+)?class\\s+${esc}\\b[^{]*\\{[\\s\\S]*?constructor\\s*\\([^)]*\\)\\s*\\{`,
+      ).exec(src)
+      : null;
+    const head = fn ?? arrow ?? classCtor;
+    if (!head) return null;
+    const braceAt = src.indexOf('{', head.index! + head[0].length - 1);
+    if (braceAt < 0) return null;
+    let depth = 0;
+    for (let i = braceAt; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') {
+        depth--;
+        if (depth === 0) return src.slice(braceAt + 1, i).trim();
+      }
+    }
+    return null;
+  };
+  const a = bodyOf(implContent);
+  const b = bodyOf(stubContent);
+  if (a != null && b != null) return a === b;
+  return /stub:\s*not implemented/i.test(implContent)
+    && implContent.trim() === stubContent.trim();
+}
+
 /**
  * SET 47b — scaffold-owned `undefined-symbol|<sym>` never burns impl redraws.
  * Suite-import surgery (freeze / mechanical) is the only licensed fix.
@@ -322,6 +377,36 @@ function classifyFailureCore(name: string, message: string): ClassifiedFailure {
   if (m) {
     const sym = m[1]!.split('.').pop()!;
     return { kind: 'is-not-a-function', classKey: `is-not-a-function|${sym}`, name, message, detail: { symbol: sym } };
+  }
+
+  // SET 98 — Class constructor / not-a-constructor → catalog-drift|missing-new|<Sym>.
+  m = /Class constructor (\w+) cannot be invoked without 'new'/.exec(first);
+  if (m) {
+    return {
+      kind: 'catalog-drift',
+      classKey: `catalog-drift|missing-new|${m[1]}`,
+      name, message,
+      detail: { symbol: m[1] },
+    };
+  }
+  m = /\(0\s*,\s*_\w+\.(\w+)\)\s+is not a constructor/.exec(first);
+  if (m) {
+    return {
+      kind: 'catalog-drift',
+      classKey: `catalog-drift|missing-new|${m[1]}`,
+      name, message,
+      detail: { symbol: m[1] },
+    };
+  }
+  m = /([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*) is not a constructor/.exec(first);
+  if (m) {
+    const sym = m[1]!.split('.').pop()!;
+    return {
+      kind: 'catalog-drift',
+      classKey: `catalog-drift|missing-new|${sym}`,
+      name, message,
+      detail: { symbol: sym },
+    };
   }
 
   m = /Cannot read propert(?:y|ies) of (?:undefined|null) \(reading '([^']+)'\)/.exec(first);
@@ -839,6 +924,187 @@ function rewireDeclToImport(
  * Ambiguity / missing structure → refused (handler exists but cannot prove a fix).
  */
 /**
+ * SET 98 — insert `new` before bare `Sym(` call sites (skip already-`new`,
+ * and `function`/`class` declarators).
+ */
+export function insertNewBeforeCalls(content: string, sym: string): string | null {
+  if (!/^[A-Za-z_$][\w$]*$/.test(sym)) return null;
+  const re = new RegExp(`\\b(?:new\\s+)?${escapeRegExp(sym)}\\s*\\(`, 'g');
+  let changed = false;
+  const next = content.replace(re, (match, offset: number) => {
+    if (/^new\s/.test(match)) return match;
+    const before = content.slice(Math.max(0, offset - 20), offset);
+    if (/\b(?:async\s+)?function\s*$/.test(before)) return match;
+    if (/\bclass\s*$/.test(before)) return match;
+    if (/\b(?:get|set|static)\s*$/.test(before)) return match;
+    changed = true;
+    return `new ${match}`;
+  });
+  return changed ? next : null;
+}
+
+/**
+ * SET 98 — rewrite `export const Sym = (…) => …` / `export const Sym = function`
+ * (or `export async function Sym`) into a constructable `export function Sym`.
+ */
+export function rewriteConstArrowToConstructor(content: string, sym: string): string | null {
+  if (!/^[A-Za-z_$][\w$]*$/.test(sym)) return null;
+
+  const constFn = new RegExp(
+    `export\\s+const\\s+${sym}\\s*=\\s*(?:async\\s+)?function\\s*\\(`,
+  );
+  if (constFn.test(content)) {
+    const next = content.replace(constFn, `export function ${sym}(`);
+    return next !== content ? next : null;
+  }
+
+  const asyncFn = new RegExp(`export\\s+async\\s+function\\s+${sym}\\b`);
+  if (asyncFn.test(content)) {
+    return content.replace(asyncFn, `export function ${sym}`);
+  }
+
+  const arrowRe = new RegExp(
+    `export\\s+const\\s+${sym}\\s*=\\s*(?:async\\s*)?(\\([^)]*\\)|[A-Za-z_$][\\w$]*)\\s*=>\\s*`,
+  );
+  const m = arrowRe.exec(content);
+  if (!m) return null;
+  const paramsRaw = m[1]!;
+  const params = paramsRaw.startsWith('(') ? paramsRaw : `(${paramsRaw})`;
+  const headStart = m.index;
+  const bodyStart = m.index + m[0].length;
+
+  if (content[bodyStart] === '{') {
+    let depth = 0;
+    let i = bodyStart;
+    let inStr: string | null = null;
+    for (; i < content.length; i++) {
+      const c = content[i]!;
+      if (inStr) {
+        if (c === '\\') { i++; continue; }
+        if (c === inStr) inStr = null;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+      if (c === '{') depth++;
+      else if (c === '}') {
+        depth--;
+        if (depth === 0) { i++; break; }
+      }
+    }
+    if (depth !== 0) return null;
+    let end = i;
+    if (content[end] === ';') end++;
+    const body = content.slice(bodyStart, i);
+    return content.slice(0, headStart) + `export function ${sym}${params} ${body}` + content.slice(end);
+  }
+
+  let depth = 0;
+  let i = bodyStart;
+  let inStr: string | null = null;
+  for (; i < content.length; i++) {
+    const c = content[i]!;
+    if (inStr) {
+      if (c === '\\') { i++; continue; }
+      if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') depth = Math.max(0, depth - 1);
+    else if ((c === ';' || c === '\n') && depth === 0) break;
+  }
+  const expr = content.slice(bodyStart, i).trim();
+  if (!expr) return null;
+  let end = i;
+  if (content[end] === ';') end++;
+  return content.slice(0, headStart)
+    + `export function ${sym}${params} { return ${expr}; }`
+    + content.slice(end);
+}
+
+/**
+ * SET 98 — catalog-drift|missing-new|<Sym>: insert `new` at test call sites when
+ * the impl exports `class Sym`, else rewrite const/arrow impl to a constructor
+ * when the suite already uses `new Sym`.
+ */
+export function attemptMissingNewFix(
+  failure: ClassifiedFailure,
+  artifact: GeneratedFile[],
+  suite: GeneratedFile,
+): MechanicalFixAttempt | null {
+  if (!/^catalog-drift\|missing-new\|/.test(failure.classKey)) return null;
+  const sym = failure.detail.symbol
+    ?? failure.classKey.slice('catalog-drift|missing-new|'.length);
+  if (!sym || !/^[A-Za-z_$][\w$]*$/.test(sym)) {
+    return { fix: null, status: 'refused', reason: 'missing-new symbol unproven' };
+  }
+  const classKey = `catalog-drift|missing-new|${sym}`;
+  const classDeclRe = new RegExp(
+    `(?:^|\\n)[ \\t]*export\\s+(?:default\\s+)?class\\s+${sym}\\b`,
+  );
+
+  // Preference (a): test bare-calls `Sym(...)` + impl `export class Sym` → insert `new`.
+  const classFiles = artifact.filter(f => classDeclRe.test(f.content));
+  if (classFiles.length === 1) {
+    const suiteNext = insertNewBeforeCalls(suite.content, sym);
+    if (suiteNext && suiteNext !== suite.content && suiteSyntaxError(suiteNext) == null) {
+      return {
+        status: 'fixed',
+        fix: {
+          path: suite.path,
+          content: suiteNext,
+          note: `missing-new: inserted 'new' before ${sym}(...) in ${suite.path} (0 tok)`,
+          classKey,
+        },
+      };
+    }
+  } else if (classFiles.length > 1) {
+    return {
+      fix: null,
+      status: 'refused',
+      reason: `ambiguous: class ${sym} declared in ${classFiles.length} files`,
+    };
+  }
+
+  // Preference (b): suite uses `new Sym` + impl drawn as const/arrow → constructor fn.
+  if (!new RegExp(`\\bnew\\s+${sym}\\s*\\(`).test(suite.content)) {
+    return { fix: null, status: 'refused', reason: 'missing-new call shape unproven' };
+  }
+  const constArrowRe = new RegExp(
+    `export\\s+const\\s+${sym}\\s*=`
+    + `|export\\s+async\\s+function\\s+${sym}\\b`,
+  );
+  const donors = artifact.filter(f => constArrowRe.test(f.content));
+  if (donors.length === 0) {
+    return { fix: null, status: 'refused', reason: `no const/arrow donor for '${sym}'` };
+  }
+  if (donors.length > 1) {
+    return {
+      fix: null,
+      status: 'refused',
+      reason: `ambiguous: ${donors.length} const/arrow donors for '${sym}'`,
+    };
+  }
+  const donor = donors[0]!;
+  const rewritten = rewriteConstArrowToConstructor(donor.content, sym);
+  if (!rewritten || rewritten === donor.content) {
+    return { fix: null, status: 'refused', reason: 'const/arrow → constructor rewrite failed' };
+  }
+  if (suiteSyntaxError(rewritten) != null) {
+    return { fix: null, status: 'refused', reason: 'constructor rewrite not parse-clean' };
+  }
+  return {
+    status: 'fixed',
+    fix: {
+      path: donor.path,
+      content: rewritten,
+      note: `missing-new: rewrote ${sym} to constructor in ${donor.path} (0 tok)`,
+      classKey,
+    },
+  };
+}
+
+/**
  * SET 61 — is-not-a-function|<m>: exact-name delegation shims.
  *
  * The dominant small-model failure: right member NAMES, wrong container —
@@ -976,6 +1242,19 @@ export function attemptMechanicalFix(
       status: 'cataloged',
       stratum: 'mechanical-first',
       reason: 'cataloged (stratum: mechanical-first) — empty-draw routes to clade template, not model',
+    };
+  }
+  // SET 98 — missing-new catalog-drift family: mechanical before tripwire.
+  if (
+    failure.kind === 'catalog-drift'
+    && /^catalog-drift\|missing-new\|/.test(failure.classKey)
+  ) {
+    const miss = attemptMissingNewFix(failure, artifact, suite);
+    if (miss) return miss;
+    return {
+      fix: null,
+      status: 'refused',
+      reason: 'missing-new preconditions unmet',
     };
   }
   // SET 37c — mock-API: fall into mechanical handlers below; never catalog→model.
@@ -1882,6 +2161,8 @@ export interface CapabilityHit {
   clause?: string;
   /** SET 69 — infra-noun item split: binding excised, behavior kept testable. */
   behavioralSplit?: BehavioralSplit;
+  /** SET 100c — assertable residue collapsed to whole-line exclude. */
+  residueCollapsed?: boolean;
 }
 
 /** SET 69 — behavior/binding split for infra-noun spec items. */
@@ -1945,6 +2226,9 @@ function splitCodeFragments(line: string): { plain: string; code: string } {
   }
   return { plain, code };
 }
+
+/** Punctuation/whitespace tolerance after clause-excision — not a certification threshold. */
+const ASSERTABLE_RESIDUE_MIN = 4;
 
 /** Tier-1-assertable HTML/DOM structure (string harness can check). */
 export function hasAssertableStructure(line: string): boolean {
@@ -2073,12 +2357,19 @@ export function scanCapabilities(text: string): CapabilityHit[] {
       const item = line.trim().slice(0, 80);
       const assertable = hasAssertableStructure(line);
       if (assertable) {
+        const body = line.replace(ITEM_LINE_RE, '').trim();
+        const clause = extractCapabilityClause(line, capability);
+        const residue = body.replace(clause, '').replace(/[\s.,;:()\[\]{}]+/g, '').trim();
+        if (residue.length < ASSERTABLE_RESIDUE_MIN) {
+          hits.push({ item, capability, line: i + 1, residueCollapsed: true });
+          break;
+        }
         hits.push({
           item,
           capability,
           line: i + 1,
           partial: true,
-          clause: extractCapabilityClause(line, capability),
+          clause,
         });
       } else {
         // SET 69 — infra-noun items: excise the binding, keep the behavior.
@@ -2102,6 +2393,31 @@ export function scanCapabilities(text: string): CapabilityHit[] {
     }
   }
   return hits;
+}
+
+/** SET 100d — pre-encode gate: any numbered/bulleted item with assertable residue? */
+export function promptHasVerifiableResidue(rawPrompt: string): {
+  ok: boolean;
+  itemsScanned: number;
+  fenced: number;
+  residuePresent: number;
+} {
+  const lines = rawPrompt.split(/\r?\n/);
+  let scanned = 0;
+  let fenced = 0;
+  let residuePresent = 0;
+  for (const raw of lines) {
+    if (!ITEM_LINE_RE.test(raw)) continue;
+    scanned++;
+    const single = scanCapabilities(raw);
+    if (single.length === 0) {
+      residuePresent++;
+      continue;
+    }
+    fenced++;
+    if (single.some(h => h.partial || h.behavioralSplit)) residuePresent++;
+  }
+  return { ok: scanned === 0 || residuePresent > 0, itemsScanned: scanned, fenced, residuePresent };
 }
 
 // ---------------------------------------------------------------------------

@@ -192,6 +192,9 @@ import {
   polishParseCrashContent,
   refusesImplRedrawForOwnedSymbol,
   refusesModelDraw,
+  isStubNotImplementedClass,
+  isOwnedSymbolStillStub,
+  promptHasVerifiableResidue,
   scanCapabilities,
   strategyOrderForClass,
   unwrapCaseBody,
@@ -300,6 +303,23 @@ export interface Tier1Metrics {
   irGenAttempts: number;
   /** Failures resolved by the substrate with ZERO tokens. */
   mechanicalFixes: number;
+  /**
+   * SET 98 — substrate fixes from catalog-drift|missing-new|<Sym>
+   * (insert-`new` / const→constructor). Subset of mechanicalFixes.
+   */
+  catalogDriftMechanicalFixes: number;
+  /**
+   * SET 102 — program-parse write-acceptance heals via applyDelimiterOracle
+   * for "Invalid regular expression" (0 tok). Distinct from mechanicalFixes
+   * aggregate so this gate win is auditable (doctrine 11).
+   */
+  regexLiteralGateHeals: number;
+  /** SET 100a — fill candidates healed then rejected by surface/accept gate. */
+  healedButRejected?: number;
+  /** SET 100c — assertable lines collapsed to whole-exclude (empty residue). */
+  deferredResidueEmpty?: number;
+  /** SET 100d — encode refused before LLM (no verifiable prompt residue). */
+  encodeRefusedNoResidue?: number;
   /** SET 93 — cases dropped before surgery because their entire throw contract derives from a throwing stub. */
   bornRedStubDerivedDrops: number;
   /**
@@ -492,6 +512,14 @@ export interface Tier1Metrics {
   observationPolls: number;
   observationsNew: number;
   observationsCorroborated: number;
+  /** SET 101a — stub-not-implemented findings routed past L2 (absence, not defect). */
+  stubRouteShortcuts: number;
+  /** SET 101b — observatory poll batches skipped (world unchanged). */
+  observatoryPollsSkipped: number;
+  /** SET 101c — L2 loops short-circuited after pass-1 no-improvement + unchanged findings. */
+  l2ShortCircuits: number;
+  /** SET 101d — files whose ladder was suspended pending a fresh draw. */
+  quarantineSuspensions: number;
   /** SET 68 — judgment gates: total fired, rulings by source, drops. */
   judgmentGates: number;
   judgmentOperator: number;
@@ -561,6 +589,9 @@ export interface CaseProvenance {
 }
 
 export interface Tier1Result {
+  /** SET 100d — early terminal when encode refuses before any LLM draw. */
+  status?: 'refused';
+  reason?: string;
   spec: FeatureSpec;
   /** Implementation files (built where possible, stubs where not). */
   files: GeneratedFile[];
@@ -797,6 +828,8 @@ export async function runTier1Job(opts: {
     elapsedMs: 0, passesTotal: 0, passesPerFeature: {},
     repairDraws: 0, freshDraws: 0, irSurgeries: 0, irGenAttempts: 0,
     mechanicalFixes: 0,
+    catalogDriftMechanicalFixes: 0,
+    regexLiteralGateHeals: 0,
     bornRedStubDerivedDrops: 0,
     substrateAttempts: 0, substrateFixes: 0, substrateRefusals: 0, substrateNoHandler: 0,
     substrateEditsApplied: 0, deterministicEditsOutsideSubstrate: 0,
@@ -836,6 +869,7 @@ export async function runTier1Job(opts: {
     watcherEngineFailures: 0, observatoryEngineFailures: 0,
     nodeRepairDraws: 0, nodeRepairWins: 0,
     observationPolls: 0, observationsNew: 0, observationsCorroborated: 0,
+    stubRouteShortcuts: 0, observatoryPollsSkipped: 0, l2ShortCircuits: 0, quarantineSuspensions: 0,
     errorsTotal: 0, errorsParse: 0, errorsConformance: 0, errorsExecution: 0, errorsCrash: 0,
     findingOccurrencesTotal: 0, findingOccurrencesParse: 0, findingOccurrencesConformance: 0,
     findingOccurrencesExecution: 0, findingOccurrencesCrash: 0, findingOccurrencesTestFailure: 0,
@@ -1300,12 +1334,22 @@ export async function runTier1Job(opts: {
   // an artifact (subject + claim + evidence + sighting count).
   const observations = new ObservationLedger(opts.observations ?? []);
   const observatory = createAgentHealth();
+  /** SET 101b — ledger step at last observatory poll batch (world-advance gate). */
+  let lastObservatoryStep = 0;
   const runObservatory = async (artifact: GeneratedFile[], findings: string): Promise<string | null> => {
     // SET 88e — bound receiver; see the watcher site.
     const engine = (opts.llm as {
       observe?: (p: string, sys: string) => Promise<string>;
     }).observe?.bind(opts.llm);
     if (typeof engine !== 'function' || !artifact.length) {
+      return formatObservatoryPage(observations);
+    }
+    // SET 101b — same world-advance predicate as watcher synthesis skip.
+    const rows = supergit.allRows();
+    if (lastObservatoryStep > 0 && !hasWorldAdvancedSince(rows, lastObservatoryStep)) {
+      metrics.observatoryPollsSkipped++;
+      emit('rha', null,
+        `observatory: polls skipped — world unchanged since node ${lastObservatoryStep}`);
       return formatObservatoryPage(observations);
     }
     const facts = astFacts(artifact);
@@ -1347,6 +1391,11 @@ export async function runTier1Job(opts: {
       }
     }
     if (polled || pollDetail) {
+      // SET 101b — mark the poll epoch so an unchanged world skips the next batch.
+      if (polled) {
+        const afterRows = supergit.allRows();
+        lastObservatoryStep = afterRows[afterRows.length - 1]?.step ?? lastObservatoryStep;
+      }
       emit('rha', null,
         formatObservatoryEvent(polled, added, corroborated, observations.size, pollDetail));
       for (const o of observations.all().slice(0, 3)) {
@@ -1408,6 +1457,9 @@ export async function runTier1Job(opts: {
   const scanText = opts.rawPrompt ?? opts.prompt;
   const fmtLine = (line?: number) => (line != null ? ` (line ${line})` : '');
   for (const hit of scanCapabilities(scanText)) {
+    if (hit.residueCollapsed) {
+      metrics.deferredResidueEmpty = (metrics.deferredResidueEmpty ?? 0) + 1;
+    }
     deferred.push(hit);
     // SET 69 — split hits disclose the retained behavior, not a full loss.
     if (hit.behavioralSplit) {
@@ -1417,13 +1469,39 @@ export async function runTier1Job(opts: {
       continue;
     }
     metrics.deferredTotal++;
-    if (hit.partial) {
-      emit('encode', null,
-        `partially excluded: ${hit.clause ?? hit.item}${fmtLine(hit.line)} — ${hit.capability} (0 tok)`);
-    } else {
-      emit('encode', null,
-        `excluded: "${hit.item}" — requires ${hit.capability}; not testable in this runtime${fmtLine(hit.line)}`);
-    }
+    emit('encode', null,
+      `excluded: "${hit.item}" — requires ${hit.capability}; not testable in this runtime${fmtLine(hit.line)}`);
+  }
+
+  // SET 100d — refuse encode when the prompt has zero assertable residue.
+  const verifyGate = promptHasVerifiableResidue(scanText);
+  if (!verifyGate.ok) {
+    emit('encode', null,
+      `refused: prompt has no verifiable items — ${verifyGate.itemsScanned} items scanned, ${verifyGate.fenced} capability-fenced, 0 assertable residue`);
+    metrics.encodeRefusedNoResidue = (metrics.encodeRefusedNoResidue ?? 0) + 1;
+    metrics.elapsedMs = Date.now() - startedAt;
+    syncMetricsFromLedgers();
+    return {
+      status: 'refused',
+      reason: 'prompt-no-verifiable-items',
+      spec: { title: opts.prompt.slice(0, 80), prompt: opts.prompt, features: [] },
+      files: [],
+      frozenTests: [],
+      problems: ['refused: prompt has no verifiable items'],
+      metrics,
+      log,
+      provenance,
+      contractVersion: opts.contractVersion,
+      deferred,
+      evidence,
+      supergit: {
+        rows: supergit.allRows(),
+        csv: supergit.toCsv(),
+        graph: supergit.toGraph(),
+      },
+      defectRegistry: defectRegistry.snapshot(),
+      actionLedger: actionLedger.snapshot(),
+    };
   }
 
   // Phase A: encode + bounded structural repair.
@@ -1695,7 +1773,7 @@ export async function runTier1Job(opts: {
             `behavior/binding split: case "${p.name}" kept — binding "${hit.behavioralSplit.binding}" excised (${hit.behavioralSplit.simClade})${fmtLine(hit.line)}`);
         } else {
           emit('ir', feature.id,
-            `partially excluded: ${hit.clause ?? hit.item}${fmtLine(hit.line)}`);
+            `excluded: case "${p.name}" — requires ${hit.capability}; not testable in this runtime${fmtLine(hit.line)}`);
         }
       }
       const behavioralHit = partial.find(h => h.behavioralSplit);
@@ -2032,7 +2110,17 @@ export async function runTier1Job(opts: {
               }
             }
             const surface = surfaceConformanceErrors(body, allowed);
-            if (surface.length || !acceptCaseBody(body)) { findings++; continue; }
+            const acceptable = acceptCaseBody(body);
+            if (surface.length || !acceptable) {
+              findings++;
+              const reason = surface.length
+                ? `surface-conformance: ${surface[0]!.slice(0, 80)}`
+                : 'accept-body: predicate rejected body';
+              emit('ir', feature.id,
+                `case "${hole.name}" candidate ${ci + 1}/${PERMUTATION_TEMPS.length} rejected after fill — ${reason}`);
+              metrics.healedButRejected = (metrics.healedButRejected ?? 0) + 1;
+              continue;
+            }
             score++;
             if (grammarConformed) grammarBodies.add(body);
             accepted.push({
@@ -3389,6 +3477,28 @@ await opts.onPhaseGate?.('ir-contract');
   // records exactly one action pair on the shared ledger. Direct
   // `built.set` / `built.delete` sites are gone (verified by ripgrep).
   const artifactState = new ArtifactState({ ledger: actionLedger });
+  // SET 101d — per-file draw epoch. A transpile|file refusal with
+  // "impl repair exhausted" suspends that file's ladder until the epoch advances.
+  const fileDrawEpoch = new Map<string, number>();
+  const fileQuarantineEpoch = new Map<string, number>();
+  const noteFileDraw = (paths: readonly string[]): void => {
+    for (const p of paths) {
+      fileDrawEpoch.set(p, (fileDrawEpoch.get(p) ?? 0) + 1);
+    }
+  };
+  const isFileQuarantined = (path: string): boolean => {
+    const q = fileQuarantineEpoch.get(path);
+    if (q === undefined) return false;
+    return q === (fileDrawEpoch.get(path) ?? 0);
+  };
+  const suspendFileRepair = (path: string, featureId: string | null): void => {
+    const epoch = fileDrawEpoch.get(path) ?? 0;
+    if (fileQuarantineEpoch.get(path) === epoch) return;
+    fileQuarantineEpoch.set(path, epoch);
+    metrics.quarantineSuspensions++;
+    emit('rha', featureId,
+      `repair suspended: ${path} awaiting fresh draw (impl repair exhausted)`);
+  };
   for (const feature of ordered) {
     bail();
     const frozen = frozenByFeature.get(feature.id);
@@ -3539,24 +3649,44 @@ await opts.onPhaseGate?.('ir-contract');
       }
       let acceptedCount = 0;
       for (const f of vetted.ok) {
-        const trial = [...baseArt.filter(b => b.path !== f.path), f];
-        const prog = await vetProgramParseAfterWriteAsync(f, trial);
+        let file = f;
+        const trial = [...baseArt.filter(b => b.path !== file.path), file];
+        let prog = await vetProgramParseAfterWriteAsync(file, trial);
         if (prog.ok && prog.gateUnavailable) noteParseGateUnavailable('build', feature.id);
+        // SET 102 — 0-tok delimiter-oracle heal before hotter re-draw.
+        if (!prog.ok && /Invalid regular expression/i.test(prog.message)) {
+          const healed = applyDelimiterOracle(file.content, prog.message);
+          if (healed) {
+            const healedFile = { ...file, content: healed.content };
+            const trial2 = [...baseArt.filter(b => b.path !== healedFile.path), healedFile];
+            const prog2 = await vetProgramParseAfterWriteAsync(healedFile, trial2);
+            if (prog2.ok) {
+              emit('build', feature.id,
+                `program-parse healed via delimiterOracle (${healed.classKey}, 0 tok)`);
+              metrics.regexLiteralGateHeals++;
+              metrics.mechanicalFixes++;
+              file = healedFile;
+              prog = prog2;
+              if (prog.gateUnavailable) noteParseGateUnavailable('build', feature.id);
+            }
+          }
+        }
         if (!prog.ok) {
           metrics.parsePoisonIncidents++;
           noteRunError('parse');
           emit('build', feature.id, prog.event);
           opts.onLesson?.(distillLesson(
-            distillProgramParseLessonKey(f.path, prog.message),
+            distillProgramParseLessonKey(file.path, prog.message),
             prog.message,
             'program-parse rejection — incumbent kept',
           ));
           continue;
         }
         artifactState.commitWrites({
-          files: [f], phase: 'build', target: feature.id, kind: 'build-write',
+          files: [file], phase: 'build', target: feature.id, kind: 'build-write',
         });
-        baseArt.push(f);
+        noteFileDraw([file.path]);
+        baseArt.push(file);
         acceptedCount++;
       }
       if (acceptedCount > 0) break;
@@ -3588,6 +3718,7 @@ await opts.onPhaseGate?.('ir-contract');
           files: conformed.files, phase: 'build', target: feature.id,
           kind: 'export-conformance',
         });
+        noteFileDraw(conformed.files.map(f => f.path));
       }
     }
     // SET 74 — supergit: one `code` node per generated node, caused by the
@@ -3783,9 +3914,13 @@ await opts.onPhaseGate?.('ir-contract');
             files: [{ path: fix.path, content: fix.content }],
             phase: 'rha', target: featureId, kind: 'substrate-mechanical-fix',
           });
+          noteFileDraw([fix.path]);
         }
         metrics.mechanicalFixes++;
         metrics.substrateEditsApplied++;
+        if (/^catalog-drift\|missing-new\|/.test(fix.classKey)) {
+          metrics.catalogDriftMechanicalFixes++;
+        }
         anyEditApplied = true;
         noteClassKey(fix.classKey, 'fixed');
         const editShape = fix.note.replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -3979,6 +4114,17 @@ await opts.onPhaseGate?.('ir-contract');
         }
         if (!sweeps.length) {
           emit('rha', null, `crash quarantine diagnosis: ${liveCls.classKey} → ${attempt.status}(${attempt.reason ?? ''})`);
+          // SET 101d — quarantine diagnosis refuse with impl repair exhausted.
+          if (
+            attempt.status === 'refused'
+            && /impl repair exhausted/i.test(attempt.reason ?? '')
+            && (/^transpile\|/.test(liveCls.classKey) || liveCls.kind === 'transpile')
+          ) {
+            const qFile = liveCls.detail.file
+              ?? /^transpile\|(.+)$/.exec(liveCls.classKey)?.[1]
+              ?? null;
+            if (qFile) suspendFileRepair(qFile, sample.id);
+          }
           return false;
         }
         toApply = sweeps;
@@ -4169,6 +4315,15 @@ await opts.onPhaseGate?.('ir-contract');
                 metrics.substrateRefusals++;
                 emit('rha', feature.id,
                   `substrate: ${c0.classKey} → refused(${attempt.reason ?? 'unproven'}) (0 tok)`);
+                if (
+                  /impl repair exhausted/i.test(attempt.reason ?? '')
+                  && (/^transpile\|/.test(c0.classKey) || c0.kind === 'transpile')
+                ) {
+                  const qFile = c0.detail.file
+                    ?? /^transpile\|(.+)$/.exec(c0.classKey)?.[1]
+                    ?? null;
+                  if (qFile) suspendFileRepair(qFile, feature.id);
+                }
               } else if (
                 attempt.status === 'cataloged'
                 || attempt.status === 'catalog-drift'
@@ -4354,25 +4509,48 @@ await opts.onPhaseGate?.('ir-contract');
         const violations = boundaryViolations(fresh, feature);
         if (violations.length) emit('rha', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
         const owned = fresh.filter(f => feature.files.includes(f.path));
-        const acceptWrite = async (f: GeneratedFile, base: GeneratedFile[]): Promise<boolean> => {
-          const trial = [...base.filter(b => b.path !== f.path), f];
-          const prog = await vetProgramParseAfterWriteAsync(f, trial);
+        const acceptWrite = async (
+          f: GeneratedFile,
+          base: GeneratedFile[],
+        ): Promise<GeneratedFile | null> => {
+          let file = f;
+          const trial = [...base.filter(b => b.path !== file.path), file];
+          let prog = await vetProgramParseAfterWriteAsync(file, trial);
           if (prog.ok && prog.gateUnavailable) noteParseGateUnavailable('rha', feature.id);
+          // SET 102 — 0-tok delimiter-oracle heal before incumbent-kept reject.
+          if (!prog.ok && /Invalid regular expression/i.test(prog.message)) {
+            const healed = applyDelimiterOracle(file.content, prog.message);
+            if (healed) {
+              const healedFile = { ...file, content: healed.content };
+              const trial2 = [...base.filter(b => b.path !== healedFile.path), healedFile];
+              const prog2 = await vetProgramParseAfterWriteAsync(healedFile, trial2);
+              if (prog2.ok) {
+                emit('rha', feature.id,
+                  `program-parse healed via delimiterOracle (${healed.classKey}, 0 tok)`);
+                metrics.regexLiteralGateHeals++;
+                metrics.mechanicalFixes++;
+                file = healedFile;
+                prog = prog2;
+                if (prog.gateUnavailable) noteParseGateUnavailable('rha', feature.id);
+              }
+            }
+          }
           if (!prog.ok) {
             metrics.parsePoisonIncidents++;
             noteRunError('parse');
             emit('rha', feature.id, prog.event);
             opts.onLesson?.(distillLesson(
-              distillProgramParseLessonKey(f.path, prog.message),
+              distillProgramParseLessonKey(file.path, prog.message),
               prog.message,
               'program-parse rejection — incumbent kept',
             ));
-            return false;
+            return null;
           }
           artifactState.commitWrites({
-            files: [f], phase: 'rha', target: feature.id, kind: 'rha-write',
+            files: [file], phase: 'rha', target: feature.id, kind: 'rha-write',
           });
-          return true;
+          noteFileDraw([file.path]);
+          return file;
         };
         if (applyOpts?.vet) {
           const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
@@ -4400,8 +4578,9 @@ await opts.onPhaseGate?.('ir-contract');
           const accepted: GeneratedFile[] = [];
           for (const f of ok) {
             const trialBase = [...base, ...accepted];
-            if (!(await acceptWrite(f, trialBase))) { allOk = false; continue; }
-            accepted.push(f);
+            const acceptedFile = await acceptWrite(f, trialBase);
+            if (!acceptedFile) { allOk = false; continue; }
+            accepted.push(acceptedFile);
           }
           return allOk;
         }
@@ -4529,6 +4708,16 @@ await opts.onPhaseGate?.('ir-contract');
               metrics.substrateRefusals++;
               emit('rha', feature.id,
                 `substrate: ${c.classKey} → refused(${attempt.reason ?? 'unproven'}) (0 tok)`);
+              // SET 101d — transpile|<file> + impl repair exhausted → suspend until fresh draw.
+              if (
+                /impl repair exhausted/i.test(attempt.reason ?? '')
+                && (/^transpile\|/.test(c.classKey) || c.kind === 'transpile')
+              ) {
+                const qFile = c.detail.file
+                  ?? /^transpile\|(.+)$/.exec(c.classKey)?.[1]
+                  ?? null;
+                if (qFile) suspendFileRepair(qFile, feature.id);
+              }
               if (isCrashClass(c.kind)) {
                 if (!c.detail.file) {
                   const file = attributeEvalCrash(artifactFiles(), suiteFile, c.message);
@@ -4612,9 +4801,13 @@ await opts.onPhaseGate?.('ir-contract');
                   files: [{ path: fix.path, content: fix.content }],
                   phase: 'rha', target: feature.id, kind: 'substrate-L1',
                 });
+                noteFileDraw([fix.path]);
               }
               metrics.mechanicalFixes++;
               metrics.substrateEditsApplied++;
+              if (/^catalog-drift\|missing-new\|/.test(fix.classKey)) {
+                metrics.catalogDriftMechanicalFixes++;
+              }
               anyL1EditApplied = true;
               lastAction = `substrate: ${fix.note}`;
               const tag = /delimiter oracle/.test(fix.note) ? ' [delimiter oracle heal]' : '';
@@ -4962,6 +5155,45 @@ await opts.onPhaseGate?.('ir-contract');
             return;
           }
 
+          // SET 101a — stub-not-implemented + body still stub → absence, not defect.
+          // Skip L2 (repair-in-place of a stub is regeneration wearing a costume);
+          // stall → entropy reset / IR surgery.
+          if (focusKey && isStubNotImplementedClass(focusKey)) {
+            const symbol = focus[0]?.detail.symbol
+              ?? feature.exports[0]?.symbol
+              ?? 'unknown';
+            const ownerPath = feature.exports.find(e => e.symbol === symbol)?.file
+              ?? feature.files[0]
+              ?? null;
+            const stub = (ownerPath
+              ? feature.stubs.find(s => s.path === ownerPath)
+              : null) ?? feature.stubs[0];
+            const impl = ownerPath
+              ? artifactState.get(ownerPath)
+              : (stub ? artifactState.get(stub.path) : undefined);
+            if (
+              stub
+              && impl
+              && isOwnedSymbolStillStub(impl.content, stub.content, symbol)
+            ) {
+              metrics.stubRouteShortcuts++;
+              emit('rha', feature.id,
+                `stub-route: ${symbol} unimplemented — L2 skipped (absence, not defect)`);
+              l2Loops.set(focusKey, L2_TEMPS.length);
+              return;
+            }
+          }
+
+          // SET 101d — quarantined file: no L2 until a fresh draw advances the epoch.
+          {
+            const focusFile = focus[0]?.detail.file
+              ?? (/^transpile\|(.+)$/.exec(focusKey)?.[1] ?? null);
+            if (focusFile && isFileQuarantined(focusFile)) {
+              l2Loops.set(focusKey, L2_TEMPS.length);
+              return;
+            }
+          }
+
           // SET 36e — after 2 consecutive no-improvement passes on the same
           // finding, escalate batch structure before another identical pass.
           if (
@@ -5072,6 +5304,11 @@ await opts.onPhaseGate?.('ir-contract');
             l2Loops.set(focusKey, l2Used + 1);
             const l2Temp = L2_TEMPS[l2Used]!;
             const preScoreL2 = Math.max(0, lastTotal - errs.length);
+            // SET 101c — finding hash before the pass; unchanged + no-improvement → escalate.
+            const preFindingHash = focusErrs
+              .map(e => `${e.name}|${e.message.split('\n')[0] ?? ''}`)
+              .sort()
+              .join('~');
             // SET 80 — NODE-COMPLIANT REPAIR on the first L2 loop: the node
             // itself, its derived schema, and all three substrata, with an
             // explicit instruction to repair IN PLACE. Loops 2–3 keep the
@@ -5265,9 +5502,20 @@ await opts.onPhaseGate?.('ir-contract');
               metrics.fixesUnsuccessful++;
               if (focusKey === lastFocusKey) noImproveStreak++;
               else { lastFocusKey = focusKey; noImproveStreak = 1; }
+              const postFindingHash = (r.crashed
+                ? [`__suite__|${(r.crashed.split('\n')[0] ?? '')}`]
+                : post.map(e => `${e.name}|${e.message.split('\n')[0] ?? ''}`)
+              ).sort().join('~');
               emit('rha', feature.id,
                 `L2 loop ${l2Used + 1}/${L2_TEMPS.length} no improvement — incumbent kept`
                 + (l2Used + 1 >= L2_TEMPS.length ? ' (L2 exhausted → L3 permutation next)' : ''));
+              // SET 101c — pass 1 no-improvement + unchanged finding hash → skip passes 2/3.
+              // Exhaust the L2 budget and return; the next converge pass enters L3.
+              if (l2Used === 0 && preFindingHash === postFindingHash) {
+                l2Loops.set(focusKey, L2_TEMPS.length);
+                metrics.l2ShortCircuits++;
+                emit('rha', feature.id, 'L2 short-circuit: world unchanged — escalating');
+              }
               return;
             } catch (e) {
               // Restore happens in `finally`; here we only surface the
@@ -5600,6 +5848,7 @@ await opts.onPhaseGate?.('ir-contract');
               const l3Corpse = corpseCheck(l3Hash, runDrawHashes, metaCorpseHashes);
               if (l3Corpse) {
                 noteCorpseRejection('rha', feature.id, focusKey);
+                metrics.fixesUnsuccessful++;
                 emit('rha', feature.id, formatCorpseEvent(focusKey, l3Corpse));
                 if (!batchParams.escalated) batchParams = escalateBatchParams(batchParams);
                 continue;
@@ -5837,6 +6086,7 @@ await opts.onPhaseGate?.('ir-contract');
               const resetCorpse = corpseCheck(resetHash, runDrawHashes, metaCorpseHashes);
               if (resetCorpse) {
                 noteCorpseRejection('rha', feature.id, errs[0]?.cls?.classKey ?? 'entropy-reset');
+                metrics.fixesUnsuccessful++;
                 emit('rha', feature.id, formatCorpseEvent(errs[0]?.cls?.classKey ?? 'entropy-reset', resetCorpse)
                   + (resetTry < RESET_TRY_TEMPS.length - 1 ? ` — reset retry ${resetTry + 2}/${RESET_TRY_TEMPS.length} (t=${RESET_TRY_TEMPS[resetTry + 1]})` : ''));
                 continue;

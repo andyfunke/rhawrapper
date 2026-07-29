@@ -41,6 +41,7 @@ export { LocalLlmClient } from '../core/localLlm';
 export type { FeatureSpec, GeneratedFile, LlmClient } from '../core/types';
 export { HARNESS_CONTRACT_SYSTEM, composeEncodePrompt } from '../core/prompts';
 export {
+  promptHasVerifiableResidue,
   scanCapabilities,
   attemptMechanicalFix,
   findPromptLineNumber,

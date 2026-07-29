@@ -9,7 +9,7 @@ import { formatHms } from './metricsHelpers';
 /** SET 34d / 45c — fill/repair outcome bucket for efficacy splits. */
 export type EfficacyBucket = { cases: number; filled: number };
 
-export type RunOutcome = 'successful' | 'partial' | 'failed' | 'cancelled' | 'running';
+export type RunOutcome = 'successful' | 'partial' | 'failed' | 'cancelled' | 'running' | 'refused';
 
 export interface RunRecordLike {
   id?: string;
@@ -36,7 +36,7 @@ export interface RunRecordLike {
 }
 
 export interface StatsTotals {
-  runs: { total: number; successful: number; partial: number; failed: number; cancelled: number; running: number };
+  runs: { total: number; successful: number; partial: number; failed: number; cancelled: number; running: number; refused: number };
   byMode: Record<string, number>;
   tokens: {
     inSum: number; outSum: number; totalSum: number;
@@ -100,6 +100,7 @@ export const REPORT_COUNTER_KEYS = [
   'corpseRejectionCeilingBreaches',
   'nodeRepairDraws', 'nodeRepairWins',
   'observationPolls', 'observationsNew', 'observationsCorroborated',
+  'stubRouteShortcuts', 'observatoryPollsSkipped', 'l2ShortCircuits', 'quarantineSuspensions',
   'errorsTotal', 'errorsParse', 'errorsConformance', 'errorsExecution', 'errorsCrash',
   // SET 89 §§10.5 / 11.4 — canonical registry-sourced counters. `errors*`
   // above are legacy aliases retained for one release; new UI/exports
@@ -256,7 +257,7 @@ export const formatSubstratePageEfficacyReportLine = formatSubstratePageEfficacy
 
 export function emptyStatsTotals(): StatsTotals {
   return {
-    runs: { total: 0, successful: 0, partial: 0, failed: 0, cancelled: 0, running: 0 },
+    runs: { total: 0, successful: 0, partial: 0, failed: 0, cancelled: 0, running: 0, refused: 0 },
     byMode: { rha: 0, vanilla: 0, referee: 0 },
     tokens: {
       inSum: 0, outSum: 0, totalSum: 0,
@@ -295,6 +296,7 @@ export function classifyRunOutcome(rec: RunRecordLike): RunOutcome {
   // (or `running: true`); those get `running`, not `failed`, mid-run. Without
   // this the Runs → Failed cell showed 1 for any healthy in-progress run.
   if (rec.live || rec.running || rec.status === 'running') return 'running';
+  if (rec.status === 'refused') return 'refused';
   const err = String(rec.error || '').toLowerCase();
   if (err.includes('cancelled') || rec.status === 'cancelled') return 'cancelled';
   if (rec.error || rec.status === 'failed' || rec.status === 'interrupted') return 'failed';
@@ -340,6 +342,7 @@ export function runSnapshot(rec: RunRecordLike): Record<string, number | null> {
     runsPartial: isRunning ? null : (outcome === 'partial' ? 1 : 0),
     runsFailed: isRunning ? null : (outcome === 'failed' ? 1 : 0),
     runsCancelled: isRunning ? null : (outcome === 'cancelled' ? 1 : 0),
+    runsRefused: isRunning ? null : (outcome === 'refused' ? 1 : 0),
     runsRunning: isRunning ? 1 : 0,
     modeRha: mode === 'rha' ? 1 : 0,
     modeVanilla: mode === 'vanilla' ? 1 : 0,
@@ -586,6 +589,7 @@ export function aggregateInstallStats(
     runsClean: cell(snap?.runsClean ?? null, null, null, null, life.runs.successful),
     runsPartial: cell(snap?.runsPartial ?? null, null, null, null, life.runs.partial),
     runsFailed: cell(snap?.runsFailed ?? null, null, null, null, life.runs.failed),
+    runsRefused: cell(snap?.runsRefused ?? null, null, null, null, life.runs.refused),
     runsCancelled: cell(snap?.runsCancelled ?? null, null, null, null, life.runs.cancelled),
     modeRha: cell(snap?.modeRha ?? null, null, null, null, life.byMode.rha || 0),
     modeVanilla: cell(snap?.modeVanilla ?? null, null, null, null, life.byMode.vanilla || 0),
@@ -809,6 +813,7 @@ const GRID_SPEC: {
       { key: 'runsClean', label: 'Clean', format: 'int', tone: 'ok' },
       { key: 'runsPartial', label: 'Partial', format: 'int', tone: 'warn' },
       { key: 'runsFailed', label: 'Failed', format: 'int', tone: 'bad' },
+      { key: 'runsRefused', label: 'Refused', format: 'int', tone: 'warn' },
       { key: 'runsCancelled', label: 'Cancelled', format: 'int', tone: 'warn' },
       { key: 'modeRha', label: 'Mode · rha', format: 'int' },
       { key: 'modeVanilla', label: 'Mode · vanilla', format: 'int' },
@@ -967,6 +972,10 @@ const GRID_SPEC: {
       { key: 'observationPolls', label: 'Observation polls (decoupled)', format: 'int' },
       { key: 'observationsNew', label: 'Observations added', format: 'int', tone: 'ok' },
       { key: 'observationsCorroborated', label: 'Observations corroborated', format: 'int', tone: 'ok' },
+      { key: 'observatoryPollsSkipped', label: 'Observatory stale-world skips', format: 'int' },
+      { key: 'stubRouteShortcuts', label: 'Stub-route L2 shortcuts', format: 'int', tone: 'ok' },
+      { key: 'l2ShortCircuits', label: 'L2 short-circuits', format: 'int' },
+      { key: 'quarantineSuspensions', label: 'Quarantine suspensions', format: 'int', tone: 'warn' },
       { key: 'watcherObservations', label: 'Watcher observations (advisory)', format: 'int' },
     ],
   },

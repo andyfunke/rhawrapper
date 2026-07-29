@@ -298,18 +298,16 @@ describe('SET 36e stall-adaptive entropy escalation', () => {
 
     await runTier1Job({
       prompt: 'add numbers correctly', llm, runSuite: makeEvalSuiteRunner(),
-      // SET 64 — stall gates widened so the ladder survives the three L2
-      // passes (K=1 each) and still reaches the L3 K-batch contract under test.
+      // SET 64 / SET 101c — stall gates widened so L2 (now often short-circuited
+      // after pass 1) still reaches the L3 K-batch contract under test.
       gates: { maxPasses: 6, stallLimit: 7, progressStall: 7 },
     });
-    // SET 64 — passes 1–3 are the L2 rung (K=1 procedure draws); the K-batch
-    // escalation contract now applies to the L3 passes that follow. Corpse
-    // rejection of the identical stubborn draw forces escalation early, so
-    // the first L3 batch already runs at the escalated width (K ≥ 4).
-    expect(batchSizes.length).toBeGreaterThanOrEqual(6);
+    // SET 101c — L2 pass 1 no-improvement + unchanged finding hash skips
+    // passes 2/3; the K-batch escalation contract applies to L3 that follows.
+    expect(batchSizes.length).toBeGreaterThanOrEqual(4);
     const l2 = batchSizes.filter(k => k === 1);
     const l3 = batchSizes.filter(k => k > 1);
-    expect(l2.length).toBe(3);
+    expect(l2.length).toBe(1);
     expect(l3.length).toBeGreaterThanOrEqual(3);
     expect(l3.some(k => k > 3)).toBe(true); // escalated beyond the default K=3
   });

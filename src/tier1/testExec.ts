@@ -790,8 +790,26 @@ export function setModuleEvalProbe(probe: ModuleEvalProbe | null): void {
   moduleEvalProbe = probe;
 }
 
+/**
+ * SET 102 — sucrase rejects unterminated `/…` as "Unterminated regular expression"
+ * and `transformModuleJs` wraps that as a runtime throw, so `new Function` would
+ * otherwise fail-open. Surface the V8-equivalent construct-time message so the
+ * write-acceptance delimiter-oracle heal can run (maxim 1 — substrate before model).
+ */
+function unterminatedRegexParseMessage(files: GeneratedFile[]): string | null {
+  for (const f of files) {
+    const syn = suiteSyntaxError(f.content);
+    if (syn && /Unterminated regular expression/i.test(syn)) {
+      return 'Invalid regular expression: missing /';
+    }
+  }
+  return null;
+}
+
 /** Return construct-time crash message for a file set, or null if `new Function` succeeds. */
 export function programParseError(files: GeneratedFile[], test?: GeneratedFile | null): string | null {
+  const unterm = unterminatedRegexParseMessage(files);
+  if (unterm) return unterm;
   try {
     const program = assembleProgramForParse(files, test);
     // eslint-disable-next-line no-new-func -- allowlisted Node/sync parse probe (SET 40a/40b)
@@ -810,6 +828,10 @@ export async function programParseErrorAsync(
   files: GeneratedFile[],
   test?: GeneratedFile | null,
 ): Promise<string | null> {
+  // SET 102 — check before the sandbox probe; assemble wraps unterminated
+  // regex as a transpile throw that would otherwise parse-clean.
+  const unterm = unterminatedRegexParseMessage(files);
+  if (unterm) return unterm;
   const program = assembleProgramForParse(files, test);
   if (programParseProbe) {
     try {

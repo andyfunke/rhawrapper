@@ -1868,6 +1868,7 @@ const WEBRUN_DISPOSITION_VAR: Record<RunOutcome, string> = {
   successful: 'var(--ok)',
   partial: 'var(--warn)',
   failed: 'var(--bad)',
+  refused: 'var(--warn)',
   cancelled: 'var(--dim)',
   running: 'var(--warn)',
 };
@@ -2441,7 +2442,7 @@ export function App() {
           <div className="webruns">
             <h3 className="sechead" style={{ margin: '10px 0 4px' }}>Web runs</h3>
             {webRuns.length > 0 && (() => {
-              const counts: Record<RunOutcome, number> = { successful: 0, partial: 0, failed: 0, cancelled: 0, running: 0 };
+              const counts: Record<RunOutcome, number> = { successful: 0, partial: 0, failed: 0, refused: 0, cancelled: 0, running: 0 };
               for (const r of webRuns) counts[classifyRunOutcome(r)] += 1;
               // SET 33b.3 — this summary line IS the entry point into "Your
               // install" aggregate stats (moved off Admin; local-only panel).

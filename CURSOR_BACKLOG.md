@@ -72,6 +72,19 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 #              rejection. LAST because it changes prompt shape everywhere and
 #              needs 92-97's telemetry to measure honestly.
 #              (releases as vault-1.7.78 through 1.7.83 for 95a/b/c/d/e)
+#   8. SET 98 + SET 101 — RHA wall-time dominators from live run fab5aeb4:
+#              catalog-drift mechanical handler, stub-not-implemented routing,
+#              observatory poll gate, L2 short-circuit, quarantine terminal.
+#              (releases as vault-1.7.84 through 1.7.87) — EXECUTE BEFORE SET 100.
+#   9. SET 100 — heal-then-reject emit + partial-label honesty + px-only
+#              residue collapse + encode plan-gate refusal for
+#              no-verifiable-residue prompts. Doctrine 7/12/24 + blind spot A.
+#              (releases as vault-1.7.88 through 1.7.91 for 100a/b/c/d)
+#  10. SET 102 — wire the existing 0-token regex-literal healer
+#              (applyDelimiterOracle) into both program-parse write-acceptance
+#              gates (build + RHA repair) so "Invalid regular expression"
+#              crashes heal deterministically instead of forcing a full re-draw.
+#              (releases as vault-1.7.92)
 #
 # For every SET, the release pipeline is (standing duties A/A2/A3/B):
 #   1. Bump extension/manifest.json patch version
@@ -189,6 +202,8 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 # ACTIVE — SET 92. Written by Claude, executed by Cursor. Doctrine gate PASSED.
 # (This supersedes the earlier SET 90 draft. Since SET 89 v2 and SET 91 both landed, some line
 # references drifted; SET 92 is written against the current tree.)
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
 
 DOCTRINE COMPLIANCE REVIEW
 
@@ -509,6 +524,8 @@ A/A2/A3/B.
 # ACTIVE — SET 93. Written by Claude, executed by Cursor. Doctrine gate PASSED.
 # Fixes the born-red vacuous-after-surgery defect that killed F1/F3/F6 in run 78e36cc1.
 
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
 DOCTRINE COMPLIANCE REVIEW
 
 Decision: PASS
@@ -740,6 +757,8 @@ clean-slate first), then 93. Both should land before the next live run.
 
 # ACTIVE — SET 94. Written by Claude, executed by Cursor. Doctrine gate PASSED.
 # Compute repair: watcher digest-input-hash cache + watcher-fill pipelining + substrate cap.
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
 
 DOCTRINE COMPLIANCE REVIEW
 
@@ -1113,6 +1132,8 @@ big architectural move (95).
 # rejection. This is the biggest algorithmic move on the queue — Cursor should execute it in
 # small increments (95a → 95b → 95c → 95d) and ship each as its own vault release.
 
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
 DOCTRINE COMPLIANCE REVIEW
 
 Decision: PASS
@@ -1327,6 +1348,8 @@ show reduced tokens, STOP and re-plan; do not proceed to 95d.
 # set lands, `synthesizeForDraw` no longer issues a standalone LLM call for the watcher on the
 # fill path; SET 94's 94a (digest cache) and 94d (world-advance skip) become dead-code for the
 # watcher and continue to apply only to the meta-watcher.
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
 
 DOCTRINE COMPLIANCE REVIEW
 
@@ -1652,6 +1675,8 @@ because 94a/94d still deliver a partial win for the meta-watcher and are cheap t
 # `substrate hit-rate: 0/110 fixes (0%) · refusals 6 · no-handler 97` — every substrate
 # mechanism is wired as a POST-FAIL rescue but never runs BEFORE the LLM draw.
 
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
 DOCTRINE COMPLIANCE REVIEW
 
 Decision: PASS
@@ -1958,6 +1983,561 @@ risk.)
 - F1's "Article" attempted ~15 times across cycles (initial K=3 + metaloop K=3 + fallback K=3
   + case-relay K=3 + case-relay K=3). Every draw vacuous, every draw dropped. The fill LADDER
   has no per-case exhaustion cap distinct from the metaloop cap. Track as SET 99.
+
+---
+
+# ACTIVE — SET 100. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Trigger: live-run log excerpts from Andy on vault-1.7.75 wiki-clone probe.
+#   (a) Heal succeeds → 0/1 passing with no emit between them.
+#   (b) `[encode] partially excluded: 9999px (line 241)` — no mechanism ever uses "partial".
+#   (c) Lone px-only bullet continuations get scored as independent assertable items.
+#   (d) Wikipedia-clone prompt has enough unverifiable-only items that encode should refuse
+#       at plan-gate, not spend LLM tokens drawing a spec whose cases will all plan-gate out.
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- A heal that succeeds but whose product then fails `surfaceConformanceErrors` or
+  `acceptCaseBody` emits ONE rejection event naming which predicate rejected and why
+  (doctrine 7, blind spot A). The permutation ladder can therefore stop early or escalate
+  informed instead of blind.
+- The word "partially excluded" is used ONLY when a `behavioralSplit` retained testable
+  behavior. Every other capability-fenced line reads `excluded:` (doctrine 12 — names do not
+  confer semantics that the code does not implement).
+- A bulleted item whose ENTIRE non-marker payload is a capability-clause substring (e.g. a
+  bare `9999px`, `1024px`, `800px`) is treated as whole-line excluded regardless of the
+  `hasAssertableStructure` predicate — because the residue after excising the clause is empty
+  (doctrine 4 — per-member certification: nothing left to certify).
+- Encode refuses at plan-gate BEFORE any LLM tokens are spent when the pre-encode scan shows
+  zero surviving assertable items across the prompt's numbered/bulleted list. The refusal is
+  ONE named terminal disposition (doctrine 19) with a specific reason string
+  (`refused: prompt has no verifiable items — <n> items scanned, <n> capability-fenced, 0
+  assertable residue`). Doctrine 17 — fail-open runtime is not fail-open certification.
+
+Work unit and identity:
+- 100a: ONE fill-candidate scoring pass (`(featureId, holeName, candidateIndex)`).
+- 100b: ONE deferred hit's exclusion-label emission (`(scanSite, capabilityHit)`).
+- 100c: ONE numbered/bulleted line's assertability decision (`(promptLine, capabilityHit)`).
+- 100d: ONE encode entry-gate decision on the whole prompt (`(promptId)`).
+
+Canonical owner (doctrine 6):
+- 100a: `src/tier1/runner.ts` fill loop (around the `surfaceConformanceErrors` + `acceptCaseBody`
+  check). No new owner; add ONE emit inside the existing rejection branch.
+- 100b: `src/tier1/runner.ts` pre-encode scan emit (~line 1352) and plan-gate emit
+  (~line 1620). One label predicate: `hitIsHonestlyPartial(hit) === hit.partial && !!hit.behavioralSplit`.
+- 100c: `src/tier1/substrate.ts` `scanCapabilities` — after `extractCapabilityClause`, compute
+  `residue = body.replace(clause, '').trim()` stripped of punctuation/spaces; if
+  `residue.length < ASSERTABLE_RESIDUE_MIN` (a stated constant, not an eligibility threshold —
+  see §16 note below), flip the `partial` decision to whole-line exclude.
+- 100d: NEW predicate `promptHasVerifiableResidue(rawPrompt)` in `src/tier1/substrate.ts`,
+  called from `runner.ts` immediately before the `encode` LLM action (~line 1367).
+
+Path inventory (doctrine 9):
+- `emit` sites for fill-candidate acceptance: runner.ts:1927 (healed), runner.ts:1932 (silent
+  reject — TARGET SITE for 100a).
+- `emit` sites for exclusion labeling: runner.ts:1347 (behaviorSplit), runner.ts:1353
+  (partial), runner.ts:1356 (excluded); plan-gate mirrors at runner.ts:1626/1629/1612.
+  ALL FIVE emit sites move behind the shared label predicate (100b).
+- `scanCapabilities` is the only capability scanner. `hasAssertableStructure` is the only
+  assertability predicate. Both live in substrate.ts.
+- Encode entry: runner.ts:1367 `actionLedger.runAction({ kind: 'llm:encodeFeatures', … })`.
+  Add gate BEFORE this action. No other encode entrypoint exists.
+
+Deterministic predicate (doctrine 10):
+- 100a: `wasRejectedAfterHeal(candidate) = healedThisPass(candidate) && (surface.length > 0 || !acceptCaseBody(body))`.
+- 100b: `isHonestlyPartial(hit) = hit.partial && !!hit.behavioralSplit`.
+- 100c: `hasAssertableResidue(body, clause) = residue(body, clause).length >= ASSERTABLE_RESIDUE_MIN`.
+- 100d: `promptHasVerifiableResidue(rawPrompt) = itemLines(rawPrompt).some(l => !scanCapabilities(l).length || hasAssertableResidue(l, extractCapabilityClause(l, hit.capability)))`.
+
+Failure dispositions (doctrine 7):
+- 100a: emit `case "<name>" candidate <ci>/<K> rejected after heal — <predicateName>: <detail>`.
+  Example: `case "Article" candidate 1/3 rejected after heal — surface-conformance: unallowed identifier "fetch"`
+  or `case "Article" candidate 1/3 rejected after heal — accept-body: empty assertion block`.
+- 100b: no new emit; rewritten label routes through predicate.
+- 100c: emit `excluded: "<item>" — requires <capability>; not testable in this runtime (line <n>)`
+  when the residue is empty (join the existing full-exclude path).
+- 100d: emit `refused: prompt has no verifiable items — <total> items scanned, <fenced>
+  capability-fenced, 0 assertable residue`. Run terminates as `refused` with this reason.
+  Zero LLM cost. Zero downstream cascade.
+
+Metric equations (doctrine 11):
+- 100a: `metrics.healedButRejected++` inside the new emit branch; no double-counting because
+  `findings++` already accounts for the numeric fitness.
+- 100b: NO metric change (label-only).
+- 100c: `metrics.deferredResidueEmpty++` when residue predicate flips a `partial` to whole.
+- 100d: `metrics.encodeRefusedNoResidue++` on the refusal branch; `metrics.deferredTotal`
+  reflects the fenced items counted during the gate (no double-scan).
+
+Causal hypothesis (doctrine 24):
+- 100a: heal succeeded (syntax invariant), but `surfaceConformanceErrors` / `acceptCaseBody`
+  own DIFFERENT invariants. Blind spot A treated heal presence as heal validity across
+  invariants. One real cause named; but also inspect whether `surface` frequently rejects on
+  the same identifier across candidates — if so, that's a separate substrate opportunity
+  (tracked as SET-100-adj, not bundled here).
+- 100b/c: the "partial" flag was introduced for `behavioralSplit`; computed-style has no split
+  path (substrate.ts:2007 gates split to `redis`/`database`). Label leaked past its mechanism.
+- 100d: encode currently spends tokens producing a spec whose ENTIRE plan will plan-gate out
+  case-by-case (runner.ts:1639-1642 `abandoned — all planned cases excluded`). The refusal is
+  DERIVABLE from the pre-encode scan; drawing the spec first is pure waste.
+
+Falsifier BEFORE fix (doctrine 14):
+- 100a: new test `tests/tier1-set100a-heal-reject-emit.test.ts` — construct a case where
+  heal succeeds and `surfaceConformanceErrors` returns hits; assert exactly ONE event
+  matching `/candidate \d+\/\d+ rejected after heal — surface-conformance:/` on the event log
+  after fill runs. RED before the fix, GREEN after.
+- 100b: new test `tests/tier1-set100b-partial-label-honesty.test.ts` — feed a prompt with a
+  computed-style line that trips `partial=true` via `hasAssertableStructure`; assert the
+  emitted event is `excluded:` NOT `partially excluded:`. RED, then GREEN.
+- 100c: new test `tests/tier1-set100c-residue-collapse.test.ts` — feed the bullet
+  `241. 9999px` (and separately `13. 1024px`); assert `scanCapabilities` returns a hit with
+  `partial: false`. RED, then GREEN.
+- 100d: new test `tests/tier1-set100d-encode-refuse.test.ts` — feed a prompt whose every
+  numbered item is capability-only (no assertable residue); assert `runTier1` returns
+  `refused` with the specific reason string BEFORE any `llm.encodeFeatures` mock is called
+  (fail the mock with `throw` to prove it wasn't called). RED before, GREEN after.
+
+Production-shaped proof:
+- Re-run the wiki-clone prompt on the new bundle. Expected deltas vs baseline 08d1e099:
+  - Zero `partially excluded:` events for bare px items (was 4+).
+  - `case "Article"` (or any case) fill-reject events include the predicate name.
+  - IF the prompt still lands ≥1 verifiable item, encode proceeds normally.
+  - IF the prompt is entirely capability-fenced, encode never fires; log shows the refusal
+    line and the run terminates in <2s at `refused`.
+
+Terminal certification:
+- Each of 100a/b/c/d has its own test file, its own metric, its own emit. Nothing shares.
+  `npx vitest run tests` must be green. Live bundle re-run on wiki-clone reproduces the
+  expected deltas above.
+
+Release blockers:
+- 100d changes an entrypoint terminal disposition ("refused" is a new terminal for encode).
+  Runner status typing already supports it via SET 91 (`refused`, `rejected`, `frozen`,
+  `certified`). Verify `statsAggregate` counts it under `runs.failed` OR add a `runs.refused`
+  bucket if that lie would be worse than the counter drift; pick ONE, document in the SET.
+- Ordering: 100a → 100b → 100c → 100d. 100d depends on 100c's `hasAssertableResidue` predicate.
+- Ships as vault-1.7.88 → 1.7.91 (one release per sub-set, standing duties A/A2/A3/B;
+  renumbered — SET 98/101 land first as 1.7.84–1.7.87).
+
+§16 note (invented eligibility thresholds):
+- `ASSERTABLE_RESIDUE_MIN` is NOT a magic number gating certification; it's a spelling
+  tolerance for whitespace / punctuation after clause-excision. Set to `4` (four
+  non-whitespace characters). Anchored to: shorter than any valid assertable stub
+  (`renders X` is 9 chars, `contains Y` is 10). Documented in the constant's comment as
+  "punctuation/whitespace tolerance, not a certification threshold." No other threshold is
+  introduced. 100d refuses on the IDENTITY predicate (zero assertable residue across the
+  entire prompt), not on a ratio.
+
+---
+
+## SET 100a — heal-then-reject must emit
+
+**File:** `src/tier1/runner.ts` at the fill-candidate scoring loop (grep for
+`surfaceConformanceErrors(body, allowed);` — the site currently reads
+`if (surface.length || !acceptCaseBody(body)) { findings++; continue; }`).
+
+Rewrite the two-line rejection into a named-branch emit + counter:
+
+```ts
+const surface = surfaceConformanceErrors(body, allowed);
+const acceptable = acceptCaseBody(body);
+if (surface.length || !acceptable) {
+  findings++;
+  const reason = surface.length
+    ? `surface-conformance: ${surface[0]!.slice(0, 80)}`
+    : `accept-body: predicate rejected body`;
+  emit('ir', feature.id,
+    `case "${hole.name}" candidate ${ci + 1}/${PERMUTATION_TEMPS.length} rejected after fill — ${reason}`);
+  metrics.healedButRejected = (metrics.healedButRejected ?? 0) + 1;
+  continue;
+}
+```
+
+Notes:
+- Emit fires whether or not `healed` ran this candidate; the label reads "after fill" so it
+  covers both healed and non-healed rejections uniformly. If the heal-emit at
+  runner.ts:1927 fired earlier in this candidate, the reader sees `healed via …` then
+  `rejected after fill — surface-conformance: …` — no silent gap.
+- `metrics.healedButRejected` is optional-typed (`?? 0`) — add the field to the metrics
+  interface next to `mechanicalFixes`.
+
+**Test:** `tests/tier1-set100a-heal-reject-emit.test.ts` — mock `llm.fixTestCases` to return a
+body that (i) contains a `}` where the parser expects a `{` (so heal fires), (ii) after heal
+still contains an unallowed identifier that `surfaceConformanceErrors` flags. Assert the emit
+sequence contains BOTH the healed line AND the rejected-after-fill line for that candidate.
+
+---
+
+## SET 100b — "partially excluded" honesty
+
+**File:** `src/tier1/runner.ts` at the pre-encode scan (grep for
+`partially excluded: ${hit.clause ?? hit.item}`) AND the plan-gate mirror (grep for
+`partially excluded: ${hit.clause ?? hit.item}${fmtLine(hit.line)}`).
+
+Replace both branches with the shared predicate:
+
+```ts
+// At runner.ts pre-encode scan site:
+if (hit.behavioralSplit) {
+  // existing behavior/binding split emit stays as-is
+} else {
+  emit('encode', null,
+    `excluded: "${hit.item}" — requires ${hit.capability}; not testable in this runtime${fmtLine(hit.line)}`);
+}
+// Delete the `hit.partial` branch. `partial` alone (no split) is now honest whole-line exclude.
+
+// At runner.ts plan-gate site (grep `for (const hit of partial)`):
+for (const hit of partial) {
+  deferred.push(hit);
+  metrics.deferredTotal++;
+  if (hit.behavioralSplit) {
+    emit('ir', feature.id,
+      `behavior/binding split: case "${p.name}" kept — binding "${hit.behavioralSplit.binding}" excised (${hit.behavioralSplit.simClade})${fmtLine(hit.line)}`);
+  } else {
+    // No split path exists for this capability — whole-line exclude, honestly labeled.
+    emit('ir', feature.id,
+      `excluded: case "${p.name}" — requires ${hit.capability}; not testable in this runtime${fmtLine(hit.line)}`);
+  }
+}
+```
+
+**Test:** `tests/tier1-set100b-partial-label-honesty.test.ts` — feed a prompt whose only
+match is computed-style; assert no event log line contains `partially excluded:`.
+
+---
+
+## SET 100c — px-only continuations get whole-excluded
+
+**File:** `src/tier1/substrate.ts` `scanCapabilities`.
+
+After computing `assertable`, if `assertable === true`, compute residue and downgrade to
+whole-exclude when the residue is empty:
+
+```ts
+const ASSERTABLE_RESIDUE_MIN = 4; // punctuation/whitespace tolerance, not a cert threshold
+
+// ... inside scanCapabilities loop, after `const assertable = hasAssertableStructure(line);`
+if (assertable) {
+  const body = line.replace(ITEM_LINE_RE, '').trim();
+  const clause = extractCapabilityClause(line, capability);
+  const residue = body.replace(clause, '').replace(/[\s.,;:()\[\]{}]+/g, '').trim();
+  if (residue.length < ASSERTABLE_RESIDUE_MIN) {
+    hits.push({ item, capability, line: i + 1 }); // whole-line exclude
+    break;
+  }
+  hits.push({
+    item, capability, line: i + 1,
+    partial: true,
+    clause,
+  });
+} else {
+  // existing split / whole path
+}
+```
+
+**Test:** `tests/tier1-set100c-residue-collapse.test.ts` — feed
+`241. 9999px\n13. 1024px\n14. 1023px\n15. 800px`; assert every returned hit has
+`partial: undefined` (or missing) — i.e., they are whole-line excluded, not partial.
+
+---
+
+## SET 100d — encode refuses when prompt has no verifiable residue
+
+**File 1:** `src/tier1/substrate.ts` — new export.
+
+```ts
+export function promptHasVerifiableResidue(rawPrompt: string): {
+  ok: boolean; itemsScanned: number; fenced: number; residuePresent: number;
+} {
+  const lines = rawPrompt.split(/\r?\n/);
+  let scanned = 0, fenced = 0, residuePresent = 0;
+  for (const raw of lines) {
+    if (!ITEM_LINE_RE.test(raw)) continue;
+    scanned++;
+    const hits: CapabilityHit[] = [];
+    // Re-scan this single line by calling scanCapabilities with only this line.
+    const single = scanCapabilities(raw);
+    if (single.length === 0) { residuePresent++; continue; }
+    fenced++;
+    if (single.some(h => h.partial || h.behavioralSplit)) residuePresent++;
+  }
+  return { ok: residuePresent > 0, itemsScanned: scanned, fenced, residuePresent };
+}
+```
+
+**File 2:** `src/tier1/runner.ts` — before the encode LLM action (grep
+`llm:encodeFeatures`), insert:
+
+```ts
+const verifyGate = promptHasVerifiableResidue(scanText);
+if (!verifyGate.ok) {
+  emit('encode', null,
+    `refused: prompt has no verifiable items — ${verifyGate.itemsScanned} items scanned, ${verifyGate.fenced} capability-fenced, 0 assertable residue`);
+  metrics.encodeRefusedNoResidue = (metrics.encodeRefusedNoResidue ?? 0) + 1;
+  return {
+    status: 'refused',
+    reason: 'prompt-no-verifiable-items',
+    metrics,
+    evidence,
+    events,
+    deferred,
+    /* other fields per Tier1RunResult contract — copy the shape from the existing
+       skipped/abandoned return path near runner.ts:1642 and adapt */
+  };
+}
+```
+
+**Return-shape note:** the exact return object must match `Tier1RunResult`. Copy the shape
+from the nearest existing early-terminal return (grep `status: 'skipped'` or `status: 'refused'`).
+Do NOT invent a new field.
+
+**Statistics:** in `statsAggregate.ts`, add `refused` to `runs` if not already present (grep
+`runs: { total: number` — the shape currently has `total/successful/partial/failed/cancelled/running`;
+add `refused` next to `failed` and route `status === 'refused'` there).
+
+**Test:** `tests/tier1-set100d-encode-refuse.test.ts` — construct a prompt of 6 items all
+computed-style bare px. Mock `llm.encodeFeatures` with `throw new Error('should not be
+called')`. Assert `runTier1` returns `status: 'refused'` with reason
+`'prompt-no-verifiable-items'` and the emit log contains the refusal line. The mock's throw
+proves the LLM was never called.
+
+---
+
+### Gates for SET 100
+Same as SET 92. Order: 100a → 100b → 100c → 100d. Each ships as its own vault release with
+its own git tag. 100d requires 100c's residue predicate; 100b is label-only and can ship
+independently but is grouped for coherence. Standing duties A/A2/A3/B apply. Auto-approve all
+gates per A3.
+
+### Falsifiers on live-run replay
+- Re-run wiki-clone. If encode still fires (100d gate passes ok:true), verify at least one
+  numbered item in the prompt truly has assertable residue. If encode refuses, verify the
+  refusal reason matches the emitted event verbatim.
+- Live-run must show ZERO `partially excluded:` events for bare px items.
+- Any fill-candidate rejection after a heal must have a paired `rejected after fill — …`
+  line in the event log.
+
+### Non-scope (explicit)
+- SET 98 (missing-new-keyword substrate) and SET 99 (per-case exhaustion cap) remain
+  reserved for their own writeups.
+- Tightening `hasAssertableStructure` itself is NOT in scope for 100c; the residue-collapse
+  path handles the observed cases without touching the predicate. If a follow-up run shows
+  false-partials that HAVE residue but the residue is still non-testable, that's a separate
+  substrate audit (track as SET 100-adj).
+- Changing the Wikipedia-clone prompt itself is NOT in scope. 100d makes the pipeline
+  honest about it; the prompt stays the hostile fixture it is.
+
+# ACTIVE — SET 98 (promoted from the SET 97 follow-up note) + SET 101. Written by Claude,
+# executed by Cursor. Doctrine gate PASSED.
+# Trigger: live run fab5aeb4 on vault-1.7.78 (wiki-clone, gemma-4-e2b). Total 62m12s of which
+# RHA = 2513s (~42m). IR halved vs baseline (930s vs 22m) — the wins landed. RHA quadrupled.
+# Root numbers: substrate hit-rate 0/183 (0%); catalog-drift 54 sightings UNCOVERED;
+# runtime|stub-not-implemented 29 UNCOVERED; observatory 188 polls → 541 obs → 25 corroborated
+# (4.6%); 15 unresolved defects = the residual failing cases of the four epochs that closed
+# short (F4:4, F5:1, F6:6, F10:4), dominated by exactly those two uncovered classes.
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- The two failure classes that consumed most of RHA (catalog-drift missing-`new` /
+  not-a-constructor interop, and stub-not-implemented) get deterministic 0-token handling
+  before any LLM repair draw (maxims 1, 20 — substrate before model; small-model constraints
+  are algorithm requirements).
+- The observatory stops polling when its own world-advance predicate says nothing changed
+  (maxim 11 — metrics are typed measurements; 4.6% corroboration does not license 15 min of
+  polling; the "no world advancement" watcher-skip predicate already exists and is the owner).
+- An L2 procedure loop whose first pass produced no improvement AND whose finding hash is
+  unchanged does not run passes 2 and 3 against the same world (maxim 23 — historical success
+  is not current reachability; a byte-identical failure state cannot resolve differently at
+  higher temp when the DRAW is what's failing, and the corpse cache already proves this).
+- A file that crash-quarantine has marked `refused(parser-guided impl repair exhausted)` does
+  not enter the L2 repair ladder until a NEW draw of that file exists (maxim 19 — complete
+  means terminally certified; the transpile refusal IS a terminal for that artifact version).
+
+Work units / owners / predicates (one line each; each sub-set carries its own test file):
+- 98:  ONE catalog-drift finding → owner `src/tier1/substrate.ts` `mechanicalFix` — predicate:
+  error matches /(?:Class constructor (\w+) cannot be invoked without 'new'|\(0 , _\w+\.(\w+)\) is not a constructor)/.
+- 101a: ONE stub-not-implemented finding → owner substrate — predicate: error contains the
+  literal stub sentinel AND the owned impl's current body for the named symbol is byte-equal
+  to its stub body.
+- 101b: ONE observatory poll batch → owner the poll loop in runner.ts (grep
+  `OBSERVATION_POLLS`) — predicate: same world-advance check the watcher-synthesis skip uses.
+- 101c: ONE L2 loop continuation decision → owner the L2 loop — predicate:
+  `pass1NoImprovement && findingHashUnchanged`.
+- 101d: ONE quarantined file's ladder entry → owner the crash-quarantine gate — predicate:
+  `substrateRefusedTranspile(file) && drawEpoch(file) === refusalEpoch(file)`.
+
+Falsifiers BEFORE fix (one test file per sub-set, RED then GREEN):
+- tests/tier1-set98-catalog-drift-mechanical.test.ts — feed a workspace where the frozen test
+  calls `X()` against `export class X`; assert `mechanicalFix` returns a fix (import-rewrite
+  or `new`-insertion), classKey `catalog-drift` resolves at 0 tokens, and NO llm repair mock
+  is invoked (throwing mock).
+- tests/tier1-set101a-stub-repair-route.test.ts — impl body == stub body + failing case;
+  assert route is entropy-reset/IR-surgery immediately, zero L2 draws burned.
+- tests/tier1-set101b-poll-gate.test.ts — two consecutive repair cycles with identical world
+  hash; assert poll batch 2 is skipped with one emitted skip line (conservation of evidence:
+  the skip itself is logged, not silent).
+- tests/tier1-set101c-l2-short-circuit.test.ts — L2 pass 1 no-improvement + unchanged finding
+  hash; assert passes 2/3 do not fire and the ladder escalates directly, with an emitted
+  `L2 short-circuit: world unchanged — escalating` line.
+- tests/tier1-set101d-quarantine-terminal.test.ts — file with transpile refusal; assert no L2
+  procedure loop starts for that file until a new build draw replaces it; emitted
+  `repair suspended: <file> awaiting fresh draw (impl repair exhausted)`.
+
+Metrics (one new counter each, no double-counting): `catalogDriftMechanicalFixes`,
+`stubRouteShortcuts`, `observatoryPollsSkipped`, `l2ShortCircuits`, `quarantineSuspensions`.
+
+Production-shaped proof: rerun wiki-clone on the new bundle. Predictions (falsifiable):
+- substrate hit-rate > 0 (catalog-drift alone was 54 findings — expect ≥ 30 mechanical fixes).
+- RHA wall time drops ≥ 40% vs 2513s.
+- observatory polls drop from 188 to < 90 with corroborated count within ±5 of 25 (proving
+  the skipped polls carried no signal).
+- unresolved defects drop below 8 (the F6/F10 epochs were majority catalog-drift).
+Roll back the specific sub-set if its own prediction fails; they are independent releases.
+
+Causal note (maxim 24 — one real cause does not end the search): catalog-drift is the biggest
+cause but NOT the only one; stub-not-implemented and the poll overhead are independent sinks,
+which is why they are separate sub-sets with separate falsifiers, not riders.
+
+### SET 98 — catalog-drift mechanical handler (releases vault-1.7.84)
+In `src/tier1/substrate.ts` `mechanicalFix` (grep `export function mechanicalFix`), add a
+handler keyed on the two message shapes above. Fix direction, in order of preference:
+1. If the failing call site in the TEST body is `X(...)` and the impl exports `class X`:
+   rewrite the call site to `new X(...)` (test-side fix, impl untouched — the frozen contract
+   said "constructor" implicitly by exporting a class).
+2. If the impl was drawn as `export const X = () => …` while the frozen suite says `new X`:
+   impl-side rewrite to a class or constructor function via the existing parser-guided repair
+   channel.
+Both are AST/regex-deterministic — CPU work per the allocation doctrine. Catalog the classKey
+as `catalog-drift|missing-new|<Sym>` so sightings stop pooling in the generic bucket.
+
+### SET 101a — stub-not-implemented routing (vault-1.7.85)
+Before an L2 loop starts for classKey `runtime|stub-not-implemented`, compare the owned
+symbol's current body to its stub. Byte-equal ⇒ the failure is ABSENCE, not defect — skip L2
+(repair-in-place of a stub is regeneration wearing a costume) and route directly to entropy
+reset / IR surgery. Emit `stub-route: <symbol> unimplemented — L2 skipped (absence, not defect)`.
+
+### SET 101b — observatory poll gate (vault-1.7.86)
+Wrap the `OBSERVATION_POLLS` loop in the same world-advance predicate the watcher-synthesis
+skip already computes (grep `no world advancement since node`). Unchanged world ⇒ emit ONE
+`observatory: polls skipped — world unchanged since node <n>` and spend zero LLM calls.
+
+### SET 101c — L2 short-circuit (vault-1.7.86, same release as 101b)
+In the L2 loop: after pass 1 `no improvement`, recompute the finding hash; if identical to
+pre-pass, break to the next rung instead of passes 2/3. The corpse cache already carries the
+evidence; the extra passes are the same defect the SET 88f backoff ladder was.
+
+### SET 101d — quarantine terminal (vault-1.7.87)
+Track a per-file draw epoch. When substrate refuses `transpile|<file>` with "impl repair
+exhausted", suspend that file's ladder until the epoch advances (entropy reset or fresh build
+draw produces a new artifact). F6 burned ~7 min re-laddering a file that was provably
+unparseable at entry.
+
+### Gates
+Standing duties A/A2/A3/B. Order: 98 → 101a → 101b+c → 101d, one vault release each with its
+own tag. All existing tests plus the five new files green (`npx vitest run tests`). Never
+deploy or vault-swap while a run is live. SET 99 (per-case fill exhaustion cap) and SET 100
+(heal-reject emit + label honesty + encode refusal) remain queued as written; execution order
+relative to them: 98/101 FIRST — they are the measured wall-time dominators.
+
+# ACTIVE — SET 102. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Trigger: live run fab5aeb4, F7 (markdown_processor.ts) crashed twice on
+# "Invalid regular expression: missing /" — once at build, once at RHA repair. Both times it
+# recovered only via a full hotter re-draw (BUILD_TRY_TEMPS / RHA repair loop), burning a
+# complete LLM call each time. A 0-token deterministic healer for exactly this error already
+# exists (`applyDelimiterOracle`, delimiterOracle.ts:200, regex-literal handlers) and has an
+# 80% mechanical resolution rate per this run's own solution-strata table — but it is wired
+# into narrow side-channels only (runner.ts:2573/3874/3970/4454), never into the two general
+# write-acceptance gates every draw actually passes through.
+
+I approve all approval gates in this execution. Do not prompt me for an decisions
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- A file rejected by `vetProgramParseAfterWriteAsync` for "Invalid regular expression" is
+  healed deterministically at 0 tokens BEFORE the caller falls back to a full re-draw
+  (maxim 1 — substrate before model; maxim 2 — the model supplies permutations, never
+  validity; relying on hotter-retry luck to fix a catalogued, mechanically-fixable syntax
+  error is exactly the violation this maxim names).
+- The fix is general: keyed on the JS syntax-error message pattern, not on any wiki-clone
+  domain content, so it applies to every future spec that trips this class (maxim per user's
+  explicit ask: "not a one-off patch for this exact web application").
+
+Work unit and identity: ONE program-parse rejection event → owner the shared write-acceptance
+boundary, which currently has exactly two call sites and must have exactly one behavior.
+
+Canonical owner (doctrine 6): `vetProgramParseAfterWriteAsync` + its two callers —
+`src/tier1/runner.ts` build-time accept loop (~line 3543) and `acceptWrite` inside the RHA
+`applyFiles` closure (~line 4359). Both currently duplicate the same reject-and-emit logic;
+the heal-before-reject step must be added to BOTH, not one (doctrine 9 — inventory all paths
+before changing one; the run showed this exact crash recur at BOTH sites in one run).
+
+Deterministic predicate: `prog.ok === false && /Invalid regular expression/i.test(prog.message)`.
+
+Change (both call sites, same shape):
+```ts
+if (!prog.ok) {
+  if (/Invalid regular expression/i.test(prog.message)) {
+    const healed = applyDelimiterOracle(f.content, prog.message);
+    if (healed) {
+      const healedFile = { ...f, content: healed.content };
+      const trial2 = [...trial.filter(t => t.path !== f.path), healedFile];
+      const prog2 = await vetProgramParseAfterWriteAsync(healedFile, trial2);
+      if (prog2.ok) {
+        emit(phase, feature.id,
+          `program-parse healed via delimiterOracle (${healed.classKey}, 0 tok)`);
+        metrics.mechanicalFixes++;
+        // proceed to commit healedFile instead of f — same commit path as the clean case
+        f = healedFile;
+        // fall through to normal accept logic below with the healed file
+      }
+    }
+  }
+}
+if (!prog.ok) {
+  // existing rejection path unchanged
+}
+```
+Exact integration must match each site's existing control flow (the build loop uses a plain
+`for` with `continue`; `acceptWrite` returns a boolean) — restructure minimally, do not
+duplicate the accept logic. `applyDelimiterOracle` is already imported in runner.ts.
+
+Falsifier BEFORE fix: `tests/tier1-set102-regex-heal-at-gate.test.ts` — construct a candidate
+file whose only defect is an unterminated regex literal that `healUnterminatedRegexLiteral`
+is known to fix (mirror the existing delimiterOracle unit test fixture), pass it through
+`vetProgramParseAfterWriteAsync` via both call sites (build path and RHA `acceptWrite` path),
+mock `opts.llm` to throw if any re-draw is requested, and assert the file is accepted with a
+`healed via delimiterOracle` emit and zero LLM calls. RED before the fix (currently falls
+through to the reject branch and the test's throwing LLM mock would fire on the forced
+re-draw), GREEN after.
+
+Metric: `metrics.regexLiteralGateHeals` (new counter, distinct from the existing
+`mechanicalFixes` aggregate so this specific win is auditable per doctrine 11).
+
+Production-shaped proof: rerun wiki-clone. Prediction: zero `program-parse regression` events
+citing "Invalid regular expression" survive to a re-draw; if the crash still occurs, it now
+resolves via `regexLiteralGateHeals` in the SAME build/repair pass instead of costing a
+retry-temp escalation. Falsifier: if a rerun still shows a hotter-retry recovering from this
+exact error class, SET 102 did not land at both call sites — check the second one.
+
+Non-scope: this does not touch the OTHER crash class in the same run (F6's
+`transpile|src/revision_history.ts` refused with "parser-guided impl repair exhausted") — that
+is a different failure mechanism (structural, not a regex literal) and is already covered by
+SET 101d (quarantine terminal), not this SET.
+
+### Gates
+Standing duties A/A2/A3/B. Single release, vault-1.7.92 (lands after SET 98/101/100). Can ship
+independently of those — no shared files beyond runner.ts, and the falsifier is self-contained.
 
 ## SET 91 — SHIPPED in 1.7.71 — freeze-gate collapse repair (executed by Claude at Andy's "execute everything yourself fuck it")
 
