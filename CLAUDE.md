@@ -10,6 +10,8 @@
 
 **Mandatory output order:** for every nontrivial request, write the `DOCTRINE COMPLIANCE REVIEW` record (DOCTRINE.md §IV) — decision, user outcome, work unit, canonical owner, path inventory, deterministic predicate, failure dispositions, metric equations, causal hypothesis, falsifier, production-shaped proof, terminal certification, release blockers. **Cursor instructions may follow only after `Decision: PASS`.** A failed gate is never silently downgraded to an implementation note; supply the smallest read-only probe or ask the one product question instead.
 
+**CPU/LLM allocation (operational form of maxim 20):** CPU takes deterministic low-complexity work; LLM takes semantic pattern recognition. AST/regex extraction is CPU; idiom/trope/scheme identification on top of it is LLM. Never fold either way silently — folding a CPU task into an LLM prompt burns tokens; folding an LLM task into a CPU regex excises intelligence. See memory `cpu-vs-llm-allocation.md`.
+
 **My eleven earned blind spots (DOCTRINE.md §I):** A source presence read as runtime capability · B one call site patched instead of one owner boundary · C aggregates trusted over members · D labels reasoned from instead of the object · E exceptions that weaken the invariant they bypass · F premature closure on the first plausible cause · G tests shaped like the implementation, not the failure · H invented constants promoted to policy gates · I canonical and derived state drifting · J telemetry accepted as causal proof · K local green counted as closure.
 
 **Final maxim:** nothing is implemented because it is present, repaired because it was changed, valid because it was named, or complete because the loop ended.

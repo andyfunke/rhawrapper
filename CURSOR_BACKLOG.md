@@ -1143,7 +1143,25 @@ show reduced tokens, STOP and re-plan; do not proceed to 95d.
 ---
 
 # ACTIVE — SET 96. Written by Claude, executed by Cursor. Doctrine gate PASSED.
-# Fold the standalone watcher call into the fill draw. Andy, 2026-07-28:
+# 96 SPLITS INTO TWO INDEPENDENT LANDINGS after Andy's CPU/LLM allocation clarification
+# (2026-07-28): "The watcher literally traverses an AST tree and looks for idioms. That is
+# a high intelligence task. if we had it relegated to the CPU earlier, that probably excised
+# the intelligence from the pipeline. But superbuffer construction is very literal. that
+# would be a CPU task."
+#
+# **96a (CPU-only merge) — SHIPS UNCONDITIONALLY.** Merging `synthesizeForDraw`'s CPU work
+# with `assembleSuperbuffer` into one `assembleContext` call is pure win: same processor,
+# same work, done in one pass. The standalone watcher LLM call stays.
+#
+# **96b (LLM fold into candidate 0) — CANARY-GATED.** Folding the watcher's dedicated LLM
+# turn into a fill draw gives the small model TWO intelligence tasks in one prompt
+# (synthesize patterns + write assertion). Under the CPU/LLM allocation principle each
+# intelligence task deserves its own turn. Ship 96b only if a mock benchmark shows
+# candidate-0 acceptance rate stays within 5% of the pre-fold baseline. If acceptance rate
+# degrades, do NOT ship 96b — the token/time saving is not worth diluting the watcher's
+# semantic role.
+#
+# See memory entry `cpu-vs-llm-allocation.md`. Andy, 2026-07-28:
 #   "could we bundle the watcher calculation into an LLM call? … the watcher may even inject
 #    useful entropy into 1 of the 3 loops. One loop is watcher entropy infused 2/3 are fully
 #    decoupled." + "or the superbuffer construction should also execute or be executed by the
@@ -1159,20 +1177,30 @@ DOCTRINE COMPLIANCE REVIEW
 
 Decision: PASS
 
-User outcome:
-- The standalone `watch: state of the union` LLM call disappears from the IR-fill loop.
-- ONE of the K=3 fill candidates ("candidate 1") is "watcher-entropy-infused" — its prompt
-  includes the deterministic digest as inline context, replacing the standalone synthesis.
-  The other K−1 candidates remain fully decoupled (existing behavior).
-- Superbuffer assembly and watcher CPU work merge into ONE "assemble context" task that reads
-  the ledger + artifact exactly once. The task returns `{ pages, union, digest }` together.
-- Wall time per case drops by ~5-6 seconds (the standalone watcher call is gone). Token spend
-  drops by ~1.4k tokens per case (the standalone watcher's ~488→ / ~880← is folded into
-  candidate 1's existing prompt with negligible per-token increase).
-- Doctrine 20 satisfied: narrow the work unit (one call does one thing) and remove irrelevant
-  context (no separate digest handoff). Doctrine 21 satisfied: the union is still advisory —
-  the fill draw's ADOPTION oracle is unchanged (parse + conformance + execution), so the
-  watcher's inline presence in the prompt cannot certify the response.
+User outcome (SPLIT — read both):
+
+**96a — CPU-only merge (unconditional):**
+- Superbuffer assembly and the watcher's CPU-side work (digest computation, artifact read,
+  ledger read) merge into ONE `assembleContext` call that reads the ledger + artifact
+  exactly once. Returns `{ pages, superbufferText, digest, unionText, digestPreamble }`.
+- The standalone watcher LLM call STAYS — it is a semantic intelligence task
+  (idiom/trope/scheme recognition) and belongs on the LLM. Do NOT relegate it to a CPU
+  regex-over-AST — that would excise the intelligence exactly as memory
+  `cpu-vs-llm-allocation.md` warns.
+- Small CPU cleanup win (one ledger traversal instead of two); no wall-time change from the
+  LLM's perspective. The value is architectural clarity, not compute.
+
+**96b — LLM fold into candidate 0 (canary-gated; DO NOT SHIP without acceptance proof):**
+- IF a mock benchmark shows candidate-0 acceptance rate under the fold stays within 5% of
+  the pre-fold baseline, ship: candidate 0 of the K=3 fill ladder receives the digest
+  preamble as prompt context, replacing the standalone watcher call on the IR-fill path.
+  Saves ~5-6 seconds per case × ~50 cases = ~5 min wall time on the 78e36cc1 spec.
+- IF acceptance rate degrades > 5%, DO NOT SHIP. The two-tasks-in-one-prompt dilution has
+  cost more intelligence than the fold saved compute. Roll back to standalone watcher +
+  SET 94's caching-and-skip approach as the compute story.
+- Doctrine 20 satisfied only when the benchmark clears. Doctrine 21 (advice-not-execution)
+  satisfied either way: the fill draw's ADOPTION oracle (parse + conformance + execution)
+  is unchanged.
 
 Work unit and identity:
 - New unit `AssembleContextTask(featureId, stage)` = { superbuffer pages, deterministic
@@ -1352,7 +1380,24 @@ export function assembleContext(opts: AssembleContextOpts): ContextBundle {
 **Acceptance:** `assembleContext` called twice with the same inputs returns byte-identical
 `superbufferText` and `digestPreamble`. Pure.
 
-## 96b — thread `assembleContext` through the five IR-fill call sites
+## 96b-CANARY — thread `assembleContext` through the fill site AND fold the watcher into candidate 0 (measured, not assumed)
+
+### Canary protocol (BEFORE any code change)
+
+Build a mock benchmark harness (`scripts/set96-canary.ts`) that runs `runTier1Job` twice on
+a fixed spec + fixed seed with a deterministic `LlmClient` double that measures per-candidate
+acceptance rate. Run A = pre-fold shape (standalone watcher, candidate 0 gets no preamble).
+Run B = post-fold shape (no standalone watcher, candidate 0 gets the digest preamble).
+
+Report `candidate0.accepted / candidate0.total` for both. If B < A − 5%, DO NOT ship 96b.
+Emit the numbers to stdout and STOP; open a review comment on the change.
+
+If B ≥ A − 5%, proceed with the code changes below and ship 96b as its own release. The
+canary re-runs in CI as `tests/tier1-set96b-canary.test.ts` on every future change to any
+of the five fill call sites, so a future regression that degrades candidate-0 acceptance
+under the fold trips the same guard.
+
+### Code changes (only after the canary clears)
 
 At each of the five sites (fill / fallback fill / born-red surgery / test-rha / case-relay):
 1. Remove the `const union<X> = await synthesizeForDraw('ir', feature.id, ...)` line.
@@ -1426,7 +1471,7 @@ New file `tests/tier1-set96-context-bundle.test.ts`:
   `metrics.watcherStandaloneCalls_on_fill_path === 0`.
 
 ### Gates for SET 96
-Same as SET 92. Order: 92 → 93 → 94 → 96 → 95 (95's LLM-as-transmission changes the prompt
+Same as SET 92. Order: 92 → 93 → 94 → 96a (unconditional) → 96b-CANARY (measure, then ship IF proof) → 95 (95's LLM-as-transmission changes the prompt
 shape further, and 96 stays compatible: candidate 0 splices the preamble INTO the errors[]
 which is orthogonal to hole-only response enforcement). If 96 is not implemented, 94a/94d
 still deliver the compute win via caching rather than folding.
