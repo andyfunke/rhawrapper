@@ -21,6 +21,296 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 
 ---
 
+## SET 91 — SHIPPED in 1.7.71 — freeze-gate collapse repair (executed by Claude at Andy's "execute everything yourself fuck it")
+
+Trigger: live-run 78e36cc1 on v1.7.70 produced 10 planned → **0 frozen** → 0 built → 0 entered
+repair. Root cause: SET 89's gateway defaulted `report.status = rejected` on ANY per-case
+rejection. 5 features died on a single class-anchor case (`AuthService`) or dep-seam case (`uses
+Authentication`) being called `rejected-vacuous`, then the cascade fan-out (`uses X — dependency
+uncovered`) took the rest of the graph with them.
+
+**91a — case-kind-aware certification** (`src/tier1/caseCertification.ts`). New dispositions
+`certified-anchor` and `certified-dep-seam`. `isClassAnchorCase(caseGen, feature)` matches when the
+case name equals an owned export symbol; `isDepSeamCase(caseGen, feature, spec)` matches when
+`kind === 'integration'` or the name starts with `uses ` and resolves to a declared dep. Both
+certify STRUCTURALLY (body references the anchored symbol or the dep import), never behaviorally.
+Both are `provisional: true`. Structural cases live in a frozen suite for build continuity but do
+NOT confer artifact-level certification.
+
+**91b — per-case aggregation** (`src/tier1/frozenSuiteGateway.ts`). `FrozenSuiteStatus` becomes
+`'certified' | 'partial-certified' | 'uncertified' | 'refused'`. Aggregation partitions cases
+into non-provisional certs, provisional certs, and rejected; a suite `certified` iff ≥1
+non-provisional cert AND no structural fault; `partial-certified` iff ≥1 any cert; `refused` iff
+zero cases survive OR a structural fault (shape/syntax/whole-program parse). Rejected cases
+become `droppedCases: DroppedCase[]` with the disclosure reason. **This is the doctrine-4 fix
+that unblocks the F2/F4/F5/F7/F8/F10 shape of failures.**
+
+**91c — infrastructure vs candidate failure** (doctrine 17). `gateInfrastructureUnavailable` now
+routes to a new `infrastructureNotes: string[]` field, NOT to `rejectionReasons`. When it fires
+without a structural fault, status = `uncertified` — the suite freezes and downstream build
+proceeds; only the artifact-level ship gate blocks. Under SET 89 v1 this was `refused` (feature
+lost entirely).
+
+**91d — cascade break** (`src/tier1/runner.ts` — no change needed). Since `commitFrozenSuite` now
+returns `{status: 'accepted'}` for `partial-certified` and `uncertified`, those suites take the
+`return { status: 'frozen' }` path in `fillOneFeature` and never enter `abandonedIds`. The
+"uses X — dependency uncovered" fan-out fires only against genuinely abandoned features. Verified
+by regression test.
+
+**91e — artifact certification tightens** (doctrine 19). `certifyArtifact` now flags every case
+whose name matches an owned export (class-anchor) OR every case with `kind === 'integration'` /
+`uses <dep>` shape as `provisionalCases[]`. Because artifact certification already requires
+`provisionalCases.length === 0`, structural anchors block the ship gate — a suite with only
+anchor/dep-seam cases and no behavioral red cannot certify the artifact. Opening the freeze gate
+is paired with tightening the artifact gate; neither loosens overall safety.
+
+**91g — regression fixture** (`tests/tier1-set91-gateway-regression.test.ts`, 8 tests). Pins all
+five falsifier predictions from the SET 91 compliance review with a class-based `LlmClient` and
+the exact two-feature auth+users shape from 78e36cc1. Anchor case → `certified-anchor`; dep-seam
+→ `certified-dep-seam`; 1 red + 2 vacuous → `certified` with 2 dropped-with-disclosure; only-
+provisional → `partial-certified`; zero certified → `refused`, nothing writes; partial commit
+lands atomically.
+
+**Tests updated**: `tier1-set89-mutation.test.ts` and `tier1-set89-case-cert.test.ts` — two
+existing tests that were CODIFYING the SET 89 defect ("1 legit + 2 vacuous should be REJECTED")
+now assert the SET 91b behavior (status `certified`, vacuous cases dropped-with-disclosure). The
+old assertions were the exact regression semantics.
+
+**Explicit non-scope**: born-red vacuous-after-surgery (F1/F3/F6 in 78e36cc1) — still a defect,
+still tracked as SET 91-adj. Not bundled.
+
+**Falsifier for the live run**: on the exact 78e36cc1 spec, `suitesCertified +
+suitesPartialCertified ≥ 5`. If a rerun reproduces 0/10 frozen, roll back to 1.7.70.
+
+---
+
+# ACTIVE — SET 90. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- Every started action inside the freeze-gate test-rha loop emits ONE terminal disposition,
+  legibly and unambiguously (doctrine 7).
+- Every superbuffer assembly at this site is emitted through the same owner as fill (doctrine 6),
+  including the `superbuffer: assembled (...)` event line and the `superbufferDraws` counter.
+- A ladder that labels itself `try N/K` behaves like N-of-K, or the label changes to say
+  "miser" and the semantics are stated up front (doctrine 12).
+- A case that never received a draw is not reported the same as a case whose draws all failed
+  (doctrine 5). Silent skip is prohibited.
+
+Work unit and identity:
+- Work unit = ONE freeze-gate redraw attempt for ONE case (`(featureId, caseName, attempt)`).
+- Ladder work unit = ONE case's full ladder run (up to K attempts).
+- The identity of a `redrawnAtGate` entry is the case name within a feature within a freeze-gate
+  pass — currently that same `Set` is consulted across passes without a reset, which conflates
+  "already tried this pass" with "already tried this feature ever."
+
+Canonical state and owner:
+- The superbuffer for a freeze-gate redraw MUST be produced by the same helper as fill/repair
+  (`assembleSuperbuffer` + `formatSuperbufferForPrompt`) with the same log-line format and the
+  same counter increment. Currently the fill path emits `assembly.logLine` and increments
+  `superbufferDraws` at runner.ts:1725-1727; the freeze-gate test-rha path (runner.ts:2643)
+  builds inline inside an `errors[]` array and emits/increments neither. That is two owners for
+  one invariant. Fix by extracting `emitSuperbufferAssembly(stage, featureId, assembly)` and
+  routing all three sites through it, so bypass is not possible.
+
+Path inventory:
+- triggers: freeze-gate test-rha per case (runner.ts:2620); the outer freeze pass may enter this
+  block multiple times per feature.
+- writers: `parts.cases` mutation at 2666; `redrawnAtGate.add` at 2621; `sick` re-partition at 2676.
+- readers: subsequent freeze evaluation, subsequent `test-rha` passes in the same feature, the
+  suite conformance check, and the metrics strip (`testRhaDraws`).
+- fallbacks/reconstructions: the case-drop path at 2687-2695 reads the leftover `sick` set and
+  emits `dropped at freeze-gate — sick-red unrepairable` for every case still sick, INCLUDING
+  cases that were never attempted this pass — this is the primary silent-skip path.
+
+Deterministic predicate (per attempt, in order):
+1. `caseHit = caseForFailure(target.caseName)` — if undefined, emit `skipped — no case handle
+   (target=<name>)` and terminate this case with disposition `skipped-no-handle`.
+2. `redrawnAtGate.has(caseHit.name)` — if true, emit `skipped — already redrawn this pass
+   (case="<name>")` and terminate with `skipped-already-redrawn`.
+3. `runLlmAction(...)` — on throw, emit `test-rha: draw threw (try N/K, t=<temp>) — <error
+   message ≤200 chars>` and terminate this attempt with `attempt-threw`; continue to next attempt.
+4. `acceptCaseBody(body)` and `body.trim() !== ''` — on false, emit `test-rha: draft rejected
+   (try N/K) — <reason: empty | vacuous | fails-body-conformance>` and terminate this attempt
+   with `attempt-rejected`; continue.
+5. On accept: emit BOTH `test-rha: draft accepted (try N/K, t=<temp>)` AND, after the
+   re-measurement, one of `test-rha: case "<name>" cleared` OR `test-rha: case "<name>" still
+   sick — continuing ladder`. Terminate the attempt with `attempt-accepted-cleared`
+   or `attempt-accepted-still-sick`.
+6. Ladder exhaustion (K attempts, none cleared) → `test-rha: case "<name>" exhausted after K
+   attempts` with disposition `case-exhausted`; this case joins the drop set.
+- Words "valid", "applicable", "material" do not appear in the predicate — every branch is
+  either a specific test (`typeof`, `Set.has`, `boolean`, `string.length > 0`) or a caught
+  exception.
+
+Failure dispositions:
+- Per attempt: `attempt-threw` | `attempt-rejected` | `attempt-accepted-cleared` |
+  `attempt-accepted-still-sick`.
+- Per case: `case-cleared` | `case-exhausted` | `skipped-no-handle` | `skipped-already-redrawn`
+  | `case-dropped-unrepairable` (this last only after `case-exhausted` — never as a first
+  disposition).
+- Every case-level disposition is emitted before the outer `problems.push(...)`, and the drop
+  loop at 2687-2695 reads a `caseDisposition: Map<caseName, disposition>` — a case with any
+  disposition other than `case-exhausted` MUST NOT be pushed as "sick-red unrepairable."
+
+Metrics and conservation equations:
+- Add: `testRhaAttempts` (was `testRhaDraws`, keep the name for continuity) — total attempts.
+  `testRhaDrawThrew`, `testRhaDraftRejected`, `testRhaDraftAcceptedCleared`,
+  `testRhaDraftAcceptedStillSick`, `testRhaSkippedNoHandle`, `testRhaSkippedAlreadyRedrawn`,
+  `testRhaCaseExhausted`, `testRhaSuperbufferAssemblies`.
+- Conservation equation (test-rha assertion): `attempts = drawThrew + draftRejected +
+  draftAcceptedCleared + draftAcceptedStillSick`.
+- Case-level equation: `cases-entered = cleared + exhausted + skippedNoHandle +
+  skippedAlreadyRedrawn`.
+- Owner-invariant equation: `testRhaSuperbufferAssemblies = number of "superbuffer: assembled"
+  lines emitted at test-rha stage`. The conformance test asserts equality by counting log lines
+  from a mock run.
+
+Causal hypothesis:
+- Silent branches at this site are the operative cause of the reported symptom
+  ("no superbuffer, weren't invoked 3 times"). The four sources are: (a) inline superbuffer
+  assembly bypasses the owner, so no `assembled` line and no counter increment; (b) the
+  `try N/K` label only fires after full-pipeline acceptance, so a reader cannot distinguish
+  "attempt 1 succeeded" from "attempts 2,3 never ran"; (c) `catch { /* ... */ }` at 2678
+  swallows the LLM error without a line; (d) `redrawnAtGate.has` gate and undefined `caseHit`
+  each drop a case with no explanation, then the outer drop loop pushes it as "unrepairable"
+  which is a semantic lie for "never tried."
+
+Falsifier:
+- Predicted post-fix observations on a mock run that (i) supplies a `caseForFailure` name that
+  will not resolve, (ii) throws on the second attempt, (iii) accepts on the third:
+  the log contains exactly one `skipped — no case handle` line for case (i);
+  the log contains exactly one `draw threw` line naming the exception message for (ii);
+  the log contains `draft accepted (try 3/3, t=1)` followed by `case "<name>" cleared` for
+  (iii); `testRhaAttempts === 3`, `testRhaDrawThrew === 1`, `testRhaDraftAcceptedCleared === 1`,
+  `testRhaSkippedNoHandle === 1`, and the log contains `superbuffer: assembled (...) stage=fill
+  for "test-rha:..."` exactly once per attempt that actually reached the LLM (i.e., 2 times,
+  because the skip and the throw pathway both assemble before the call, but the skip terminates
+  before assembly — fix predicts exactly 2 assemblies here; if it emits 3 the owner is wrong).
+- Fix insufficiency: any log line that reads `dropped at freeze-gate — sick-red unrepairable`
+  for a case whose disposition was `skipped-no-handle` or `skipped-already-redrawn` proves the
+  fix insufficient.
+
+Production-shaped proof:
+- CLASS-based LLM double (doctrine 15) that uses `this` in `fixTestCases` — proves the
+  extracted receiver rule from SET 88e is respected at this call site too.
+- Node runtime + bundled-context assertions: rerun `check-web-boot` after the runner change.
+- Mutation test: delete each new `emit(...)` line one at a time and assert its corresponding
+  acceptance test fails. This is the guarantee doctrine 15 requires — the test could have
+  failed for the original silent-behavior reason.
+
+Terminal certification:
+- The test-rha block terminates a feature's freeze-gate pass. Certification for THIS scope:
+  for every case that entered the test-rha selection at line 2618, `caseDisposition` has an
+  entry and the log has the matching disposition line. The outer freeze then re-runs its own
+  gate; that certification is unchanged. Uncertified state (a case with no disposition) is a
+  runtime assertion failure at test-rha exit, surfaced through the run's `problems` array so
+  it propagates to UI, export, and the run record.
+
+Release blockers:
+- Any `catch (` in this block without an `emit(...)` line inside the same block.
+- Any `problems.push(... sick-red unrepairable ...)` reached from a case whose disposition is
+  not `case-exhausted`.
+- Any test-rha LLM call site whose superbuffer is not built through
+  `emitSuperbufferAssembly(...)`.
+- Any log-line mismatch with the conservation equations above.
+
+---
+
+Executable instructions (Cursor):
+
+## 90a — one owner for superbuffer assembly at test-rha (doctrine 6)
+
+Extract `emitSuperbufferAssembly(stage: 'ir'|'rha', featureId, assembly)` in `src/tier1/runner.ts`
+that (i) emits `assembly.logLine` on `emit(stage, featureId, ...)`, (ii) increments
+`metrics.superbufferDraws` and the new `metrics.testRhaSuperbufferAssemblies` when the stage
+context is test-rha, (iii) returns `formatSuperbufferForPrompt(assembly)`. Replace the inline
+call at runner.ts:2643 with `emitSuperbufferAssembly('ir', feature.id, assembleSuperbuffer({...}))`.
+Also route the two other current sites (runner.ts:1725-1727 fill, runner.ts:4619-4621 RHA repair)
+through the same helper so bypass is not possible. **Acceptance:** grep for
+`formatSuperbufferForPrompt(assembleSuperbuffer` returns exactly one hit (inside the helper).
+
+## 90b — legible per-attempt outcomes (doctrine 7)
+
+Replace the `try { ... } catch { /* draw failed */ }` block at runner.ts:2622-2679 with a
+structured per-attempt path that emits one of `test-rha: draw threw (try N/K, t=<temp>) —
+<message>`, `test-rha: draft rejected (try N/K) — <reason>`, or the pair
+`test-rha: draft accepted (try N/K, t=<temp>)` + `test-rha: case "<name>"
+{cleared|still sick — continuing ladder}`. Increment the paired counter for each disposition.
+Preserve the `break;` on `cleared`. **Acceptance:** a mock run where the LLM throws on
+attempt 2 and accepts on attempt 3 produces exactly the four expected lines in order.
+
+## 90c — no silent skip (doctrine 5, doctrine 7)
+
+Before the `if (caseHit && !redrawnAtGate.has(caseHit.name))` gate at runner.ts:2620, evaluate
+each precondition explicitly and emit a `skipped — <reason>` line before continuing. Populate
+`caseDisposition: Map<caseName, disposition>` for every case that enters the test-rha
+selection at 2618. **Acceptance:** for a run where `caseForFailure` returns undefined for
+one case, the log carries `test-rha: case "<name>" skipped — no case handle` and the drop
+loop DOES NOT push that case as "sick-red unrepairable."
+
+## 90d — honest ladder label (doctrine 12)
+
+Emit `test-rha: miser ladder [K=<PERMUTATION_TEMPS.length>] (stops on first cleared redraw)`
+once, before the per-case loop begins. Keep `try N/K` on the per-attempt lines. **Acceptance:**
+the label appears once per test-rha invocation and the run report unit test asserts its
+presence.
+
+## 90e — the `redrawnAtGate` set is per pass, not per lifetime (doctrine 12)
+
+Rename `redrawnAtGate` to `redrawnThisPass` and reset it at each entry to the freeze-gate
+pass loop. If the run's design intent is per-lifetime, keep the name `redrawnEver` and add
+a separate `redrawnThisPass`. The skip disposition names the correct one. **Acceptance:**
+a mock run with two freeze-gate passes on the same feature exercises the correct set on
+each pass.
+
+## 90f — conservation-of-evidence test (doctrine 7, doctrine 11)
+
+New test file `tests/set90-testrha-conservation.test.ts`. It runs `runTier1Job` with a
+class-based `LlmClient` double and asserts, on the terminal run record:
+
+```
+metrics.testRhaAttempts ===
+  metrics.testRhaDrawThrew + metrics.testRhaDraftRejected +
+  metrics.testRhaDraftAcceptedCleared + metrics.testRhaDraftAcceptedStillSick
+```
+
+and
+
+```
+casesEnteredTestRha ===
+  metrics.testRhaCaseCleared + metrics.testRhaCaseExhausted +
+  metrics.testRhaSkippedNoHandle + metrics.testRhaSkippedAlreadyRedrawn
+```
+
+Also asserts `metrics.testRhaSuperbufferAssemblies` equals the number of `superbuffer:
+assembled` log lines whose message contains `test-rha` context. This test is the terminal
+certification for SET 90.
+
+## 90g — mutation coverage of the new emits (doctrine 15)
+
+New test file `tests/set90-testrha-mutation.test.ts`. Uses a fixture harness that runs the
+mock scenario, then re-runs it after deleting one specific `emit(...)` line at a time
+(monkey-patched via a wrapper), and asserts a designated conservation-test assertion fails
+for that mutation. Covers all six new emit sites (four per-attempt dispositions, two skips).
+If mutation-test tooling is not present, replicate the mechanism inline with an `emit`
+wrapper that suppresses the target line.
+
+### Gates for SET 90
+`npx tsc --noEmit` clean; `npx tsc -p tsconfig.web.json --noEmit` clean; `npx vitest run tests`
+all green including the new 90f and 90g tests; `npx vite build --config vite.tier1.config.ts`
+REQUIRED (touches `src/tier1`); `npm run build:web` ends `check-web-boot OK`; bump
+`extension/manifest.json`; standing duties A/A2/A3/B. **Never deploy or vault-swap while
+`tier1:live.running` is true.** Order: 90a → 90b → 90c → 90d → 90e → 90f → 90g.
+
+---
+
+
+---
+
 # SUPERSEDED — SET 89 (a–h). Replaced 2026-07-28L by the SET 89 REPLACEMENT below.
 # The original 89a–h contained correct diagnoses of the wikiclone regression but its remedies were
 # scattered (`vacuous-inverse`, per-site pairing regex, panel reconciliations) and would have

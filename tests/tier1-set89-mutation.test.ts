@@ -104,13 +104,21 @@ describe('SET 89 §13.4a — reverting to `red >= 1` acceptance breaks certifica
       parts, runSuite: makeEvalSuiteRunner(),
       stubs: stubArtifact(spec(f)),
     });
-    expect(report.status).toBe('rejected');
+    // SET 91b — per-case aggregation: 1 non-provisional certified case +
+    // 2 rejected cases → suite is `certified` (not `refused`), and the two
+    // vacuous cases appear in `droppedCases` with disclosure. Under the
+    // pre-91 rule the suite was refused entirely, which is the exact
+    // regression that killed 78e36cc1 (0/10 features frozen).
+    expect(report.status).toBe('certified');
     const dispositions = report.cases.map(c => c.disposition);
     expect(dispositions).toContain('rejected-vacuous');
-    // At least the two vacuous cases must be rejected — under the OLD
-    // rule none would be, because the one red carried them.
     expect(dispositions.filter(d => d === 'rejected-vacuous').length)
       .toBeGreaterThanOrEqual(2);
+    // Dropped-with-disclosure carries the two vacuous cases; the load-bearing
+    // legit-red case is not in the drop set.
+    expect(report.droppedCases.length).toBeGreaterThanOrEqual(2);
+    expect(report.droppedCases.map(d => d.caseName)).toEqual(
+      expect.arrayContaining(['vacuous one', 'vacuous two']));
   });
 });
 

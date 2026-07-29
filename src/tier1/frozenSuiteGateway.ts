@@ -47,7 +47,34 @@ import {
 } from './defectRegistry';
 import { classifyFailure } from './substrate';
 
-export type FrozenSuiteStatus = 'certified' | 'rejected';
+/**
+ * SET 91b — status is no longer binary. A suite may:
+ *   `certified`         — ≥1 non-provisional certified case, other rejected
+ *                         cases dropped-with-disclosure. Contributes to the
+ *                         artifact-level ship gate.
+ *   `partial-certified` — only provisional cases certified (structural
+ *                         anchor / dep-seam). Suite freezes so downstream
+ *                         features can proceed; blocks ship gate.
+ *   `uncertified`       — gate infrastructure was unavailable. Suite freezes
+ *                         (fail-open execution) but is NOT certified. Blocks
+ *                         ship gate (doctrine 17).
+ *   `refused`           — structural fault in the suite itself, OR zero
+ *                         cases survived. Suite does NOT freeze.
+ * Only `refused` triggers dependency cascade in downstream features
+ * (`uses X — dependency uncovered`). See SET 91d.
+ */
+export type FrozenSuiteStatus =
+  | 'certified'
+  | 'partial-certified'
+  | 'uncertified'
+  | 'refused';
+
+/** SET 91b — a case that was dropped from a per-case aggregation. */
+export interface DroppedCase {
+  caseName: string;
+  disposition: CaseCertification['disposition'];
+  reason: string;
+}
 
 export interface FrozenSuiteReport {
   status: FrozenSuiteStatus;
@@ -68,8 +95,15 @@ export interface FrozenSuiteReport {
   /**
    * Present when the report is a rejection: the ordered list of named reasons.
    * Never contains the word "red" as a disposition (the taxonomy is closed).
+   * SET 91c — infrastructure-unavailable messages live on `infrastructureNotes`
+   * instead, so infrastructure failure does not masquerade as a candidate
+   * rejection.
    */
   rejectionReasons: string[];
+  /** SET 91c — infrastructure diagnostics (parse probe / CSP / EvalError). */
+  infrastructureNotes: string[];
+  /** SET 91b — cases dropped by per-case aggregation, with disclosure text. */
+  droppedCases: DroppedCase[];
   /** The rendered suite content that certification evaluated (may be discarded). */
   suiteContent: string;
 }
@@ -159,28 +193,68 @@ export async function certifyFrozenSuite(
     }
   }
 
-  // 6) Consolidated acceptance predicate.
+  // 6) SET 91b/c — per-case aggregation. Structural suite faults (shape,
+  //    syntax, whole-program parse) refuse the suite outright — those are
+  //    "this suite cannot exist as a program." Case-level rejections are
+  //    partitioned into dropped-with-disclosure; case-level certifications
+  //    determine whether we're `certified` (has non-provisional), only
+  //    `partial-certified` (only structural anchors/dep-seams), or `refused`
+  //    (zero cases certified). Gate infrastructure failure yields
+  //    `uncertified`, not `refused` — the suite freezes but does not certify.
   const rejectionReasons: string[] = [];
+  const infrastructureNotes: string[] = [];
+
+  const structuralFault = shape.length > 0 || !!syn || !!programParse;
   if (shape.length) {
     for (const s of shape) rejectionReasons.push(`suite shape: ${s}`);
   }
   if (syn) rejectionReasons.push(`suite syntax: ${syn.split('\n')[0]!.slice(0, 160)}`);
   if (programParse) rejectionReasons.push(`program parse: ${programParse.split('\n')[0]!.slice(0, 160)}`);
-  const rejectedCases = caseCerts.filter(c => c.disposition.startsWith('rejected'));
-  for (const c of rejectedCases) {
-    rejectionReasons.push(`case "${c.caseName}": ${c.disposition} — ${c.reason}`);
-  }
+
   // A suite with canonical parts must have ≥1 case. Bypassed suites (fixture
   // fallback) have no canonical parts and are exempt from this rule.
   if (!bypassCaseCertification && caseCerts.length === 0) {
     rejectionReasons.push('suite has no cases');
   }
+
+  const nonProvisionalCerts = caseCerts.filter(c =>
+    (c.disposition === 'certified-behavior-red'
+      || c.disposition === 'certified-licensed-throw')
+    && !c.provisional);
+  const provisionalCerts = caseCerts.filter(c =>
+    c.disposition === 'certified-anchor'
+    || c.disposition === 'certified-dep-seam'
+    || c.provisional);
+  const rejectedCases = caseCerts.filter(c => c.disposition.startsWith('rejected'));
+  const droppedCases: DroppedCase[] = rejectedCases.map(c => ({
+    caseName: c.caseName,
+    disposition: c.disposition,
+    reason: c.reason,
+  }));
+
   if (gateInfrastructureUnavailable) {
-    // Fail-open execution is not fail-open certification (SET 40a rule).
-    rejectionReasons.push('gate infrastructure unavailable — parse probe could not run');
+    // Doctrine 17 — infrastructure failure IS NOT candidate failure. It goes
+    // on its own diagnostic list; the suite is `uncertified` not `refused`.
+    infrastructureNotes.push('parse probe could not run — gate infrastructure unavailable');
   }
 
-  const status: FrozenSuiteStatus = rejectionReasons.length === 0 ? 'certified' : 'rejected';
+  let status: FrozenSuiteStatus;
+  if (structuralFault || (!bypassCaseCertification && caseCerts.length === 0)) {
+    status = 'refused';
+  } else if (gateInfrastructureUnavailable) {
+    status = 'uncertified';
+  } else if (nonProvisionalCerts.length >= 1) {
+    status = 'certified';
+  } else if (provisionalCerts.length >= 1) {
+    status = 'partial-certified';
+  } else if (bypassCaseCertification) {
+    // Fixture-fallback path: no cases to certify, no infrastructure fault, no
+    // structural fault. This is legacy behavior and remains certified for
+    // continuity, matching pre-SET-91 semantics for that path.
+    status = 'certified';
+  } else {
+    status = 'refused';
+  }
 
   return {
     status,
@@ -192,6 +266,8 @@ export async function certifyFrozenSuite(
     programParseError: programParse,
     gateInfrastructureUnavailable,
     rejectionReasons,
+    infrastructureNotes,
+    droppedCases,
     suiteContent: wired,
   };
 }
@@ -251,8 +327,12 @@ export async function commitFrozenSuite(
   }
   try {
     const report = await certifyFrozenSuite(opts);
-    if (report.status === 'rejected') {
-      // Zero writes on rejection — the incumbent stays byte-identical.
+    // SET 91b — `refused` is the only non-landing status. `certified`,
+    // `partial-certified`, and `uncertified` all commit atomically; the
+    // status distinction propagates to the run report and the artifact
+    // ship gate (see certifyArtifact), NOT to whether bytes land here.
+    if (report.status === 'refused') {
+      // Zero writes on refusal — the incumbent stays byte-identical.
       opts.onRejection?.(report);
       if (ledger && actionId) {
         ledger.finishAction({
@@ -427,6 +507,12 @@ export async function certifyArtifact(
           `${feature.id}: frozen suite bytes disagree with canonical IRParts reassembly`,
         );
       }
+      const ownedSymbols = new Set(feature.exports.map(e => e.symbol));
+      const depNames = new Set(
+        feature.deps
+          .map(id => spec.features.find(f => f.id === id)?.name)
+          .filter((n): n is string => !!n),
+      );
       for (const c of parts.cases) {
         // Shape-only anchors remain provisional and block artifact certification.
         if (/expect\s*\(\s*\(\s*\)\s*=>/.test(c.body) && /\.not\.toThrow\s*\(\s*\)/.test(c.body)
@@ -434,6 +520,20 @@ export async function certifyArtifact(
           provisionalCases.push(`${feature.id}:${c.name}`);
           unresolved.push(
             `${feature.id}: case "${c.name}" is provisional (shape-only anchor)`,
+          );
+          continue;
+        }
+        // SET 91e — class-anchor and dep-seam cases are structural certifications
+        // (provisional under SET 91a). They anchor the suite for build continuity
+        // but do NOT confer artifact-level certification; doctrine 19.
+        const isAnchor = ownedSymbols.has(c.name);
+        const depSeamName = /^uses\s+(.+)$/.exec(c.name)?.[1]?.trim();
+        const isDepSeam = c.kind === 'integration'
+          || (!!depSeamName && depNames.has(depSeamName));
+        if (isAnchor || isDepSeam) {
+          provisionalCases.push(`${feature.id}:${c.name}`);
+          unresolved.push(
+            `${feature.id}: case "${c.name}" is provisional (${isAnchor ? 'class-anchor' : 'dep-seam'})`,
           );
         }
       }

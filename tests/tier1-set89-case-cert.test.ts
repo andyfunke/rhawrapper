@@ -500,7 +500,12 @@ describe('SET 89 · frozen suite gateway (certifyFrozenSuite + commitFrozenSuite
     expect(state.irPartsByFeature.get('F1')).toBeDefined();
   });
 
-  it('rejects `1/3 red with two vacuous siblings` — the vacuous cases prevent suite certification', async () => {
+  it('SET 91b — `1/3 red with two vacuous siblings` CERTIFIES with the two vacuous cases dropped-with-disclosure', async () => {
+    // Historical (pre-91) shape: any rejected case → whole suite refused. That
+    // was the operative cause of the 78e36cc1 collapse (0/10 features frozen).
+    // Under SET 91b the load-bearing red case carries the suite, and the two
+    // vacuous cases move into `droppedCases` with disclosure. The suite still
+    // freezes atomically and downstream build proceeds.
     const s = spec();
     const parts = {
       imports: [{ from: 'src/formatter', symbols: ['format'] }],
@@ -521,12 +526,17 @@ describe('SET 89 · frozen suite gateway (certifyFrozenSuite + commitFrozenSuite
       runSuite,
       stubs: stubArtifact(s),
     });
-    expect(commit.status).toBe('rejected');
-    // Conservation: the incumbent (empty) is byte-identical.
-    expect(state.frozenTests).toHaveLength(0);
-    // The rejection names every non-certified case.
-    const rejected = commit.report.cases.filter(c => c.disposition.startsWith('rejected'));
-    expect(rejected.length).toBeGreaterThanOrEqual(2);
+    expect(commit.status).toBe('accepted');
+    expect(commit.report.status).toBe('certified');
+    // All three representations moved atomically.
+    expect(state.frozenTests).toHaveLength(1);
+    expect(state.frozenByFeature.has('F1')).toBe(true);
+    expect(state.irPartsByFeature.has('F1')).toBe(true);
+    // The two vacuous cases are named in droppedCases; the load-bearing case
+    // is NOT.
+    const dropped = commit.report.droppedCases.map(d => d.caseName);
+    expect(dropped).toEqual(expect.arrayContaining(['vac 1', 'vac 2']));
+    expect(dropped).not.toContain('formats hi');
   });
 
   it('late re-freeze that INJECTS a parse defect keeps the incumbent byte-identical', async () => {

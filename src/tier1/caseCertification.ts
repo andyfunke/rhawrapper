@@ -41,6 +41,16 @@ import { licenseChainFor } from './judgment';
 export type CaseCertificationDisposition =
   | 'certified-behavior-red'
   | 'certified-licensed-throw'
+  /**
+   * SET 91a — structural certifications. `certified-anchor` proves the class
+   * export exists and is referenced; `certified-dep-seam` proves the import
+   * wiring for a declared dependency resolves. Both are `provisional: true`
+   * (they anchor the suite for build continuity without asserting behavior).
+   * A suite whose ONLY certified case is provisional is `partial-certified`,
+   * not `certified` — see FrozenSuiteStatus.
+   */
+  | 'certified-anchor'
+  | 'certified-dep-seam'
   | 'rejected-vacuous'
   | 'rejected-unlicensed-throw'
   | 'rejected-stub-derived'
@@ -241,6 +251,83 @@ export function isStubDerivedLiteral(
 }
 
 // ---------------------------------------------------------------------------
+// SET 91a — case-kind detection for structural certifications.
+// ---------------------------------------------------------------------------
+
+/**
+ * A case is a CLASS-ANCHOR when its name equals one of the feature's owned
+ * export symbols. The planner injects these deterministically (see
+ * `injectClassAnchor` in planSuite.ts). Structurally, they prove the export
+ * exists — they need not assert behavior.
+ */
+export function isClassAnchorCase(
+  caseGen: Pick<IRCaseGen, 'name'>,
+  feature: FeatureNode,
+): boolean {
+  const owned = new Set(feature.exports.map(e => e.symbol));
+  return owned.has(caseGen.name);
+}
+
+/**
+ * A case is a DEP-SEAM when it tests import wiring for a declared dependency.
+ * The planner emits these with `kind: 'integration'` and names them
+ * `uses <dep-name>`. Structurally, they prove the import chain resolves —
+ * they need not assert behavior.
+ */
+export function isDepSeamCase(
+  caseGen: Pick<IRCaseGen, 'name' | 'kind'>,
+  feature: FeatureNode,
+  spec: FeatureSpec,
+): boolean {
+  if (caseGen.kind === 'integration') return true;
+  if (!/^uses\s+/.test(caseGen.name)) return false;
+  // Sanity: the name should match at least one declared dependency's name.
+  const depNames = new Set(
+    feature.deps
+      .map(id => spec.features.find(f => f.id === id)?.name)
+      .filter((n): n is string => !!n),
+  );
+  const target = caseGen.name.replace(/^uses\s+/, '').trim();
+  return depNames.has(target);
+}
+
+/**
+ * Structural check for anchor cases — the body must (a) parse (already
+ * enforced by conformance upstream), (b) reference the anchored symbol at
+ * least once. That's it: absence-of-implementation is not a defect for a
+ * type-existence anchor.
+ */
+function anchorBodyReferencesSymbol(body: string, symbol: string): boolean {
+  const stripped = stripStringsAndComments(body);
+  const re = new RegExp(`(?<![\\w$])${escapeRegex(symbol)}(?![\\w$])`);
+  return re.test(stripped);
+}
+
+/**
+ * Structural check for dep-seam cases — the body must (a) parse, (b)
+ * reference the dependency in some form. Because dep-seam bodies vary
+ * widely (import assertion, symbol reference, mock verification), we accept
+ * any reference to a symbol declared by the dependency's exports OR the
+ * literal dependency name.
+ */
+function depSeamBodyReferencesDep(
+  body: string,
+  dep: FeatureNode,
+): boolean {
+  const stripped = stripStringsAndComments(body);
+  if (stripped.includes(dep.name)) return true;
+  for (const ex of dep.exports) {
+    const re = new RegExp(`(?<![\\w$])${escapeRegex(ex.symbol)}(?![\\w$])`);
+    if (re.test(stripped)) return true;
+  }
+  return false;
+}
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// ---------------------------------------------------------------------------
 // Certification coordinator.
 // ---------------------------------------------------------------------------
 
@@ -360,6 +447,46 @@ export async function certifyCaseAgainstStubs(
   }
   base.attributedToCase = true;
 
+  // 9a) SET 91a — STRUCTURAL certifications. Class-anchors prove the export
+  //     exists; dep-seams prove the import wiring resolves. Neither asserts
+  //     behavior, and calling them "vacuous" was the operative cause of the
+  //     78e36cc1 collapse (5 of 10 features died on a single anchor/seam
+  //     case that had no `expect(...)` in the current sense).
+  //     These certifications are `provisional: true` — they may live in a
+  //     frozen suite for build continuity, but they do NOT confer artifact
+  //     certification. See FrozenSuiteStatus + certifyArtifact.
+  if (isClassAnchorCase(caseGen, feature)) {
+    if (!anchorBodyReferencesSymbol(canonicalBody, caseGen.name)) {
+      return {
+        ...base,
+        disposition: 'rejected-vacuous',
+        reason: `class-anchor body does not reference the anchored symbol "${caseGen.name}"`,
+      };
+    }
+    return {
+      ...base,
+      disposition: 'certified-anchor',
+      provisional: true,
+      reason: `structural anchor for exported symbol "${caseGen.name}"`,
+    };
+  }
+  if (isDepSeamCase(caseGen, feature, spec)) {
+    // Find the referenced dep — if we can't identify one, fall through to
+    // the behavioral path so we don't silently promote a mislabeled case.
+    const target = caseGen.name.replace(/^uses\s+/, '').trim();
+    const dep = spec.features.find(f => f.name === target)
+      ?? spec.features.find(f => feature.deps.includes(f.id));
+    if (dep && depSeamBodyReferencesDep(canonicalBody, dep)) {
+      return {
+        ...base,
+        disposition: 'certified-dep-seam',
+        provisional: true,
+        reason: `structural dep-seam for dependency "${dep.name}"`,
+      };
+    }
+    // Falls through to behavioral certification below.
+  }
+
   // 9) Throw-expecting cases get the licensing pass.
   const ta = analyzeThrowExpectation(canonicalBody);
   if (ta.hasThrowAssertion) {
@@ -435,12 +562,15 @@ export function isFrozenEligible(cert: CaseCertification): boolean {
 
 /**
  * True when the certification confers ANY frozen status (provisional or
- * behavioral). Provisional anchors may live in a frozen suite for dependency
- * continuity, but must never confer artifact-level certification.
+ * behavioral). Provisional anchors and dep-seams may live in a frozen suite
+ * for dependency continuity, but must never confer artifact-level
+ * certification. See SET 91b.
  */
 export function isProvisionallyFrozenEligible(cert: CaseCertification): boolean {
   return (
     cert.disposition === 'certified-behavior-red'
     || cert.disposition === 'certified-licensed-throw'
+    || cert.disposition === 'certified-anchor'
+    || cert.disposition === 'certified-dep-seam'
   );
 }
