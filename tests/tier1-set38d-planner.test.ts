@@ -128,4 +128,21 @@ describe('SET 38d planner bypass tripwire (no false alarms)', () => {
     expect(matchTemplate(cases[0]!, ['roundtrip'])?.family).toBe('roundtrip');
     expect(formatPlannerBypass(n)).toBe(`planner bypass: ${n} matching templates unused`);
   });
+
+  it('refuses a family template when the export signature is incompatible', () => {
+    const planned: PlannedCase = {
+      name: 'round-trip identity',
+      kind: 'edge',
+      license: 'round-trip identity',
+      source: 'edge',
+      symbol: 'encodeId',
+      cladeFamily: 'roundtrip',
+      signature: {
+        name: 'encodeId',
+        params: [{ name: 'n', type: 'number' }],
+        returnType: 'string',
+      },
+    };
+    expect(matchTemplate(planned, [planned.license])).toBeNull();
+  });
 });

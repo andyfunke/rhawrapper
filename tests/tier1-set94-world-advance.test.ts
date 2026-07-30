@@ -43,7 +43,7 @@ class WorldAwareLlm {
 }
 
 describe('SET 94d — watcher world advancement', () => {
-  it('uses a receiver-dependent class double and skips failed-world re-synthesis', async () => {
+  it('uses a receiver-dependent class double and refreshes every synthesis', async () => {
     const llm = new WorldAwareLlm();
     const result = await runTier1Job({
       prompt: 'adder',
@@ -51,8 +51,8 @@ describe('SET 94d — watcher world advancement', () => {
       runSuite: makeEvalSuiteRunner(),
     });
 
-    expect(result.metrics.watcherWorldStaleSkips).toBeGreaterThan(0);
-    expect(llm.calls).toBeLessThan(result.metrics.watcherSyntheses);
-    expect(result.log.some(e => /skipped — no world advancement since node/.test(e.message))).toBe(true);
+    expect(result.metrics.watcherWorldStaleSkips).toBe(0);
+    expect(llm.calls).toBe(result.metrics.watcherSyntheses);
+    expect(result.log.some(e => /skipped — no world advancement since node/.test(e.message))).toBe(false);
   });
 });

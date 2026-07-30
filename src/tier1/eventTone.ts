@@ -53,7 +53,7 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'test-rha-fix': 'green',
   'test-rha-redraw': 'yellow',
   'test-rha-sick': 'friction',
-  'test-rha-drop': 'dim',
+  'test-rha-drop': 'red',
   // SET 70 — end-of-run case-relay.
   'case-reenqueued': 'friction',
   'case-recovered': 'green',
@@ -63,8 +63,8 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'l2-win': 'green',
   'l2-loop': 'yellow',
   'l2-miss': 'friction',
-  'corpse-rejected': 'friction',
-  'metasb-refused': 'friction',
+  'corpse-rejected': 'red',
+  'metasb-refused': 'red',
 
   // YELLOW — operational
   'llm-call': 'yellow',
@@ -108,9 +108,9 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'build-feature': 'yellow',
 
   // FRICTION — setback absorbed, fight continues (SET 42g)
-  'rejected-draw': 'friction',
-  'program-parse-rejection': 'friction',
-  'vet-rejection': 'friction',
+  'rejected-draw': 'red',
+  'program-parse-rejection': 'red',
+  'vet-rejection': 'red',
   'partial-passing': 'friction',
   'incumbent-kept': 'friction',
   'skip-no-track': 'friction',
@@ -146,7 +146,7 @@ export const EVENT_KIND_TONES: Record<string, EventTone> = {
   'provenance': 'dim',
   'spec-hash': 'dim',
   'evidence': 'dim',
-  'substrate-refused': 'dim',
+  'substrate-refused': 'red',
   'substrate-no-handler': 'dim',
   'cataloged-honest': 'dim',
   'partially-deferred': 'dim',
@@ -250,14 +250,16 @@ export function classifyEventKind(input: {
   // Must precede the generic permutation-select matcher.
   if (/^permutation-select: .*picked .*\(0\/\d+ (?:passing|healed|redrawn)\)/.test(m)) return 'partial-passing';
   if (/^permutation-select:/.test(m)) return 'permutation-select';
+  if (/^node failure:/.test(m)) return 'partial-passing';
   if (/^fill batch|^fallback batch|^batch \d+:/i.test(m) || /fill targets:/.test(m)) return 'fill-batch';
   if (/^repair pass\b/i.test(m)) return 'repair-pass';
   if (/^plan:/.test(m)) return 'plan';
-  if (/^templated /.test(m)) return 'templated';
+  if (/^templated /.test(m)) return 'filled';
   if (/^replan \(substrate-anchored\)/.test(m)) return 'replan';
   if (/^metaloop /.test(m)) return 'metaloop';
   if (/^concept /.test(m) || /concept page|concept draw/i.test(m)) return 'concept-draw';
   if (/^LLM |^llm /i.test(m) || /still generating/.test(m)) return 'llm-call';
+  if (/\b(rejected|rejection|refused|refusal)\b/i.test(m)) return 'rejected-draw';
   if (/escalating entropy|entropy reset|fresh draw/i.test(m)) return 'entropy';
   if (/desync/i.test(m)) return 'desync';
   if (/crash quarantine diagnosis/i.test(m)) return 'quarantine-diagnosis';
@@ -307,6 +309,7 @@ export function classifyEventKind(input: {
   if (/^supergit: \d+ ledger nodes/.test(m)) return 'evidence';
   if (/^watcher (synthesis )?@ /.test(m)) return 'evidence';
   if (/^fill accepted at try /.test(m)) return 'filled';
+  if (/\b(admitted|admittance|accepted)\b/i.test(m) && !/\b(refused|rejected|failed)\b/i.test(m)) return 'filled';
   // SET 68 — judgment gates: the gate is friction, the ruling is operational.
   if (/^judgment gate: /.test(m)) return 'incumbent-kept';
   if (/^judgment: case ".*" dropped/.test(m)) return 'test-rha-drop';
@@ -342,8 +345,7 @@ export function classifyEventKind(input: {
   if (/\d+\/\d+ passing/.test(m)) {
     const frac = /(\d+)\/(\d+) passing/.exec(m);
     if (frac && frac[1] === frac[2]) return 'auth-all-passing';
-    if (frac && frac[1] === '0') return 'auth-failing';
-    return 'partial-passing'; // SET 42g — friction
+    return 'auth-failing';
   }
   if (/dropped —|case ".+" dropped|unfilled after retries/i.test(m)) return 'dropped';
   if (/^crash:|crash while |crashed/i.test(m)) return 'crash';
@@ -361,7 +363,7 @@ export function classifyEventKind(input: {
   if (/partially excluded:|partially deferred:/i.test(m)) return 'partially-excluded';
   if (/^excluded:|deferred \(permanent until|excluded — requires/i.test(m)) return 'excluded';
   if (/^deferred:/i.test(m)) return 'excluded';
-  if (/substrate:.*→ refused|refused\(/i.test(m)) return 'substrate-refused';
+  if (/\brefused\b/i.test(m)) return 'substrate-refused';
   if (/substrate:.*→ no-handler|no-handler \(0 tok\)/i.test(m)) return 'substrate-no-handler';
   if (/cataloged|honest \(no-handler\)/i.test(m)) return 'cataloged-honest';
   if (/^clade-candidate:/.test(m)) return 'clade-candidate';
@@ -432,6 +434,17 @@ export function isSubstrateEvent(input: {
     || k === 'parse-gate-unavailable'
     || k === 'cataloged-honest'
   );
+}
+
+/** Successful deterministic edits/fills receive the dedicated frost-blue tone. */
+export function isMechanicalFixEvent(input: {
+  message?: string;
+  phase?: string;
+  kind?: string;
+}): boolean {
+  const m = (input.message ?? '').trim();
+  if (!isSubstrateEvent(input)) return false;
+  return /filled from substrate|templated |healed via |rebound via clade|mechanical fix|edit applied|resolved by confirming measurement|→ fixed \(0 tok\)/i.test(m);
 }
 
 export function eventFlags(input: {

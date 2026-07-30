@@ -125,7 +125,7 @@ describe('SET 64 — L2 rung + corpse + attribution', () => {
     expect(res.problems.length).toBeGreaterThan(0);
   });
 
-  it('cross-run corpse: metaSb hash pre-seeds the rejection (metasupercache source)', async () => {
+  it('cross-run corpse hashes cannot pre-seed a rejection', async () => {
     const res = await runTier1Job({
       prompt: 'adder',
       llm: makeLlm({ repairBodies: [WRONG] }),
@@ -134,7 +134,7 @@ describe('SET 64 — L2 rung + corpse + attribution', () => {
       metaSb: { corpseHashes: [drawHashForFiles([{ path: 'src/adder.ts', content: WRONG }])] },
     });
     const msgs = res.log.map(e => e.message);
-    expect(msgs.some(m => /^corpse detected \[assertion.*metasupercache/.test(m))).toBe(true);
-    expect(res.metrics.corpseRejections).toBeGreaterThanOrEqual(1);
+    expect(msgs.some(m => /metasupercache/.test(m))).toBe(false);
+    expect(res.metrics.l2Draws).toBeGreaterThanOrEqual(1);
   });
 });

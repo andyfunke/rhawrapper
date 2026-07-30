@@ -71,6 +71,60 @@ describe('freeze-and-concatenate doctrine', () => {
     });
   });
 
+  it('represents a dispatched declaration deletion as an append-only tombstone', () => {
+    const deletionBase = { path: 'src/duplicate.ts', content: [
+      'export class Duplicate { value = 1; }',
+      'export function keep(): number { return 2; }',
+      '',
+    ].join('\n') };
+    const drafted = draftRepairLayer({
+      base: deletionBase,
+      candidate: {
+        path: deletionBase.path,
+        content: 'export function keep(): number { return 2; }\n',
+      },
+      ordinal: 1,
+      dispatchedSymbols: ['Duplicate'],
+    });
+    expect(drafted.ok).toBe(true);
+    if (!drafted.ok) return;
+    expect(drafted.layer.deletedSymbols).toEqual(['Duplicate']);
+    const linked = linkEffectiveModule(deletionBase, [drafted.layer]);
+    expect(linked.content).not.toContain('class Duplicate');
+    expect(linked.content).toContain('function keep');
+  });
+
+  it('represents a dispatched wiring repair as an import-prologue replacement', () => {
+    const wiringBase = {
+      path: 'src/use.ts',
+      content: [
+        "import { wrong } from './dep';",
+        'export function use(): number { return wrong(); }',
+      ].join('\n'),
+    };
+    const candidate = {
+      path: wiringBase.path,
+      content: [
+        "import { right } from './dep';",
+        'export function use(): number { return right(); }',
+      ].join('\n'),
+    };
+    const drafted = draftRepairLayer({
+      base: wiringBase,
+      candidate,
+      ordinal: 1,
+      dispatchedSymbols: ['use'],
+    });
+    expect(drafted.ok).toBe(true);
+    if (!drafted.ok) return;
+    expect(drafted.layer.replaceImports).toBe(true);
+    const linked = linkEffectiveModule(wiringBase, [drafted.layer]);
+    expect(linked.content).toContain("import { right } from './dep'");
+    expect(linked.content).not.toContain("import { wrong } from './dep'");
+    expect(linked.content).toContain('return right()');
+    expect((linked.content.match(/export function use/g) ?? [])).toHaveLength(1);
+  });
+
   it('links layers last-write-wins without mutating or raw-concatenating the base', () => {
     const first = draftRepairLayer({
       base,

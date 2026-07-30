@@ -333,6 +333,14 @@ export class LocalLlmClient implements LlmClient {
     const started = Date.now();
     let lastQuietMsg = '';
     let desyncTriggered = false;
+    let cancellationTriggered = false;
+    // Cancellation is operational authority, not a desync inference. Abort
+    // immediately rather than waiting for the quiet-provider probe.
+    const cancelTimer = setInterval(() => {
+      if (!this.isCancelled?.() || ctrl.signal.aborted) return;
+      cancellationTriggered = true;
+      ctrl.abort();
+    }, 100);
     const runProbe = () => {
       void (async () => {
         if (ctrl.signal.aborted) return;
@@ -364,6 +372,7 @@ export class LocalLlmClient implements LlmClient {
     const clearProbes = () => {
       clearTimeout(firstProbe);
       clearInterval(probeTimer);
+      clearInterval(cancelTimer);
     };
 
     try {
@@ -382,6 +391,9 @@ export class LocalLlmClient implements LlmClient {
     } catch (e) {
       clearProbes();
       const quietMs = Date.now() - started;
+      if (cancellationTriggered || this.isCancelled?.()) {
+        throw new Error('cancelled by user');
+      }
       if (desyncTriggered || (ctrl.signal.aborted && quietMs >= quietProbeMs)) {
         return { kind: 'desync', quietMs };
       }

@@ -34,6 +34,10 @@ export type ShellStatus = {
   cost?: { usdTotal?: number | null } | null; error?: string | null;
   projectId?: string | null; vaultVersion?: string | null;
   contractVersion?: string | null;
+  diagnostic?: {
+    boundary?: string; step?: string; name?: string; message?: string;
+    stack?: string | null; runId?: string | null; running?: boolean;
+  } | null;
 };
 
 export type ShellRecord = ShellStatus & {
@@ -196,6 +200,14 @@ async function tick(): Promise<void> {
   const okStatus = await poll('tier1:status', { action: 'tier1:status' }, r => {
     const st = r as ShellStatus;
     state.status = st;
+    if (st?.diagnostic) {
+      const d = st.diagnostic;
+      noteDiag(
+        d.boundary || 'tier1:status',
+        false,
+        `${d.step || 'unknown step'}: ${d.name || 'Error'}: ${d.message || 'status projection failed'}`,
+      );
+    }
     return `id=${st?.id ?? '-'} running=${!!st?.running} events=${st?.events?.length ?? 0}`;
   });
   // SET 58c — resilience ladder: tier1:status is the battle-tested channel and

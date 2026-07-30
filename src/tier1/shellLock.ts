@@ -97,6 +97,24 @@ export function extractDrawnBody(draw: string, symbol: string): string | null {
   return null;
 }
 
+function parameterCount(head: string): number | null {
+  const open = head.indexOf('(');
+  const close = head.lastIndexOf(')');
+  if (open < 0 || close < open) return null;
+  const inner = head.slice(open + 1, close).trim();
+  if (!inner) return 0;
+  // Function parameters in generated heads may carry nested generic/object
+  // types, so count only top-level commas.
+  let depth = 0;
+  let count = 1;
+  for (const ch of inner) {
+    if (ch === '(' || ch === '[' || ch === '{' || ch === '<') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}' || ch === '>') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) count++;
+  }
+  return count;
+}
+
 export interface LockedResult {
   content: string;
   /** Slots the draw did not provide — kept on stub bodies, reported. */
@@ -227,12 +245,21 @@ export function lockDrawToFrame(frame: FileFrame, draw: string): LockedResult {
   const extras = extractExtraDeclarations(draw, slotSymbols, dropped)
     .filter(d => !frame.header.includes(d.text));
   for (const d of extras) parts.push(d.text);
+  const drawnFunctions = scanFunctionDecls(draw);
   for (const slot of frame.slots) {
-    const body = extractDrawnBody(draw, slot.symbol);
+    const drawn = drawnFunctions.find(declaration => declaration.symbol === slot.symbol);
+    const body = drawn?.body.trim() ?? extractDrawnBody(draw, slot.symbol);
     if (body == null) missing.push(slot.symbol);
+    // Parameter identifiers are lexical bindings used by the body, not part
+    // of the public arity contract. Reusing `_n` from a stub around a body
+    // authored against `n` manufactured ReferenceErrors. Preserve the drawn
+    // head only when it proves the same arity; otherwise retain the frame.
+    const head = drawn && parameterCount(drawn.head) === parameterCount(slot.head)
+      ? drawn.head
+      : slot.head;
     const indented = (body ?? slot.stubBody)
       .split('\n').map(l => (l.trim() ? `  ${l.replace(/^ {0,4}/, '')}` : l)).join('\n');
-    parts.push(`${slot.head} {\n${indented}\n}`);
+    parts.push(`${head} {\n${indented}\n}`);
   }
   return { content: `${parts.join('\n\n')}\n`, missing, dropped };
 }

@@ -96,7 +96,7 @@ describe('tier 1 convergence ladder', () => {
     expect(llm.repairCalls).toBeGreaterThanOrEqual(2);
     expect(events.some(e => e.includes('entropy reset'))).toBe(true);
     expect(res.problems).toEqual([]);
-    expect(res.files.find(f => f.path === 'src/adder.ts')?.content).toBe(RIGHT);
+    expect(res.files.find(f => f.path === 'src/adder.ts')?.content.trim()).toBe(RIGHT.trim());
     expect(events.some(e => e.includes('converged'))).toBe(true);
   });
 

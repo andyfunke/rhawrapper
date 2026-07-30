@@ -1,7 +1,7 @@
 {
   "corpusVersion": 1,
   "appVersion": "V1.11",
-  "generatedAt": "2026-07-30T03:26:29.846Z",
+  "generatedAt": "2026-07-30T18:28:37.132Z",
   "files": [
     {
       "name": "prompts.json",
@@ -15,8 +15,8 @@
     },
     {
       "name": "lessons.json",
-      "sha256": "8351da9d0cc803d4fb7664396ca319ada4f1b7c0f2a8cdb1e7f0d630f8dca730",
-      "bytes": 8142
+      "sha256": "7ae678d3a701c58d7343f5f9d6dc9962ce8458cd01bea34858a0b2eebd3e83b8",
+      "bytes": 19
     },
     {
       "name": "testgen-oracle.json",

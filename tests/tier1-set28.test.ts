@@ -258,11 +258,11 @@ describe('SET 28b fill-attempt honesty — full pipeline', () => {
       expect(namingIdx).toBeGreaterThanOrEqual(0);
     }
 
-    // SET 71 — per-NODE K-draws: each case gets its own named batch event;
-    // the structural fallback still bundles the leftovers.
+    // Per-node K-draws: each case gets its own named batch event. There is no
+    // whole-suite fallback batch after bounded bodies fail.
     expect(events.some(m => m === 'fill batch: targets ["processWidget"]')).toBe(true);
     expect(events.some(m => m === 'fill batch: targets ["negative amount throws"]')).toBe(true);
-    expect(events.some(m => m === 'fill batch: targets ["processWidget", "negative amount throws"] (fallback)')).toBe(true);
+    expect(events.some(m => /\(fallback\)$/.test(m))).toBe(false);
 
     void res;
   });
@@ -287,7 +287,7 @@ describe('SET 28b fill-attempt honesty — full pipeline', () => {
 // original superbuffer stub-count ordering.
 // ---------------------------------------------------------------------------
 describe('SET 28c stub scaffolding precedes first-case superbuffer packing', () => {
-  it('CategoryModel is substrate-templated (no superbuffer hole path)', async () => {
+  it('interface-only CategoryModel creates no executable case or IR draw', async () => {
     const feature: FeatureNode = {
       id: 'M1', name: 'CategoryModel', description: 'a category record shape', parentId: null, deps: [],
       files: ['src/category_model.ts'], testFile: 'tests/m1.test.ts', edgeCases: [], envVars: [],
@@ -319,19 +319,14 @@ describe('SET 28c stub scaffolding precedes first-case superbuffer packing', () 
       onEvent: e => events.push(e.message),
     });
 
-    // 31d: *Model anchors are substrate-templated — zero model-draw holes,
-    // so the IR fill path never packs a superbuffer for this feature.
-    // SET 36d — build-stage superbuffer is expected; IR freeform packing is not.
-    expect(events.some(m => /^plan: \d+ cases \(\d+ substrate-templated, 0 model draws\)/.test(m))).toBe(true);
-    expect(events.some(m => m.includes('templated CategoryModel via model-schema-construct'))).toBe(true);
+    expect(events.some(m => m === 'abandoned — all planned cases excluded')).toBe(true);
+    expect(events.some(m => m.includes('templated CategoryModel'))).toBe(false);
     const irSb = events.filter(m =>
       m.startsWith('superbuffer: assembled') && !m.includes('for "build|'));
     expect(irSb).toHaveLength(0);
   });
 
-  it('a non-Model interface-only export reports stub count > 0 on its first (only) case', async () => {
-    // Non-*Model name keeps this case as a freeform hole so superbuffer
-    // packing still runs — preserves the 28c stub-ordering regression.
+  it('a non-Model interface-only export also creates no executable case', async () => {
     const feature: FeatureNode = {
       id: 'M1', name: 'CategoryShape', description: 'a category record shape', parentId: null, deps: [],
       files: ['src/category_shape.ts'], testFile: 'tests/m1.test.ts', edgeCases: [], envVars: [],
@@ -370,13 +365,10 @@ describe('SET 28c stub scaffolding precedes first-case superbuffer packing', () 
       onEvent: e => events.push(e.message),
     });
 
-    const superbufferLines = events.filter(m => m.startsWith('superbuffer: assembled'));
-    expect(superbufferLines.length).toBeGreaterThan(0);
-    // The FIRST superbuffer assembly for this feature's only case must
-    // already see the interface stub (ordering: stubs exist before packing).
-    const m = /^superbuffer: assembled \((\d+) stubs/.exec(superbufferLines[0]!);
-    expect(m).not.toBeNull();
-    expect(Number(m![1])).toBeGreaterThan(0);
+    expect(events.some(m => m === 'abandoned — all planned cases excluded')).toBe(true);
+    const irSuperbuffers = events.filter(m =>
+      m.startsWith('superbuffer: assembled') && !m.includes('for "build|'));
+    expect(irSuperbuffers).toHaveLength(0);
   });
 
   it('assembleSuperbuffer extracts signatures from class/interface/type/const stubs, not just functions', async () => {

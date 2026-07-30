@@ -109,6 +109,20 @@ describe('SET 65 — shell-locked codegen', () => {
     expect(locked.content).toContain("throw new Error('stub')");
   });
 
+  it('preserves drawn parameter bindings when the stub uses placeholder names', () => {
+    const frame = buildFileFrame({
+      path: 'src/codec.ts',
+      content: 'export function encodeId(_n: number): string { throw new Error("stub"); }',
+    })!;
+    const locked = lockDrawToFrame(
+      frame,
+      'export function encodeId(n: number): string { return String(n); }',
+    );
+    expect(locked.content).toContain('function encodeId(n: number)');
+    expect(locked.content).toContain('String(n)');
+    expect(locked.content).not.toContain('encodeId(_n: number)');
+  });
+
   it('arrow-const draws still yield bodies', () => {
     expect(extractDrawnBody('export const add = (a: number, b: number) => a + b;', 'add'))
       .toBe('return a + b;');

@@ -22,6 +22,11 @@ export interface RepairLayer {
   path: string;
   ordinal: number;
   dispatchedSymbols: string[];
+  /** Explicit append-only tombstones for dispatched incumbent declarations. */
+  deletedSymbols: string[];
+  /** Candidate import prologue replaces the prior effective prologue. */
+  replaceImports: boolean;
+  imports: string[];
   content: string;
   declarations: ModuleDeclaration[];
 }
@@ -185,6 +190,24 @@ function importPrologue(source: string): string[] {
   return [...new Set(out)];
 }
 
+function withoutImportPrologue(source: string): string {
+  const masked = maskTriviaAndStrings(source);
+  const depths = braceDepths(masked);
+  const ranges: Array<{ start: number; end: number }> = [];
+  const re = /(?:^|\n)[ \t]*import\b[^;\n]*(?:;|\n|$)/g;
+  for (const hit of source.matchAll(re)) {
+    const rawStart = hit.index ?? 0;
+    const start = rawStart + (hit[0].startsWith('\n') ? 1 : 0);
+    if (depths[start] !== 0) continue;
+    ranges.push({ start, end: rawStart + hit[0].length });
+  }
+  let content = source;
+  for (const range of ranges.sort((a, b) => b.start - a.start)) {
+    content = content.slice(0, range.start) + content.slice(range.end);
+  }
+  return content.replace(/^\s*\n/, '');
+}
+
 /**
  * Convert a whole-file model candidate into a bounded declaration layer.
  * Undispatched declarations must remain byte-semantically unchanged.
@@ -234,22 +257,38 @@ export function draftRepairLayer(input: {
     .filter(d => normalizedDeclaration(d.text)
       !== normalizedDeclaration(incumbent.get(d.symbol)?.text ?? ''));
   const missing = [...allowed].filter(symbol => !byCandidate.has(symbol));
-  if (missing.length) {
+  const invalidMissing = missing.filter(symbol => !incumbent.has(symbol));
+  if (invalidMissing.length) {
     return {
       ok: false,
-      reason: `repair omitted dispatched declaration(s): ${missing.sort().join(', ')}`,
-      offendingSymbols: missing.sort(),
+      reason: `repair omitted unknown dispatched declaration(s): ${invalidMissing.sort().join(', ')}`,
+      offendingSymbols: invalidMissing.sort(),
     };
   }
-  if (!selected.length) {
+  const incumbentImports = importPrologue(input.base.content);
+  const candidateImports = importPrologue(input.candidate.content);
+  const importsChanged = incumbentImports.join('\n') !== candidateImports.join('\n');
+  if (importsChanged) {
+    const changedImportText = [...incumbentImports, ...candidateImports].join('\n');
+    const hasDispatchedImportEvidence = [...allowed].some(symbol =>
+      new RegExp(`\\b${symbol.replace(/[$]/g, '\\$&')}\\b`).test(changedImportText)
+      || (incumbent.has(symbol) && byCandidate.has(symbol)));
+    if (!hasDispatchedImportEvidence) {
+      return {
+        ok: false,
+        reason: 'repair changed import prologue without a dispatched symbol',
+        offendingSymbols: [],
+      };
+    }
+  }
+  if (!selected.length && !missing.length && !importsChanged) {
     return {
       ok: false,
       reason: 'repair layer is a no-op',
       offendingSymbols: [],
     };
   }
-  const imports = importPrologue(input.candidate.content);
-  const content = [...imports, ...selected.map(d => d.text)].join('\n\n').trim() + '\n';
+  const content = [...candidateImports, ...selected.map(d => d.text)].join('\n\n').trim() + '\n';
   const path = layerPath(input.base.path, input.ordinal);
   return {
     ok: true,
@@ -259,6 +298,9 @@ export function draftRepairLayer(input: {
       path,
       ordinal: input.ordinal,
       dispatchedSymbols: [...allowed].sort(),
+      deletedSymbols: missing.sort(),
+      replaceImports: importsChanged,
+      imports: candidateImports,
       content,
       declarations: extractModuleDeclarations(content),
     },
@@ -275,17 +317,34 @@ export function linkEffectiveModule(
 ): GeneratedFile {
   const baseDecls = extractModuleDeclarations(base.content);
   const winners = new Map<string, ModuleDeclaration>();
+  const deleted = new Set<string>();
   for (const declaration of baseDecls) winners.set(declaration.symbol, declaration);
   const ordered = [...layers]
     .filter(layer => layer.basePath === base.path)
     .sort((a, b) => a.ordinal - b.ordinal || a.id.localeCompare(b.id));
   for (const layer of ordered) {
-    for (const declaration of layer.declarations) winners.set(declaration.symbol, declaration);
+    for (const symbol of layer.deletedSymbols) {
+      winners.delete(symbol);
+      deleted.add(symbol);
+    }
+    for (const declaration of layer.declarations) {
+      deleted.delete(declaration.symbol);
+      winners.set(declaration.symbol, declaration);
+    }
   }
 
+  const importReplacement = [...ordered].reverse().find(layer => layer.replaceImports);
+  // Declaration ranges are offsets into the original base bytes. Apply every
+  // declaration replacement/tombstone before touching the import prologue;
+  // stripping imports first would shift those offsets and splice declarations
+  // into the middle of their incumbents.
   let content = base.content;
   for (const declaration of [...baseDecls].sort((a, b) => b.start - a.start)) {
     const winner = winners.get(declaration.symbol);
+    if (deleted.has(declaration.symbol)) {
+      content = content.slice(0, declaration.start) + content.slice(declaration.end);
+      continue;
+    }
     if (!winner || winner.text === declaration.text) continue;
     content = content.slice(0, declaration.start) + winner.text + content.slice(declaration.end);
   }
@@ -293,10 +352,17 @@ export function linkEffectiveModule(
   const appended = [...winners.values()].filter(d => !baseSymbols.has(d.symbol));
   if (appended.length) content = `${content.trimEnd()}\n\n${appended.map(d => d.text).join('\n\n')}\n`;
 
-  const baseImports = new Set(importPrologue(base.content));
-  const newImports = ordered.flatMap(layer => importPrologue(layer.content))
-    .filter(statement => !baseImports.has(statement));
-  if (newImports.length) content = `${[...new Set(newImports)].join('\n')}\n${content}`;
+  if (importReplacement) {
+    content = withoutImportPrologue(content);
+    if (importReplacement.imports.length) {
+      content = `${importReplacement.imports.join('\n')}\n${content}`;
+    }
+  } else {
+    const baseImports = new Set(importPrologue(base.content));
+    const newImports = ordered.flatMap(layer => importPrologue(layer.content))
+      .filter(statement => !baseImports.has(statement));
+    if (newImports.length) content = `${[...new Set(newImports)].join('\n')}\n${content}`;
+  }
   return { path: base.path, content };
 }
 
@@ -341,6 +407,8 @@ export class FrozenLayerStore {
       .map(layer => ({
         ...layer,
         dispatchedSymbols: [...layer.dispatchedSymbols],
+        deletedSymbols: [...layer.deletedSymbols],
+        imports: [...layer.imports],
         declarations: layer.declarations.map(declaration => ({ ...declaration })),
       }))
       .sort((a, b) => a.basePath.localeCompare(b.basePath) || a.ordinal - b.ordinal);
@@ -423,6 +491,8 @@ export class FrozenLayerStore {
       rows.push({
         ...layer,
         dispatchedSymbols: [...layer.dispatchedSymbols],
+        deletedSymbols: [...layer.deletedSymbols],
+        imports: [...layer.imports],
         declarations: layer.declarations.map(declaration => ({ ...declaration })),
       });
       this.layersByBase.set(layer.basePath, rows);

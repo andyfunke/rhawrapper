@@ -20,8 +20,12 @@ import type { IRCaseGen } from '../core/irScaffold';
 export const HOLE_OPEN = '⟨HOLE⟩';
 export const HOLE_CLOSE = '⟨/END⟩';
 
-/** Typical assertion-body budget (chars) for a single case fill. */
-const DEFAULT_CASE_HOLE_BUDGET_BYTES = 400;
+/**
+ * Assertion-body safety ceiling, not a style target. The structural gate
+ * remains the node boundary; hostile multi-assertion cases legitimately
+ * exceed the former 600-character effective cap.
+ */
+const DEFAULT_CASE_HOLE_BUDGET_BYTES = 4096;
 /** Typical function-body budget (chars) for a single impl-file hole. */
 const DEFAULT_IMPL_HOLE_BUDGET_BYTES = 500;
 
@@ -127,11 +131,7 @@ export function extractHole(response: string): { body: string | null; reason?: s
 
 const BOILERPLATE_RE = /\b(describe|it|test)\s*\(|(^|[\n;])\s*import\s/;
 
-/**
- * `overreach|body` predicate (SET 95 doctrine): no marker → over; extracted
- * body byte length exceeding `budgetBytes * 1.5` → over; boilerplate tokens
- * (`describe(`, `it(`, `test(`, `import `) found OUTSIDE the hole → over.
- */
+/** Strict marker-wrapped overreach predicate used by the opt-in legacy gate. */
 export function isOverreach(response: string, budgetBytes: number): { over: boolean; reason?: string } {
   const { body, reason } = extractHole(response);
   if (body === null) return { over: true, reason: reason ?? 'no hole marker in response' };
@@ -150,6 +150,23 @@ export function isOverreach(response: string, budgetBytes: number): { over: bool
     return { over: true, reason: 'boilerplate reproduction outside hole' };
   }
 
+  return { over: false };
+}
+
+/**
+ * The structured IR wire field is already the assertion hole. Bound it
+ * directly without demanding transport markers; scaffolding remains illegal.
+ */
+export function isIrBodyOverreach(response: string, budgetBytes: number): { over: boolean; reason?: string } {
+  const extracted = extractHole(response);
+  const body = extracted.body ?? response.trim();
+  const budget = budgetBytes * 1.5;
+  if (body.length > budget) {
+    return { over: true, reason: `response ${body.length} > budget ${budget}` };
+  }
+  if (BOILERPLATE_RE.test(body)) {
+    return { over: true, reason: 'test boilerplate supplied where assertion body was required' };
+  }
   return { over: false };
 }
 

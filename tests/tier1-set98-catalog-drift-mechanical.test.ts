@@ -138,7 +138,7 @@ describe('SET 98 — catalog-drift missing-new mechanical', () => {
     expect(c.detail.symbol).toBe('Widget');
   });
 
-  it('runTier1Job resolves missing-new via substrate; repair mock never invoked', async () => {
+  it('runTier1Job prevents missing-new at IR construction; repair mock never invoked', async () => {
     let repairCalls = 0;
     const llm = {
       async encodeFeatures() { return SPEC; },
@@ -190,11 +190,9 @@ describe('SET 98 — catalog-drift missing-new mechanical', () => {
     });
 
     expect(repairCalls).toBe(0);
-    expect(result.metrics.catalogDriftMechanicalFixes).toBeGreaterThanOrEqual(1);
-    expect(result.metrics.mechanicalFixes).toBeGreaterThanOrEqual(1);
+    expect(result.metrics.templatedCases).toBeGreaterThanOrEqual(1);
     expect(result.log.some(e =>
-      /catalog-drift\|missing-new\|Widget/.test(e.message)
-      && /fixed \(0 tok\)/.test(e.message),
+      /templated Widget via model-schema-construct/.test(e.message),
     )).toBe(true);
   });
 });

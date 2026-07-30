@@ -172,7 +172,7 @@ describe('SET 20a duplicate-decl', () => {
 });
 
 describe('SET 20c global-fault quarantine', () => {
-  it('identical cross-feature crash → quarantine, per-feature repair passes = 0', async () => {
+  it('mechanically resolves an attributable global fault before per-feature ladders', async () => {
     const spec: FeatureSpec = {
       title: 'Duo', prompt: 'duo',
       features: [
@@ -264,7 +264,9 @@ describe('SET 20c global-fault quarantine', () => {
       onEvent: e => events.push(e.message),
     });
 
-    expect(events.some(m => /crash quarantine: duplicate-decl\|MarkdownProcessor across 2 features — ladders frozen/.test(m))).toBe(true);
+    expect(events.some(m =>
+      /substrate: duplicate-decl\|MarkdownProcessor → fixed \(0 tok\)/.test(m),
+    )).toBe(true);
     expect(res.metrics.passesPerFeature['F1'] ?? 0).toBe(0);
     expect(res.metrics.passesPerFeature['F2'] ?? 0).toBe(0);
     expect(repairCalls).toBe(0);

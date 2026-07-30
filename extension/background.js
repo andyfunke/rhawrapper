@@ -74,6 +74,19 @@ async function ensureInstallHash() {
 
 void ensureInstallHash();
 
+/** One-way migration: learned execution verdicts never cross run boundaries. */
+async function purgeCrossRunExecutionState() {
+  const all = await chrome.storage.local.get(null);
+  const keys = Object.keys(all).filter(k => k.startsWith('metaSb:'));
+  if (Object.prototype.hasOwnProperty.call(all, 'metaSbIndex')) keys.push('metaSbIndex');
+  for (const key of ['tier1Lessons', 'metaObservations', 'cladeCandidates']) {
+    if (Object.prototype.hasOwnProperty.call(all, key)) keys.push(key);
+  }
+  if (keys.length) await chrome.storage.local.remove(keys);
+}
+
+void purgeCrossRunExecutionState();
+
 // ── SET 9 — OpenRouter pricing feed (public, cached) ─────────────────────────
 
 const PRICING_URL = 'https://openrouter.ai/api/v1/models';
@@ -1290,87 +1303,24 @@ async function handle(msg, sender) {
       return queryTier1Live();
     }
 
-    // SET 85 — the observatory corpus lives in the supercache as explicit
-    // artifacts: append-only records with subject, claim, evidence and
-    // sighting provenance, carried across runs.
+    // Compatibility no-ops. No locally learned execution state crosses runs.
     case 'tier1:observations-load': {
-      const all = await chrome.storage.local.get(['metaObservations']);
-      const rows = Array.isArray(all.metaObservations) ? all.metaObservations : [];
-      return { observations: rows.slice(-400) };
+      return { observations: [] };
     }
 
     case 'tier1:observations-save': {
-      const incoming = Array.isArray(msg.observations) ? msg.observations : [];
-      if (!incoming.length) return { ok: true, stored: 0 };
-      const all = await chrome.storage.local.get(['metaObservations']);
-      const rows = Array.isArray(all.metaObservations) ? all.metaObservations : [];
-      const byKey = new Map();
-      for (const r of [...rows, ...incoming]) {
-        if (!r || !r.kind || !r.subject) continue;
-        const key = `${r.kind}\u0000${String(r.subject).toLowerCase()}\u0000${String(r.claim ?? '').toLowerCase().slice(0, 120)}`;
-        const prev = byKey.get(key);
-        // Append-only merge: sightings accumulate, provenance is preserved.
-        byKey.set(key, prev
-          ? { ...prev, timesSeen: Math.max(prev.timesSeen || 1, r.timesSeen || 1), lastSeenAt: r.lastSeenAt || prev.lastSeenAt }
-          : r);
-      }
-      const merged = [...byKey.values()].slice(-400);
-      await chrome.storage.local.set({ metaObservations: merged });
-      return { ok: true, stored: merged.length };
+      return { ok: true, persisted: false };
     }
 
-    // SET 64 — metasupercache (offscreen has no chrome.storage; SW owns keys).
-    // Load: corpse hashes from ALL retained epochs for the LLM negative cache.
     case 'tier1:metaSb-load': {
       const all = await chrome.storage.local.get(null);
-      const hashes = [];
-      const seen = new Set();
-      for (const k of Object.keys(all)) {
-        if (!k.startsWith('metaSb:')) continue;
-        const recs = Array.isArray(all[k]) ? all[k] : [];
-        for (const r of recs) {
-          if (r && typeof r.hash === 'string' && !seen.has(r.hash)) {
-            seen.add(r.hash);
-            hashes.push(r.hash);
-            if (hashes.length >= 4000) break;
-          }
-        }
-      }
-      return { corpseHashes: hashes };
+      const legacy = Object.keys(all).filter(k => k.startsWith('metaSb:'));
+      if (legacy.length) await chrome.storage.local.remove([...legacy, 'metaSbIndex']);
+      return { corpseHashes: [], purged: legacy.length };
     }
 
-    // Append candidate records to the current run's epoch under the caps:
-    // 256KB/epoch (trim diffs → evict oldest), single write >512KB refused,
-    // 4-epoch ring + 1MB total enforced after every append.
     case 'tier1:metaSb-append': {
-      const runId = msg.runId;
-      const records = Array.isArray(msg.records) ? msg.records : [];
-      if (!runId || !records.length) return { ok: false, error: 'no runId/records' };
-      const writeBytes = JSON.stringify(records).length;
-      if (writeBytes > META_SB_REFUSE_WRITE_BYTES) {
-        return { ok: false, refused: true, bytes: writeBytes };
-      }
-      const key = `metaSb:${runId}`;
-      const stored = await chrome.storage.local.get([key, 'metaSbIndex']);
-      let epoch = Array.isArray(stored[key]) ? stored[key] : [];
-      for (const rec of records) {
-        const bounded = { ...rec };
-        if (typeof bounded.diffVsIncumbent === 'string') {
-          bounded.diffVsIncumbent = bounded.diffVsIncumbent.slice(0, 1024);
-        }
-        epoch.push(bounded);
-      }
-      // Enforce epoch cap: strip diffs oldest-first, then evict oldest records.
-      const bytesOf = arr => JSON.stringify(arr).length;
-      for (let i = 0; i < epoch.length && bytesOf(epoch) > META_SB_EPOCH_CAP_BYTES; i++) {
-        if (epoch[i] && epoch[i].diffVsIncumbent) epoch[i] = { ...epoch[i], diffVsIncumbent: undefined };
-      }
-      while (bytesOf(epoch) > META_SB_EPOCH_CAP_BYTES && epoch.length > 1) epoch = epoch.slice(1);
-      const index = Array.isArray(stored.metaSbIndex) ? stored.metaSbIndex : [];
-      const nextIndex = index.includes(runId) ? index : [...index, runId];
-      await chrome.storage.local.set({ [key]: epoch, metaSbIndex: nextIndex });
-      await auditMetaSbRing();
-      return { ok: true, bytes: bytesOf(epoch) };
+      return { ok: true, persisted: false };
     }
 
     // Run persistence lives HERE: offscreen documents have no chrome.storage.
@@ -1448,8 +1398,6 @@ async function handle(msg, sender) {
       for (const r of tier1Runs) {
         if (!next.some(n => n.id === r.id)) await chrome.storage.local.remove(`tier1Run:${r.id}`);
       }
-      // SET 31d — cross-run recurrence scan only after a finalized write.
-      if (merged.finalized === true) await scanAndProposeClades();
       // SET 51b — read-back for ACK diff.
       const readback = await chrome.storage.local.get(key);
       const storedRec = readback[key];
@@ -1537,11 +1485,8 @@ async function handle(msg, sender) {
       return { ok: true, ts };
     }
 
-    // SET 17 — persist clade-promotion proposals (admission is manual / oracle-gated).
     case 'clade-candidates:add': {
-      const ok = await persistCladeCandidate(msg.proposal);
-      if (ok.error) return ok;
-      return { ok: true, count: ok.count };
+      return { ok: true, persisted: false };
     }
 
     case 'tier1:cancel': {
@@ -1551,22 +1496,12 @@ async function handle(msg, sender) {
       return forwardTier1({ action: 'tier1:resume' });
     }
 
-    // ── Lessons substrate: classKey-keyed idioms persisted across runs ──────
     case 'lessons:all': {
-      const { tier1Lessons = [] } = await chrome.storage.local.get('tier1Lessons');
-      return { lessons: tier1Lessons };
+      return { lessons: [] };
     }
 
     case 'lessons:add': {
-      const l = msg.lesson;
-      if (!l?.classKey || !l?.idiom) return { error: 'malformed lesson' };
-      const { tier1Lessons = [] } = await chrome.storage.local.get('tier1Lessons');
-      const dup = tier1Lessons.some(x => x.classKey === l.classKey && x.idiom === l.idiom);
-      if (!dup) {
-        tier1Lessons.unshift(l);
-        await chrome.storage.local.set({ tier1Lessons: tier1Lessons.slice(0, 200) });
-      }
-      return { ok: true, count: Math.min(tier1Lessons.length, 200) };
+      return { ok: true, persisted: false };
     }
 
     case 'tier1:runs': {

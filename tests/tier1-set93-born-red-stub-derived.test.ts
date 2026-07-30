@@ -64,15 +64,16 @@ describe('SET 93 — stub-derived throw cases drop at born-red', () => {
     )).toBe(false);
   });
 
-  it('never enters surgery; drop line emitted; counter increments', async () => {
+  it('prevents the stub-derived draw with a deterministic class anchor', async () => {
     const res = await runTier1Job({
       prompt: 'p',
       llm: new ClassLlm() as unknown as LlmClient,
       runSuite: makeEvalSuiteRunner(),
     });
     const msgs = res.log.map(e => e.message);
-    expect(msgs.some(m => /born-red: 1 stub-derived throw case\(s\) dropped/.test(m))).toBe(true);
-    expect(res.metrics.bornRedStubDerivedDrops).toBeGreaterThanOrEqual(1);
+    expect(msgs.some(m => /templated Model via model-schema-construct/.test(m))).toBe(true);
+    expect(res.metrics.bornRedStubDerivedDrops).toBe(0);
+    expect(msgs.some(m => /stub-derived throw case\(s\) dropped/.test(m))).toBe(false);
     expect(msgs.some(m => /born-red: .* vacuous case\(s\) → surgery/.test(m))).toBe(false);
   });
 });

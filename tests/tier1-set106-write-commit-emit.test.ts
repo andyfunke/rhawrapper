@@ -80,7 +80,7 @@ describe('SET 106 — write committed emit', () => {
     expect(summaryIdx).toBeGreaterThan(commitIdx);
   });
 
-  it('RHA acceptWrite emits write committed on repair trial', async () => {
+  it('RHA emits measured layer acceptance instead of a whole-file write', async () => {
     const spec = makeSpec();
     const llm = {
       async encodeFeatures() { return spec; },
@@ -129,7 +129,7 @@ describe('SET 106 — write committed emit', () => {
     });
 
     expect(events.some(m =>
-      /^rha: write committed: src\/add\.ts \(\d+B\)$/.test(m),
+      /^rha: repair layer accepted by confirming measurement: src\/add\.repair\.\d+\.ts \(\d+→\d+\)$/.test(m),
     )).toBe(true);
   });
 });

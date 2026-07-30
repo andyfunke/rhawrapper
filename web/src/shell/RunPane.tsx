@@ -10,7 +10,11 @@
  * Missing data states are explicit and tone-coded — never a lying "starting…".
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { t1EventToneCss, isSubstrateEvent } from '../../../src/tier1/eventTone';
+import {
+  isMechanicalFixEvent,
+  isSubstrateEvent,
+  t1EventToneCss,
+} from '../../../src/tier1/eventTone';
 import { stageProgress } from '../stagePipeline';
 import { formatRelOffset } from '../exportRunLog';
 import { RunReport } from '../RunReport';
@@ -22,6 +26,26 @@ import {
 const COLLAPSE_LOG = 'rha.shell.collapse.log';
 const COLLAPSE_REPORT = 'rha.shell.collapse.report';
 const COLLAPSE_PROMPT = 'rha.shell.collapse.prompt';
+
+/** Correlate one token-spending prompt with its directly related result rows. */
+export function promptFamilyClass(e: Pick<ShellEvent, 'phase' | 'featureId' | 'message'>): string {
+  const quoted = /"([^"]{1,160})"/.exec(e.message)?.[1];
+  const call = /llm call — ([^[]+)/i.exec(e.message)?.[1]?.trim();
+  const family = quoted
+    ? `${e.phase}|${e.featureId ?? '_'}|${quoted}`
+    : call
+      ? `${e.phase}|${e.featureId ?? '_'}|${call.replace(/\s+\d+\/\d+.*$/, '')}`
+      : /watcher synthesis|state of the union/i.test(e.message)
+        ? `${e.phase}|watcher`
+        : '';
+  if (!family) return '';
+  let hash = 2166136261;
+  for (let i = 0; i < family.length; i++) {
+    hash ^= family.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return ` prompt-family-${(hash >>> 0) % 6}`;
+}
 
 function readOpen(key: string, dflt: boolean): boolean {
   try {
@@ -78,13 +102,15 @@ function LogRows({ events, startTs }: { events: ShellEvent[]; startTs: string })
       {events.map((e, i) => {
         const prevPhase = i > 0 ? events[i - 1]!.phase : null;
         const substrate = isSubstrateEvent({ phase: e.phase, message: e.message });
+        const mechanicalFix = isMechanicalFixEvent({ phase: e.phase, message: e.message });
+        const promptFamily = promptFamilyClass(e);
         return (
           <div key={i} style={{ display: 'contents' }}>
             {e.phase !== prevPhase && (
               <div className="logrow stage-break sh-stage-break">— {e.phase} —</div>
             )}
             <div
-              className={`logrow tone-${t1EventToneCss(e)}${substrate ? ' substrate-mark' : ''}`}
+              className={`logrow tone-${t1EventToneCss(e)}${promptFamily}${substrate ? ' substrate-mark' : ''}${mechanicalFix ? ' mechanical-fix' : ''}`}
               title={e.phase}
             >
               <span className="logts">{formatRelOffset(startTs, e.ts)}</span>

@@ -701,49 +701,12 @@ async function tier1Run(payload) {
           message: `corpus unavailable — substrate-starved run (templates/lessons absent): ${e.message}`,
         });
       }
-      try {
-        const local = await chrome.runtime.sendMessage({ action: 'lessons:all' });
-        lessons = [...lessons, ...(local?.lessons ?? [])];
-      } catch { /* SW asleep — corpus lessons still apply */ }
       const contractHash = await sha256Hex(new TextEncoder().encode(contract));
       const contractVersion = `${appVersion}+${contractHash.slice(0, 16)}`;
       tier1.contractVersion = contractVersion;
       const encodePrompt = mod.composeEncodePrompt
         ? mod.composeEncodePrompt(userPrompt, contract)
         : [userPrompt, contract].join('\n\n');
-      // SET 64 — metasupercache: load prior epochs' corpse hashes from the SW
-      // (offscreen has no chrome.storage), batch candidate records back.
-      let metaCorpseHashes = [];
-      try {
-        const loaded = await chrome.runtime.sendMessage({ action: 'tier1:metaSb-load' });
-        if (Array.isArray(loaded?.corpseHashes)) metaCorpseHashes = loaded.corpseHashes;
-      } catch { /* SW asleep — run proceeds without the cross-run cache */ }
-      // SET 85 — the observatory corpus: load prior observations, collect new
-      // ones, save the merged append-only set at the end of the run.
-      let priorObservations = [];
-      try {
-        const loaded = await chrome.runtime.sendMessage({ action: 'tier1:observations-load' });
-        if (Array.isArray(loaded?.observations)) priorObservations = loaded.observations;
-      } catch { /* SW asleep — the run simply starts a fresh corpus */ }
-      const observationsSeen = [];
-      const metaSbPending = [];
-      let metaSbRefusedOnce = false;
-      const flushMetaSb = async () => {
-        if (!metaSbPending.length) return;
-        const batch = metaSbPending.splice(0);
-        try {
-          const res = await chrome.runtime.sendMessage({
-            action: 'tier1:metaSb-append', runId: tier1.id, records: batch,
-          });
-          if (res?.refused && !metaSbRefusedOnce) {
-            metaSbRefusedOnce = true;
-            tier1.events.push({
-              ts: new Date().toISOString(), phase: 'rha', featureId: null,
-              message: `metaSb write refused: ${res.bytes} bytes exceeds cap (state kept)`,
-            });
-          }
-        } catch { /* SW asleep — records dropped, run unaffected */ }
-      };
       tier1.result = await mod.runTier1Job({
         prompt: userPrompt,
         encodePrompt,
@@ -777,21 +740,9 @@ async function tier1Run(payload) {
         // SET 37g / 38c — continue-project lineage from SW.
         priorDroppedCaseNames: Array.isArray(priorDroppedCaseNames) ? priorDroppedCaseNames : [],
         priorParsePoisonIncidents: Number(priorParsePoisonIncidents) || 0,
-        onLesson: (l) => {
-          void chrome.runtime.sendMessage({ action: 'lessons:add', lesson: l }).catch(() => {});
-        },
-        // SET 17 — clade-promotion proposals (never auto-admitted).
-        onCladeCandidate: (proposal) => {
-          void chrome.runtime.sendMessage({ action: 'clade-candidates:add', proposal }).catch(() => {});
-        },
-        // SET 64 — cross-run candidate memory (corpse cache in, records out).
-        metaSb: { corpseHashes: metaCorpseHashes },
-        onMetaCandidate: (rec) => {
-          metaSbPending.push(rec);
-          if (metaSbPending.length >= 10) void flushMetaSb();
-        },
-        observations: priorObservations,
-        onObservation: (o) => { observationsSeen.push(o); },
+        // Execution evidence is scoped to this run. Corpus lessons bundled
+        // with the release remain immutable inputs; local outcomes never leak.
+        observations: [],
         // SET 68 — judgment gates. Supervised: pause on the evidence card and
         // await the operator's decision (license). Unsupervised (⚡ opt-out):
         // ONE fresh decoupled LLM ruling over the identical card, parsed
@@ -829,14 +780,6 @@ async function tier1Run(payload) {
         },
         onEvent: notifyPhase,
       });
-      await flushMetaSb();
-      if (observationsSeen.length) {
-        try {
-          await chrome.runtime.sendMessage({
-            action: 'tier1:observations-save', observations: observationsSeen,
-          });
-        } catch { /* SW asleep — corpus keeps its prior state */ }
-      }
       tier1.metrics = applyMonotonic({
         ...(tier1.result?.metrics ?? {}),
         ...aggregateUsage(usage),
@@ -984,60 +927,80 @@ async function tier1Handle(msg) {
     }
 
     case 'tier1:status': {
-      // SET 24a — mirrors selectTier1StatusMetrics (src/tier1/metricsHelpers.ts):
-      // while running, ALWAYS derive live metrics from liveMetrics+usage — never
-      // prefer tier1.metrics, which can still hold a PRIOR run's finished result
-      // for the brief window between tier1Run() starting and its first onMetrics.
-      let metrics;
-      if (tier1.running) {
-        // Merge runner snapshot + usage; monoFloor prevents mid-run dips.
-        metrics = applyMonotonic({
-          ...(tier1.liveMetrics ?? {}),
-          ...aggregateUsage(tier1.usage ?? []),
-          model: tier1.model,
-          mode: tier1.mode,
+      let statusStep = 'select-metrics';
+      try {
+        let metrics;
+        if (tier1.running) {
+          statusStep = 'aggregate-usage';
+          const usageMetrics = aggregateUsage(tier1.usage ?? []);
+          statusStep = 'apply-monotonic';
+          metrics = applyMonotonic({
+            ...(tier1.liveMetrics ?? {}),
+            ...usageMetrics,
+            model: tier1.model,
+            mode: tier1.mode,
+            startedAt: tier1.startedAt,
+            live: true,
+          });
+        } else {
+          metrics = tier1.metrics;
+        }
+        statusStep = 'construct-response';
+        const events = Array.isArray(tier1.events) ? tier1.events : [];
+        return {
+          running: tier1.running,
+          paused: !!tier1.paused,
+          pausedGate: tier1.pausedGate || null,
+          judgmentCard: tier1.judgmentCard || null,
+          id: tier1.id,
           startedAt: tier1.startedAt,
-          live: true,
-        });
-      } else {
-        metrics = tier1.metrics;
+          prompt: tier1.prompt,
+          model: tier1.model,
+          mode: tier1.mode || 'rha',
+          metrics,
+          cost: tier1.cost,
+          counterfactual: tier1.counterfactual,
+          projectId: tier1.projectId || tier1.id || null,
+          corpus: tier1.corpus,
+          contractVersion: tier1.contractVersion || tier1.result?.contractVersion || null,
+          vaultVersion: (typeof chrome?.runtime?.getManifest === 'function'
+            ? chrome.runtime.getManifest().version
+            : null),
+          events,
+          totalEvents: events.length,
+          error: tier1.error,
+          hasResult: !!tier1.result,
+          summary: tier1.result ? {
+            title: tier1.result.spec.title,
+            features: tier1.result.spec.features.length,
+            suites: tier1.result.frozenTests.length,
+            problems: tier1.result.problems,
+          } : null,
+          diagnostic: null,
+        };
+      } catch (error) {
+        return {
+          running: tier1.running,
+          paused: !!tier1.paused,
+          id: tier1.id,
+          startedAt: tier1.startedAt,
+          prompt: tier1.prompt,
+          model: tier1.model,
+          mode: tier1.mode || 'rha',
+          metrics: null,
+          events: Array.isArray(tier1.events) ? tier1.events : [],
+          error: null,
+          diagnostic: {
+            boundary: 'offscreen:tier1:status',
+            step: statusStep,
+            name: error instanceof Error ? error.name : 'Error',
+            message: error instanceof Error ? error.message : String(error),
+            stack: error instanceof Error ? error.stack || null : null,
+            runId: tier1.id,
+            running: tier1.running,
+          },
+        };
       }
-      return {
-        running: tier1.running,
-        paused: !!tier1.paused,
-        pausedGate: tier1.pausedGate || null,
-        judgmentCard: tier1.judgmentCard || null,
-        id: tier1.id,
-        startedAt: tier1.startedAt,
-        prompt: tier1.prompt,
-        model: tier1.model,
-        mode: tier1.mode || 'rha',
-        metrics,
-        cost: tier1.cost,
-        counterfactual: tier1.counterfactual,
-        // SET 47g — always bind projectId (root founds project = run id).
-        projectId: tier1.projectId || tier1.id || null,
-        corpus: tier1.corpus,
-        contractVersion: tier1.contractVersion || tier1.result?.contractVersion || null,
-        // SET 47d — running vault version from the extension that owns this doc.
-        // SET 59a — getManifest is NOT a function in every Chromium fork's
-        // offscreen context (Comet). One unguarded call here killed the whole
-        // status response — and tier1:live with it — on every poll.
-        vaultVersion: (typeof chrome?.runtime?.getManifest === 'function'
-          ? chrome.runtime.getManifest().version
-          : null),
-        // Full history — the log is the audit trail; never window it.
-        events: tier1.events,
-        totalEvents: tier1.events.length,
-        error: tier1.error,
-        hasResult: !!tier1.result,
-        summary: tier1.result ? {
-          title: tier1.result.spec.title,
-          features: tier1.result.spec.features.length,
-          suites: tier1.result.frozenTests.length,
-          problems: tier1.result.problems,
-        } : null,
-      };
     }
     case 'tier1:export': {
       if (!tier1.result) return { error: 'No completed Tier 1 job to export' };

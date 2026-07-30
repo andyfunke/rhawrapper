@@ -54,8 +54,8 @@ class StaleWorldObservatoryLlm {
   }
 }
 
-describe('SET 101b — observatory poll gate', () => {
-  it('skips poll batch 2 when world is unchanged; emits one skip line', async () => {
+describe('SET 101b — observatory retirement', () => {
+  it('never polls, regardless of world advancement', async () => {
     const llm = new StaleWorldObservatoryLlm();
     const res = await runTier1Job({
       prompt: 'adder',
@@ -64,12 +64,8 @@ describe('SET 101b — observatory poll gate', () => {
       gates: { maxPasses: 6, stallLimit: 5, progressStall: 5 },
     });
 
-    expect(res.metrics.observatoryPollsSkipped).toBeGreaterThanOrEqual(1);
-    expect(res.log.some(e =>
-      /observatory: polls skipped — world unchanged since node \d+/.test(e.message),
-    )).toBe(true);
-    // First batch still polls; later batches with unchanged world do not.
-    expect(llm.observeCalls).toBeLessThanOrEqual(OBSERVATION_POLLS.length);
-    expect(res.metrics.observationPolls).toBe(llm.observeCalls);
+    expect(llm.observeCalls).toBe(0);
+    expect(res.metrics.observationPolls).toBe(0);
+    expect(res.metrics.observatoryEngineFailures).toBe(0);
   });
 });

@@ -44,6 +44,40 @@ describe('SET 22a host status inference', () => {
 });
 
 describe('SET 22a desync reissue', () => {
+  it('cancel aborts the active hung request immediately and never reissues it', async () => {
+    const events: string[] = [];
+    let cancelled = false;
+    let fetches = 0;
+    let activeSignal: AbortSignal | undefined;
+
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      fetches += 1;
+      activeSignal = init?.signal ?? undefined;
+      await new Promise<never>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        }, { once: true });
+      });
+    }));
+
+    const llm = new LocalLlmClient(undefined, undefined, {
+      baseURL: 'http://localhost:9999/v1',
+      model: 'test-model',
+      quietProbeMs: 60_000,
+      probeHost: async () => 'busy',
+      isCancelled: () => cancelled,
+      onProviderEvent: message => events.push(message),
+    });
+
+    const call = llm.vanillaDraw('cancel this');
+    await vi.waitFor(() => expect(fetches).toBe(1));
+    cancelled = true;
+    await expect(call).rejects.toThrow('cancelled by user');
+    expect(activeSignal?.aborted).toBe(true);
+    expect(fetches).toBe(1);
+    expect(events.some(event => /desync/.test(event))).toBe(false);
+  }, 15_000);
+
   it('mock idle + hung call → desync event + exactly one reissue with identical body', async () => {
     const events: string[] = [];
     const bodies: unknown[] = [];

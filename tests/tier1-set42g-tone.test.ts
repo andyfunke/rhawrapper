@@ -14,27 +14,27 @@ import {
 } from '../src/tier1/eventTone';
 
 describe('SET 42g friction tone', () => {
-  it('registers friction kinds and maps to CSS friction', () => {
-    expect(EVENT_KIND_TONES['rejected-draw']).toBe('friction');
+  it('registers rejection as red while retry friction remains orange', () => {
+    expect(EVENT_KIND_TONES['rejected-draw']).toBe('red');
     expect(EVENT_KIND_TONES['incumbent-kept']).toBe('friction');
     expect(EVENT_KIND_TONES['skip-no-track']).toBe('friction');
     expect(EVENT_KIND_TONES['partial-passing']).toBe('friction');
-    expect(EVENT_KIND_TONES['program-parse-rejection']).toBe('friction');
-    expect(EVENT_KIND_TONES['vet-rejection']).toBe('friction');
+    expect(EVENT_KIND_TONES['program-parse-rejection']).toBe('red');
+    expect(EVENT_KIND_TONES['vet-rejection']).toBe('red');
     expect(toneToCss('friction')).toBe('friction');
-    expect(toneForKind('rejected-draw')).toBe('friction');
+    expect(toneForKind('rejected-draw')).toBe('red');
   });
 
-  it('PINNED — rejected draws / parse / vet → friction (not red)', () => {
+  it('PINNED — rejected draws / parse / vet are always red', () => {
     const pinned = [
-      { message: 'build draw rejected: syntax error', expect: 'friction' },
-      { message: 'repair draw rejected: empty', expect: 'friction' },
-      { message: 'reset draw rejected: no parse', expect: 'friction' },
-      { message: 'program-parse rejection — incumbent kept', expect: 'friction' },
-      { message: 'artifact vet rejected: boundary', expect: 'friction' },
+      { message: 'build draw rejected: syntax error', expect: 'red' },
+      { message: 'repair draw rejected: empty', expect: 'red' },
+      { message: 'reset draw rejected: no parse', expect: 'red' },
+      { message: 'program-parse rejection — incumbent kept', expect: 'red' },
+      { message: 'artifact vet rejected: boundary', expect: 'red' },
       { message: 'pass 2: no improvement — incumbent kept', expect: 'friction' },
       { message: 'retry skipped: no new track to lay', expect: 'friction' },
-      { message: '3/5 passing', expect: 'friction' },
+      { message: '3/5 passing', expect: 'red' },
     ] as const;
     for (const p of pinned) {
       expect(eventTone({ message: p.message, phase: 'rha' }), p.message).toBe(p.expect);

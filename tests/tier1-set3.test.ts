@@ -47,6 +47,10 @@ describe('SET 3b clades', () => {
       name: 'x', kind: 'behavior', body: '',
       clade: { branch: 'freeform', family: 'freeform', bindings: {} },
     })).toBeNull();
+    expect(rebindCladeBody({
+      name: 'round-trip', kind: 'edge', body: '',
+      clade: { branch: 'algebraic', family: 'roundtrip', bindings: { symbol: 'encodeId' } },
+    })).toBeNull();
   });
 });
 

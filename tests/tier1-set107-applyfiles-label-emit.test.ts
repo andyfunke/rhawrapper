@@ -76,7 +76,7 @@ describe('SET 107 — applyFiles label emit', () => {
       onEvent: e => events.push(`${e.phase}: ${e.message}`),
     });
 
-    expect(events.some(m => /^rha: reset draw applied: src\/add\.ts$/.test(m))).toBe(true);
+    expect(events.some(m => /^rha: reset draw applied as repair layer: src\/add\.ts$/.test(m))).toBe(true);
   });
 
   it('rejected reset draw emits no applied line', async () => {

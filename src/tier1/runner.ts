@@ -80,13 +80,7 @@ import {
 import type { WatchDisposition, WatchEpoch } from './watcher';
 import {
   ObservationLedger,
-  OBSERVATION_POLLS,
-  astFacts,
-  formatAstFacts,
-  formatObservatoryEvent,
   formatObservatoryPage,
-  parsePoll,
-  pollPrompt,
 } from './observatory';
 import type { Observation } from './observatory';
 import {
@@ -133,6 +127,9 @@ import type { DefectRegistrySnapshot } from './defectRegistry';
 import { ActionLedger } from './actionLedger';
 import type { ActionLedgerSnapshot } from './actionLedger';
 import { ArtifactState } from './artifactState';
+import { BoundedRhaLoop } from './rhaLoop';
+import { extractModuleDeclarations } from './repairLayers';
+import type { PreparedLayerTrial, RepairDispatch } from './rhaLoop';
 import {
   promoteLessonsToHandlerCandidates,
   distillEditShape,
@@ -231,7 +228,7 @@ import { formatFillBatchTargets, formatFillDropMessage } from './fillHonesty';
 import { substrateFillOne } from './substrateFill';
 import { fireShapeMatch, joinShapeMatch } from './asyncShapeMatch';
 import type { ShapeMatchResult } from './asyncShapeMatch';
-import { assembleCaseFrame, extractHole, isBuildOverreach, isOverreach } from './frame';
+import { assembleCaseFrame, extractHole, isBuildOverreach, isIrBodyOverreach, isOverreach } from './frame';
 import type { CaseFrame } from './frame';
 import { BUILD_SYSTEM_HOLE, IR_SYSTEM_HOLE } from '../core/prompts';
 import {
@@ -761,6 +758,27 @@ const TEMPS: (number | undefined)[] = [undefined, 0.5, 0.75, 1.0];
 /** SET 64 — L2 schema-guided interpretation: K=1 per loop, ≤3 loops/class. */
 const L2_TEMPS = [0.3, 0.7, 1.0] as const;
 
+/** Bounded concurrency for independent CPU/local-oracle work only. */
+async function mapLocalConcurrent<T, R>(
+  values: readonly T[],
+  concurrency: number,
+  fn: (value: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(values.length);
+  let cursor = 0;
+  const workers = Array.from(
+    { length: Math.min(Math.max(1, concurrency), values.length) },
+    async () => {
+      while (cursor < values.length) {
+        const index = cursor++;
+        out[index] = await fn(values[index]!, index);
+      }
+    },
+  );
+  await Promise.all(workers);
+  return out;
+}
+
 export async function runTier1Job(opts: {
   /**
    * User-facing / provenance prompt (RAW — never includes the harness
@@ -825,9 +843,9 @@ export async function runTier1Job(opts: {
   priorDroppedCaseNames?: string[];
   /** SET 38c — prior-run parse-poison count for recurrence report line. */
   priorParsePoisonIncidents?: number;
-  /** SET 64 — metasupercache inputs from prior epochs (host-loaded). */
+  /** @deprecated Historical corpse verdicts are ignored across runs. */
   metaSb?: { corpseHashes?: string[] };
-  /** SET 64 — candidate record sink; host persists under metaSb:<runId>. */
+  /** Optional run-local diagnostic candidate sink. */
   onMetaCandidate?: (rec: MetaCandidateRecord) => void;
   /** SET 85 — observations carried in from prior epochs (append-only corpus). */
   observations?: Observation[];
@@ -1264,8 +1282,11 @@ export async function runTier1Job(opts: {
   const ADVANCING_TYPES = new Set<LedgerRow['type']>(['test', 'code', 'resolution', 'spec']);
   const ADVANCING_STATUSES = new Set(['pass', 'healed']);
   const hasWorldAdvancedSince = (rows: readonly LedgerRow[], step: number): boolean =>
-    rows.some(row => row.step > step
-      && (ADVANCING_TYPES.has(row.type) || (row.status != null && ADVANCING_STATUSES.has(row.status))));
+    rows.some(row => row.step > step && (
+      ADVANCING_TYPES.has(row.type)
+      || (row.status != null && ADVANCING_STATUSES.has(row.status))
+      || (row.type === 'decision' && row.summary.startsWith('IR candidate '))
+    ));
 
   /**
    * Fires on every need-to-submit-context trigger. Returns the union page for
@@ -1351,89 +1372,21 @@ export async function runTier1Job(opts: {
     return formatUnionPage(digest, watch.reading);
   };
 
-  // SET 85 — THE OBSERVATORY: the passive agent, APPEND-ONLY. It never
-  // replaces what it learned; each question is its own decoupled poll over
-  // the SAME deterministic AST facts, and every accepted item accumulates as
-  // an artifact (subject + claim + evidence + sighting count).
+  // Historical observations can still render when explicitly supplied with
+  // this invocation, but the advisory model polling loop is retired.
   const observations = new ObservationLedger(opts.observations ?? []);
-  const observatory = createAgentHealth();
-  /** SET 101b — ledger step at last observatory poll batch (world-advance gate). */
-  let lastObservatoryStep = 0;
-  const runObservatory = async (artifact: GeneratedFile[], findings: string): Promise<string | null> => {
-    // SET 88e — bound receiver; see the watcher site.
-    const engine = (opts.llm as {
-      observe?: (p: string, sys: string) => Promise<string>;
-    }).observe?.bind(opts.llm);
-    if (typeof engine !== 'function' || !artifact.length) {
-      return formatObservatoryPage(observations);
-    }
-    // SET 101b — same world-advance predicate as watcher synthesis skip.
-    const rows = supergit.allRows();
-    if (lastObservatoryStep > 0 && !hasWorldAdvancedSince(rows, lastObservatoryStep)) {
-      metrics.observatoryPollsSkipped++;
-      emit('rha', null,
-        `observatory: polls skipped — world unchanged since node ${lastObservatoryStep}`);
-      return formatObservatoryPage(observations);
-    }
-    const facts = astFacts(artifact);
-    const astPage = formatAstFacts(facts);
-    const now = new Date().toISOString();
-    let added = 0;
-    let corroborated = 0;
-    let polled = 0;
-    let pollDetail: string | undefined;
-    for (const poll of OBSERVATION_POLLS) {
-      bail();
-      try {
-        const raw = await engine(pollPrompt(poll, astPage, findings), poll.system);
-        polled++;
-        metrics.observationPolls++;
-        noteSuccess(observatory);
-        for (const item of parsePoll(raw)) {
-          const evidence = facts.declarations
-            .filter(d => d.symbol === item.subject || d.path === item.subject)
-            .slice(0, 2)
-            .map(d => `${d.path}: ${d.kind} ${d.symbol}`);
-          if (observations.append(poll.kind, item.subject, item.claim, evidence, now)) {
-            added++; metrics.observationsNew++;
-          } else {
-            corroborated++; metrics.observationsCorroborated++;
-          }
-        }
-      } catch (err) {
-        // SET 88f — every poll is attempted every sweep. A failing engine costs
-        // one call per question; a skipped poll costs an observation we never
-        // take, and the polls are decoupled precisely so one can fail alone.
-        noteFailure(observatory, err);
-        pollDetail = failureDetail(observatory);
-        metrics.observatoryEngineFailures++;
-        supergit.recordNode({
-          type: 'lesson', status: 'fail',
-          summary: `observatory poll "${poll.kind}" threw: ${pollDetail}`,
-        });
-      }
-    }
-    if (polled || pollDetail) {
-      // SET 101b — mark the poll epoch so an unchanged world skips the next batch.
-      if (polled) {
-        const afterRows = supergit.allRows();
-        lastObservatoryStep = afterRows[afterRows.length - 1]?.step ?? lastObservatoryStep;
-      }
-      emit('rha', null,
-        formatObservatoryEvent(polled, added, corroborated, observations.size, pollDetail));
-      for (const o of observations.all().slice(0, 3)) {
-        opts.onObservation?.(o);
-      }
-    }
+  const runObservatory = async (
+    _artifact: GeneratedFile[],
+    _findings: string,
+  ): Promise<string | null> => {
     return formatObservatoryPage(observations);
   };
 
   const metaRecords: MetaCandidateRecord[] = [];
 
-  // SET 64 — corpse detection state (per-run + cross-run caches) and the
-  // metasupercache candidate sink (host persists under metaSb:<runId>).
+  // Corpse detection is scoped to this invocation.
   const runDrawHashes = new Set<string>();
-  const metaCorpseHashes = new Set<string>(opts.metaSb?.corpseHashes ?? []);
+  const metaCorpseHashes = new Set<string>();
   const perCaseCorpseCount = new Map<string, number>();
   const noteCorpseRejection = (
     stage: Tier1Event['phase'],
@@ -1912,64 +1865,79 @@ export async function runTier1Job(opts: {
         const bp = priorDropped.some(n => caseNamesMatch(n, b.name)) ? 0 : 1;
         return ap - bp;
       });
+    // Exhaust deterministic bodies for the entire feature before the first
+    // model call. Local single-case evaluations are independent and bounded;
+    // their results are committed in plan order.
+    let modelHoles = stillHoles;
+    if (opts.runSuite && stillHoles.length) {
+      emit('ir', feature.id,
+        `mechanical sweep: evaluating ${stillHoles.length} planned case(s) before any model fill`);
+      const evaluated = await mapLocalConcurrent(stillHoles, 4, async h => {
+        let empty = 0;
+        let vacuous = 0;
+        const hit = await substrateFillOne({
+          spec,
+          feature,
+          caseGen: { name: h.name, kind: h.kind, body: '', symbol: h.symbol },
+          plannedCase: h,
+          stubs: stubArtifact(spec),
+          runSuite: opts.runSuite!,
+          imports: trialParts.imports,
+          onMechanismResult: (_mechanism, result) => {
+            if (result === 'empty') empty++;
+            else if (result === 'vacuous') vacuous++;
+          },
+        });
+        return { h, hit, empty, vacuous };
+      });
+      modelHoles = [];
+      for (const result of evaluated) {
+        metrics.substrateFillEmptyMechanisms += result.empty;
+        metrics.substrateFillVacuousMechanisms += result.vacuous;
+        if (!result.hit) {
+          metrics.substrateFillEscalations++;
+          modelHoles.push(result.h);
+          emit('ir', feature.id,
+            `case "${result.h.name}" mechanical refusal: no honest red body (${result.empty} empty, ${result.vacuous} vacuous)`);
+          continue;
+        }
+        trialParts.cases.push({
+          name: result.h.name,
+          kind: result.h.kind,
+          body: result.hit.body,
+          clade: classifyCaseClade(
+            { name: result.h.name, kind: result.h.kind, body: result.hit.body },
+            result.h.symbol,
+          ),
+        });
+        metrics.substrateFillHits++;
+        emit('ir', feature.id,
+          `case "${result.h.name}" filled from substrate: ${result.hit.mechanism} (0 tok)`);
+      }
+    } else if (stillHoles.length) {
+      metrics.substrateFillEscalations += stillHoles.length;
+    }
     // SET 71 — per-NODE K-draws (Andy, 2026-07-27: "there should be 9"): the
     // bounded unit of a permutation batch is the CASE, not a 3-case bundle.
     // Single-target draws land almost always; bundled tails truncate. Cost is
     // 3× fill calls, bought deliberately for structural empty-tail immunity.
-    for (let i = 0; i < stillHoles.length; i += 1) {
+    for (let i = 0; i < modelHoles.length; i += 1) {
       bail();
-      let batch = stillHoles.slice(i, i + 1);
+      const batch = modelHoles.slice(i, i + 1);
       // SET 28b — name every case this batch targets BEFORE drawing, so a
       // dropped case always has ≥1 attempt event naming it even if every
       // draw in the batch subsequently throws.
       for (const h of batch) fillCandBatch.set(h.name, (fillCandBatch.get(h.name) ?? 0) + 1);
       emit('ir', feature.id, formatFillBatchTargets(batch.map(h => h.name)));
-      // SET 97 — no model draw until every deterministic body mechanism has
-      // either failed to produce a red case or been rejected as vacuous.
-      if (opts.runSuite) {
-        const escalated: PlannedCase[] = [];
-        for (const h of batch) {
-          const hit = await substrateFillOne({
-            spec,
-            feature,
-            caseGen: { name: h.name, kind: h.kind, body: '', symbol: h.symbol },
-            plannedCase: h,
-            stubs: stubArtifact(spec),
-            runSuite: opts.runSuite,
-            imports: trialParts.imports,
-            onMechanismResult: (_mechanism, result) => {
-              if (result === 'empty') metrics.substrateFillEmptyMechanisms++;
-              else if (result === 'vacuous') metrics.substrateFillVacuousMechanisms++;
-            },
-          });
-          if (!hit) {
-            metrics.substrateFillEscalations++;
-            escalated.push(h);
-            continue;
-          }
-          trialParts.cases.push({
-            name: h.name,
-            kind: h.kind,
-            body: hit.body,
-            clade: classifyCaseClade({ name: h.name, kind: h.kind, body: hit.body }, h.symbol),
-          });
-          metrics.substrateFillHits++;
-          emit('ir', feature.id,
-            `case "${h.name}" filled from substrate: ${hit.mechanism} (0 tok)`);
-        }
-        batch = escalated;
-      } else {
-        metrics.substrateFillEscalations += batch.length;
-      }
-      if (!batch.length) continue;
       // SET 95c — hole-only canary (primary fill site ONLY, gated OFF by
       // default): the harness assembles the deterministic `it()` frame
       // before the draw; the model is asked to return the assertion body
       // alone. `holeFrame` rides in `holeReq.errors` below and gates
       // acceptance after the draw returns.
-      const holeFrame = gates.holeOnlyFill && batch.length === 1
+      const irBodyFrame = batch.length === 1
         ? assembleCaseFrame(feature, batch[0]!.name, batch[0]!.kind)
         : null;
+      const holeFrame = gates.holeOnlyFill ? irBodyFrame : null;
       // SET 17 — freeform planned cases get a superbuffer instead of naked draws.
       let irSuperbuffer = '';
       let irDigestPreamble = '';
@@ -2110,8 +2078,10 @@ export async function runTier1Job(opts: {
             // Acceptance replaces `body` with the extracted assertion ONLY
             // — the frame around it is context, never re-stored (IRParts
             // case bodies are assertion-only by contract).
-            if (holeFrame) {
-              const overreach = isOverreach(body, holeFrame.holeBudgetBytes);
+            if (irBodyFrame) {
+              const overreach = gates.holeOnlyFill
+                ? isOverreach(body, irBodyFrame.holeBudgetBytes)
+                : isIrBodyOverreach(body, irBodyFrame.holeBudgetBytes);
               if (overreach.over) {
                 metrics.overreachBodyRejections++;
                 findings++;
@@ -2186,6 +2156,14 @@ export async function runTier1Job(opts: {
           cands.push({
             value: accepted, temp, score, findings,
             label: `${score}/${batch.length} passing`,
+          });
+          supergit.recordNode({
+            type: 'decision',
+            featureId: feature.id,
+            status: score === batch.length ? 'pass' : 'fail',
+            summary:
+              `IR candidate ${ci + 1}/${PERMUTATION_TEMPS.length} parsed: `
+              + `${score}/${batch.length} cases admitted, ${findings} refused`,
           });
           // SET 76 — every drawn BODY informs the metasupercache, whether it
           // wins or dies (Andy: "they aren't informing the metasupercache").
@@ -2306,7 +2284,7 @@ export async function runTier1Job(opts: {
               // for single-target rescue; only the END of the fill ladder
               // (post-rescue, post-fallback) may pronounce a drop.
               emit('ir', feature.id,
-                `case "${h.name}" empty in all candidates — queued for single-target rescue (0 tok)`);
+                `node failure: case "${h.name}" — ${cands.length}/${PERMUTATION_TEMPS.length} model draws exhausted; resolution: queued for bounded relay`);
             }
           }
         }
@@ -2331,95 +2309,18 @@ export async function runTier1Job(opts: {
     // its own dedicated candidate batch; re-drawing here duplicated it.
     // Missing cases flow to the fallback below, then SET 70 re-enqueue.
 
-    // SET 2 — generateTests only as structural fallback.
-    // Prefer plan-bound parts; content-only fixtures (MockLlm) freeze as-is
-    // whenever the plan-bound path left required cases unfilled.
+    // A missing case has already exhausted its deterministic sweep and its
+    // bounded single-case permutation ladder. Re-running full-suite
+    // generateTests against the unchanged world duplicates work, expands the
+    // output unit, and lets one hole rewrite its neighbors. Preserve the node
+    // for the changed-world relay; do not spend another model call here.
     let fixtureContent: string | null = null;
     if (missing.length) {
-      emit('ir', feature.id, formatFillBatchTargets(missing.map(p => p.name), 'fallback'));
       usedFallbackFill.add(feature.id);
       for (const p of missing) fillFallBatch.set(p.name, (fillFallBatch.get(p.name) ?? 0) + 1);
-      // SET 73 — the fallback fill was the last NAKED draw in the IR phase:
-      // no superbuffer (Andy: "superbuffer isn't invoked before this LLM call
-      // and it should always be") and only gates.irAttempts=2 tries. It now
-      // carries the salient node — this feature's encoded spec, stub contract,
-      // substrate handoff, concept, and the sibling cases already filled this
-      // cycle — and walks the full 3-rung ladder like every other call.
-      await synthesizeForDraw('ir', feature.id, stubArtifact(spec));
-      const fbContext = assembleContext({
-        stage: 'ir',
-        featureId: feature.id,
-        spec, feature, parts: trialParts,
-        stubs: feature.stubs,
-        lessons: opts.lessons ?? [],
-        siblingParts: irPartsByFeature,
-        target: missing.map(p => p.name).join(' | ') || feature.id,
-        conceptText: conceptByFeature.get(feature.id) ?? null,
-        substrateHandoff: substrateHandoffFor(feature.id),
-        ledgerRows: supergit.allRows(),
-        artifact: stubArtifact(spec),
-        cachedReading: watch.reading,
-        signature: feature.exports[0]
-          ? { name: feature.exports[0].symbol, params: [], returnType: 'unknown' }
-          : null,
-      });
-      const fbBuffer = emitSuperbufferAssembly('ir', feature.id, fbContext.assembly, 'fill');
-      const fbTries = Math.max(gates.irAttempts, PERMUTATION_TEMPS.length);
-      for (let attempt = 0; attempt < fbTries; attempt++) {
-        bail();
-        if (attempt > 0) metrics.irRedraws++;
-        for (const p of missing) fillDraws.set(p.name, (fillDraws.get(p.name) ?? 0) + 1);
-        const { result: out } = await actionLedger.runAction({
-          kind: 'llm:generateTests',
-          target: feature.id,
-          phase: 'ir',
-          startEvidence: {
-            attempt: attempt + 1, candidateN: attempt + 1, candidateK: fbTries,
-          },
-          fn: () => opts.llm.generateTests(spec, feature,
-            [
-              `Plan-bound fallback. Required cases: ${plan.cases.map(c => `${c.kind}:${c.name}`).join(', ')}`,
-              fbBuffer,
-            ].filter(Boolean).join('\n\n'),
-            {
-              attempt: attempt + 1,
-              temperature: PERMUTATION_TEMPS[Math.min(attempt, PERMUTATION_TEMPS.length - 1)],
-              candidate: { n: attempt + 1, k: fbTries },
-            }),
-        });
-        if (out.parts?.cases.length) {
-          for (const c of out.parts.cases) {
-            const planned = plan.cases.find(p => caseNamesMatch(p.name, c.name));
-            if (!planned) continue;
-            let body = c.body;
-            const uw = unwrapCaseBody(body);
-            if (uw.unwrapped) { body = uw.body; metrics.mechanicalFixes++; }
-            if (!acceptCaseBody(body)) {
-              const lint = dynamicEvalLint(body);
-              if (lint) {
-                problems.push(`${feature.id}: case "${planned.name}" dropped — ${lint} (coverage reduced)`);
-                emit('ir', feature.id, `case "${planned.name}" dropped — ${lint} (coverage reduced)`);
-                have.add(planned.name); // do not retry a forbidden synthesis pattern
-              }
-              continue;
-            }
-            if (surfaceConformanceErrors(body, allowed).length) continue;
-            if (!have.has(planned.name)) {
-              trialParts.cases.push({ ...c, name: planned.name, kind: planned.kind, body });
-              have.add(planned.name);
-            }
-          }
-          if (out.parts.imports.length) trialParts.imports = plan.imports;
-          if (!plan.cases.some(p => !have.has(p.name))) break;
-        } else if (
-          out.content
-          && !validateSuiteShape(out.content).length
-          && !suiteSyntaxError(out.content)
-        ) {
-          fixtureContent = out.content;
-          break;
-        }
-        if (!missing.some(p => !have.has(p.name))) break;
+      for (const p of missing) {
+        emit('ir', feature.id,
+          `node failure: case "${p.name}" unresolved after bounded ladder; resolution: held for changed-world relay (no duplicate full-suite draw)`);
       }
     }
 
@@ -3843,22 +3744,170 @@ await opts.onPhaseGate?.('ir-contract');
     problems.push(`build phase failed: 0/${nFiles} files — RHA skipped`);
   }
 
-  // Current artifact snapshot: built implementations where available, stubs
-  // where not. Reads flow through `artifactState`; only `commitWrites` /
-  // `adoptCandidate` / `evaluateCandidateTrial` / `restoreSnapshot` /
-  // `deletePath` mutate — the SET 89 §9.4 ownership constraint.
-  const artifactFiles = (): GeneratedFile[] => {
-    const out: GeneratedFile[] = [];
-    for (const feature of ordered) {
-      for (const stub of feature.stubs) out.push(artifactState.get(stub.path) ?? stub);
+  // Freeze the completed build. From this point onward the canonical
+  // implementation state is immutable base bytes plus append-only repair
+  // layers. `artifactState` remains the build/action ledger only; RHA is not
+  // permitted to write effective whole files back into it.
+  const frozenBuildByPath = new Map<string, GeneratedFile>();
+  for (const feature of ordered) {
+    for (const stub of feature.stubs) {
+      frozenBuildByPath.set(stub.path, artifactState.get(stub.path) ?? stub);
     }
-    return out;
+  }
+  const boundedRha = new BoundedRhaLoop([...frozenBuildByPath.values()]);
+  let projectedTrialFiles: GeneratedFile[] | null = null;
+
+  // Current artifact projection: either an explicitly prepared (noncanonical)
+  // candidate trial or the deterministic link of frozen base + accepted
+  // layers. Trial bytes are never stored in canonical state.
+  const artifactFiles = (): GeneratedFile[] => {
+    const files = projectedTrialFiles ?? boundedRha.effectiveFiles();
+    return files.map(file => ({ ...file }));
   };
   const depContextOf = (feature: (typeof ordered)[number]): GeneratedFile[] =>
     feature.deps
       .flatMap(id => spec.features.find(f => f.id === id)?.files ?? [])
-      .map(p => artifactState.get(p))
+      .map(p => artifactFiles().find(file => file.path === p))
       .filter((f): f is GeneratedFile => f != null);
+
+  const declarationTextBySymbol = (file: GeneratedFile | undefined): Map<string, string> =>
+    new Map((file ? extractModuleDeclarations(file.content) : [])
+      .map(declaration => [declaration.symbol, declaration.text.replace(/\s+/g, ' ').trim()]));
+
+  /**
+   * Derive a symbol dispatch from measured evidence and the actual declaration
+   * delta. A candidate may narrow a proven dispatch; it may never expand one.
+   */
+  const dispatchForCandidate = (
+    feature: FeatureNode,
+    candidates: readonly GeneratedFile[],
+    findingKeys: readonly string[],
+    evidenceText: string,
+    id: string,
+  ): RepairDispatch | { reason: string } => {
+    const current = new Map(artifactFiles().map(file => [file.path, file]));
+    const evidence = `${findingKeys.join('\n')}\n${evidenceText}`;
+    const targets: RepairDispatch['targets'] = [];
+    for (const candidate of candidates.filter(file => feature.files.includes(file.path))) {
+      const currentFile = current.get(candidate.path);
+      const before = declarationTextBySymbol(currentFile);
+      const after = declarationTextBySymbol(candidate);
+      let changed = [...new Set([...before.keys(), ...after.keys()])]
+        .filter(symbol => before.get(symbol) !== after.get(symbol));
+      const declaredForPath = [...new Set([
+        ...feature.exports
+          .filter(exp => exp.file === candidate.path)
+          .map(exp => exp.symbol),
+        ...feature.stubs
+          .filter(stub => stub.path === candidate.path)
+          .flatMap(stub => extractModuleDeclarations(stub.content))
+          .filter(declaration => declaration.kind !== 'interface' && declaration.kind !== 'type')
+          .map(declaration => declaration.symbol),
+      ])];
+      const importLines = (source: string): string[] =>
+        source.split('\n').map(line => line.trim()).filter(line => /^import\b/.test(line));
+      const importsChanged =
+        importLines(currentFile?.content ?? '').join('\n') !== importLines(candidate.content).join('\n');
+      if (!changed.length && importsChanged) {
+        changed = [...declaredForPath];
+      }
+      if (!changed.length) continue;
+      const evidenced = changed.filter(symbol =>
+        new RegExp(`\\b${symbol.replace(/[$]/g, '\\$&')}\\b`).test(evidence));
+      // One changed declaration is itself a bounded node. Multiple changed
+      // declarations require independent evidence for every admitted symbol.
+      const symbols = evidenced.length === changed.length
+        ? changed
+        : changed.length === 1 && (declaredForPath.includes(changed[0]!) || evidenced.length === 1)
+          ? changed
+          : [];
+      if (!symbols.length) {
+        return {
+          reason: `candidate changed undispatched declarations in ${candidate.path}: ${changed.join(', ')}`,
+        };
+      }
+      targets.push({ path: candidate.path, symbols });
+    }
+    if (!targets.length) return { reason: 'candidate contains no bounded declaration change' };
+    return {
+      id,
+      featureId: feature.id,
+      findingKeys: findingKeys.length ? [...findingKeys] : [`repair|${feature.id}|${id}`],
+      targets,
+    };
+  };
+
+  const prepareLayerTrial = (
+    feature: FeatureNode,
+    candidates: readonly GeneratedFile[],
+    findingKeys: readonly string[],
+    evidenceText: string,
+    id: string,
+  ): PreparedLayerTrial | null => {
+    const dispatch = dispatchForCandidate(feature, candidates, findingKeys, evidenceText, id);
+    if ('reason' in dispatch) {
+      emit('rha', feature.id, `layer trial refused: ${dispatch.reason}`);
+      return null;
+    }
+    const prepared = boundedRha.prepare(dispatch, candidates);
+    if (!prepared.ok) {
+      emit('rha', feature.id, `layer trial refused: ${prepared.reason}`);
+      return null;
+    }
+    projectedTrialFiles = prepared.trial.effectiveFiles.map(file => ({ ...file }));
+    emit('rha', feature.id,
+      `layer trial prepared: ${prepared.trial.layers.map(layer => layer.path).join(', ')}`);
+    return prepared.trial;
+  };
+
+  const adoptMeasuredLayerTrial = async (
+    feature: FeatureNode,
+    candidates: readonly GeneratedFile[],
+    findingKeys: readonly string[],
+    evidenceText: string,
+    frozenTest: string,
+    id: string,
+  ): Promise<boolean> => {
+    projectedTrialFiles = null;
+    const before = await opts.runSuite!(boundedRha.effectiveFiles(), {
+      path: feature.testFile,
+      content: frozenTest,
+    });
+    const trial = prepareLayerTrial(feature, candidates, findingKeys, evidenceText, id);
+    if (!trial) return false;
+    const measured = await boundedRha.measure(trial, async effectiveFiles => {
+      const after = await opts.runSuite!(effectiveFiles, {
+        path: feature.testFile,
+        content: frozenTest,
+      });
+      const beforeScore = before.crashed ? 0 : Math.max(0, before.total - before.failures.length);
+      const afterScore = after.crashed ? 0 : Math.max(0, after.total - after.failures.length);
+      return {
+        beforeScore,
+        afterScore,
+        // Exact identity reconciliation is owned by the authoritative
+        // measurement immediately after append. Here, a fully green suite
+        // proves every dispatched finding absent; otherwise strict score
+        // improvement is required.
+        remainingFindingKeys: !after.crashed && after.failures.length === 0
+          ? []
+          : [...findingKeys],
+        crashed: !!after.crashed,
+      };
+    });
+    projectedTrialFiles = null;
+    if (!measured.accepted) {
+      emit('rha', feature.id,
+        `layer trial rejected: ${measured.reason} (${measured.confirmation.beforeScore}→${measured.confirmation.afterScore})`);
+      return false;
+    }
+    boundedRha.appendMeasuredWinner(measured);
+    noteFileDraw(measured.layers.map(layer => layer.basePath));
+    emit('rha', feature.id,
+      `repair layer accepted by confirming measurement: ${measured.layers.map(layer => layer.path).join(', ')} `
+      + `(${measured.confirmation.beforeScore}→${measured.confirmation.afterScore})`);
+    return true;
+  };
 
   // Phase D: authenticate + RHA convergence. Not a naive retry: each unit
   // walks the SAME progression ladder as the local engine —
@@ -3988,11 +4037,20 @@ await opts.onPhaseGate?.('ir-contract');
             }
           }
         } else {
-          artifactState.commitWrites({
-            files: [{ path: fix.path, content: fix.content }],
-            phase: 'rha', target: featureId, kind: 'substrate-mechanical-fix',
-          });
-          noteFileDraw([fix.path]);
+          const feat = ordered.find(f => f.id === featureId);
+          const frozenTest = frozenByFeature.get(featureId);
+          if (!feat || frozenTest == null || !await adoptMeasuredLayerTrial(
+            feat,
+            [{ path: fix.path, content: fix.content }],
+            [fix.classKey],
+            `${fix.classKey}\n${fix.note}`,
+            frozenTest,
+            `mechanical-${featureId}-${metrics.substrateAttempts}-${fix.path}`,
+          )) {
+            emit('rha', featureId,
+              `mechanical fix refused by layer measurement: ${fix.classKey} in ${fix.path}`);
+            continue;
+          }
         }
         metrics.mechanicalFixes++;
         metrics.substrateEditsApplied++;
@@ -4586,7 +4644,12 @@ await opts.onPhaseGate?.('ir-contract');
       ): Promise<boolean> => {
         const violations = boundaryViolations(fresh, feature);
         if (violations.length) emit('rha', feature.id, `boundary violations dropped: ${violations.join('; ')}`);
-        const owned = fresh.filter(f => feature.files.includes(f.path));
+        const ownedRaw = fresh.filter(f => feature.files.includes(f.path));
+        // Apply the deterministic export contract before both trial and
+        // adoption so the measured bytes are exactly the bytes eligible for
+        // append. Trial/adoption may never evaluate two different candidates.
+        const preConformed = conformExportsToStubs(ownedRaw, feature.stubs);
+        const owned = preConformed.files;
         const acceptWrite = async (
           f: GeneratedFile,
           base: GeneratedFile[],
@@ -4636,17 +4699,12 @@ await opts.onPhaseGate?.('ir-contract');
             ));
             return null;
           }
-          artifactState.commitWrites({
-            files: [file], phase: 'rha', target: feature.id, kind: 'rha-write',
-          });
-          emit('rha', feature.id, `write committed: ${file.path} (${file.content.length}B)`);
-          noteFileDraw([file.path]);
           return file;
         };
         if (applyOpts?.vet) {
           const base = artifactFiles().filter(f => !owned.some(o => o.path === f.path));
           // SET 43c — conform exports to stubs before vet/measure.
-          const conformed = conformExportsToStubs(owned, feature.stubs);
+          const conformed = preConformed;
           const seenConformRha = new Set<string>();
           for (const fx of conformed.fixes) {
             const k = `${fx.path}\0${fx.note}`;
@@ -4673,11 +4731,24 @@ await opts.onPhaseGate?.('ir-contract');
             if (!acceptedFile) { allOk = false; continue; }
             accepted.push(acceptedFile);
           }
-          if (accepted.length) {
+          if (!allOk || !accepted.length) return false;
+          const findingKeys = [...prevClasses.keys()];
+          const evidenceText = [...prevClasses.entries()]
+            .map(([key, message]) => `${key}: ${message}`)
+            .join('\n');
+          const adopted = await adoptMeasuredLayerTrial(
+            feature,
+            accepted,
+            findingKeys,
+            evidenceText,
+            frozen!,
+            `${applyOpts.label ?? 'winner'}-${feature.id}-${metrics.candidatesAccepted + 1}`,
+          );
+          if (adopted) {
             emit('rha', feature.id,
-              `${applyOpts.label ?? 'draw'} applied: ${accepted.map(f => f.path).join(', ')}`);
+              `${applyOpts.label ?? 'draw'} applied as repair layer: ${accepted.map(f => f.path).join(', ')}`);
           }
-          return allOk;
+          return adopted;
         }
         let allOk = true;
         const accepted: GeneratedFile[] = [];
@@ -4686,11 +4757,22 @@ await opts.onPhaseGate?.('ir-contract');
           if (!acceptedFile) { allOk = false; continue; }
           accepted.push(acceptedFile);
         }
-        if (accepted.length) {
-          emit('rha', feature.id,
-            `${applyOpts?.label ?? 'draw'} applied: ${accepted.map(f => f.path).join(', ')}`);
+        if (!allOk || !accepted.length) {
+          projectedTrialFiles = null;
+          return false;
         }
-        return allOk;
+        const findingKeys = [...prevClasses.keys()];
+        const evidenceText = [...prevClasses.entries()]
+          .map(([key, message]) => `${key}: ${message}`)
+          .join('\n');
+        const trial = prepareLayerTrial(
+          feature,
+          accepted,
+          findingKeys,
+          evidenceText,
+          `trial-${feature.id}-${metrics.candidatesDrawn}`,
+        );
+        return trial != null;
       };
 
       const findingsOf = (errs: AuthErr[]): Finding[] => errs.map(e => {
@@ -4788,6 +4870,7 @@ await opts.onPhaseGate?.('ir-contract');
             cls: e.cls!,
             shapeMatch: e.shapeMatch,
           }));
+          const classifiedFailures = classified.map(row => row.cls);
           const suiteFile: GeneratedFile = { path: feature.testFile, content: frozen! };
           let mechApplied = false;
           let crashRefusedBlock = false;
@@ -4909,11 +4992,20 @@ await opts.onPhaseGate?.('ir-contract');
                 }
                 frozen = fix.content;
               } else {
-                artifactState.commitWrites({
-                  files: [{ path: fix.path, content: fix.content }],
-                  phase: 'rha', target: feature.id, kind: 'substrate-L1',
-                });
-                noteFileDraw([fix.path]);
+                // eslint-disable-next-line no-await-in-loop -- deterministic
+                const adopted = await adoptMeasuredLayerTrial(
+                  feature,
+                  [{ path: fix.path, content: fix.content }],
+                  [c.classKey],
+                  `${c.classKey}\n${c.message}\n${fix.note}`,
+                  frozen!,
+                  `L1-${feature.id}-${pass}-${fix.path}`,
+                );
+                if (!adopted) {
+                  emit('rha', feature.id,
+                    `substrate L1 refused by confirming measurement (${c.classKey})`);
+                  continue;
+                }
               }
               metrics.mechanicalFixes++;
               metrics.substrateEditsApplied++;
@@ -5222,7 +5314,7 @@ await opts.onPhaseGate?.('ir-contract');
             }
           }
 
-          const focusCrash = classified.find(c => isCrashClass(c.kind));
+          const focusCrash = classifiedFailures.find(c => isCrashClass(c.kind));
           if (focusCrash && !crashRepairPrecondition(focusCrash, artifactFiles(), suiteFile)) {
             if (await parkFeature(focusCrash.classKey)) {
               // SET 31b — boundary heal applied; feature stays alive.
@@ -5231,7 +5323,7 @@ await opts.onPhaseGate?.('ir-contract');
             return;
           }
 
-          const focus = dominantClass(classified);
+          const focus = dominantClass(classifiedFailures);
           const focusErrs = focus.length
             ? errs.filter(e => e.cls && e.cls.classKey === focus[0].classKey)
             : errs;
@@ -5503,7 +5595,7 @@ await opts.onPhaseGate?.('ir-contract');
             // before `restoreL2()` was called (a later refactor could
             // introduce that), the trial would leave mutations in the
             // artifact. The finally makes that impossible.
-            const snapL2 = artifactState.files();
+            projectedTrialFiles = null;
             let committedL2 = false;
             // SET 89 §11 — candidate trial is distinct from the LLM draw and
             // from adoption. Trial always restores; adoption is separate.
@@ -5512,7 +5604,7 @@ await opts.onPhaseGate?.('ir-contract');
               kind: 'candidate-trial',
               target: feature.id,
               phase: 'rha',
-              beforeSignature: artifactState.signature(),
+              beforeSignature: drawHashForFiles(artifactFiles()),
               relatedCandidateIds: [l2CandidateId],
               startEvidence: { layer: 'L2', focusKey, temperature: l2Temp },
             });
@@ -5573,7 +5665,7 @@ await opts.onPhaseGate?.('ir-contract');
                 // SET 118 — restore trial first, then permanent vetted write.
                 // Adoption only sticks when commitWrites lands; otherwise
                 // finally restores the incumbent (doctrine 7 / 22).
-                artifactState.restoreSnapshot(snapL2);
+                projectedTrialFiles = null;
                 const l2Adopted = await applyFiles(fresh, { vet: true, label: 'L2 winner' });
                 if (!l2Adopted) {
                   l2TrialDisposition = 'rejected';
@@ -5586,7 +5678,7 @@ await opts.onPhaseGate?.('ir-contract');
                 actionLedger.finishAction({
                   actionId: l2TrialActionId,
                   disposition: 'applied',
-                  afterSignature: artifactState.signature(),
+                  afterSignature: drawHashForFiles(artifactFiles()),
                   endEvidence: { selected: true, score, focusGone },
                 });
                 committedL2 = true;
@@ -5643,7 +5735,7 @@ await opts.onPhaseGate?.('ir-contract');
               emit('rha', feature.id, `L2 draw failed: ${e instanceof Error ? e.message : String(e)}`);
               return;
             } finally {
-              if (!committedL2) artifactState.restoreSnapshot(snapL2);
+              if (!committedL2) projectedTrialFiles = null;
               // Terminalize the trial unless the winner path already did.
               const l2AlreadyDone = actionLedger.snapshot().terminals
                 .some(t => t.actionId === l2TrialActionId);
@@ -5653,7 +5745,7 @@ await opts.onPhaseGate?.('ir-contract');
                   disposition: l2TrialDisposition,
                   failureMode: l2TrialDisposition === 'failed' ? 'fatal' : undefined,
                   error: l2TrialError,
-                  afterSignature: artifactState.signature(),
+                  afterSignature: drawHashForFiles(artifactFiles()),
                   endEvidence: { restored: !committedL2, candidateId: l2CandidateId },
                 });
               }
@@ -5914,8 +6006,8 @@ await opts.onPhaseGate?.('ir-contract');
           // go through `commitWrites`; restore is atomic AND guaranteed
           // via `finally` so a stray `return` inside the try can never
           // leave a trial mutation live.
-          const snap = artifactState.files();
-          const restoreOwned = () => { artifactState.restoreSnapshot(snap); };
+          projectedTrialFiles = null;
+          const restoreOwned = () => { projectedTrialFiles = null; };
           const cands: PermutationCandidate<GeneratedFile[]>[] = [];
           const candCrashSigs: (string | null)[] = [];
           const preScore = Math.max(0, lastTotal - errs.length);
@@ -6113,7 +6205,7 @@ await opts.onPhaseGate?.('ir-contract');
             metrics.fixesUnsuccessful++;
             emit('rha', feature.id, `repair draw failed: ${e instanceof Error ? e.message : String(e)}`);
           } finally {
-            if (!committedL3) artifactState.restoreSnapshot(snap);
+            if (!committedL3) projectedTrialFiles = null;
           }
         },
         onStall: async (errs, pass) => {

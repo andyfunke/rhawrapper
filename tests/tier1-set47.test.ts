@@ -243,10 +243,10 @@ describe('SET 42h build-phase tone pins', () => {
     })).toBe('yellow');
   });
 
-  it('built N/N green; built 0/N and partial → friction', () => {
+  it('built N/N green; built 0/N and partial → red', () => {
     expect(eventTone({ message: 'built 3/3 owned files', phase: 'build' })).toBe('green');
-    expect(eventTone({ message: 'built 0/3 owned files', phase: 'build' })).toBe('friction');
-    expect(eventTone({ message: 'built 1/3 owned files', phase: 'build' })).toBe('friction');
+    expect(eventTone({ message: 'built 0/3 owned files', phase: 'build' })).toBe('red');
+    expect(eventTone({ message: 'built 1/3 owned files', phase: 'build' })).toBe('red');
   });
 
   it('build-phase notify → dim', () => {

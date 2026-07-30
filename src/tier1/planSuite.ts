@@ -72,6 +72,28 @@ export interface SuitePlan {
   cases: PlannedCase[];
 }
 
+type StubExportKind = 'function' | 'class' | 'const' | 'let' | 'var' | 'enum' | 'interface' | 'type';
+
+/** Runtime declarations may anchor executable cases; TS-only declarations may not. */
+export function stubExportKind(feature: FeatureNode, symbol: string): StubExportKind | null {
+  const esc = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(
+    `export\\s+(?:default\\s+)?(?:declare\\s+)?(?:async\\s+)?`
+    + `(function|class|const|let|var|enum|interface|type)\\s+${esc}\\b`,
+  );
+  for (const stub of feature.stubs) {
+    const hit = re.exec(stub.content);
+    if (hit) return hit[1] as StubExportKind;
+  }
+  return null;
+}
+
+/** Unknown legacy declarations remain executable; known interface/type exports do not. */
+export function isRuntimeExport(feature: FeatureNode, symbol: string): boolean {
+  const kind = stubExportKind(feature, symbol);
+  return kind !== 'interface' && kind !== 'type';
+}
+
 const SIG_RE =
   /export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*:\s*([^{;]+)/;
 
@@ -120,11 +142,13 @@ export function parseExportSignature(feature: FeatureNode, symbol: string): Pars
  *  Function / class / const / let. Anchors are always drawn from this set. */
 export function ownedExportSymbols(feature: FeatureNode): string[] {
   const out = new Set<string>();
-  const re = /export\s+(?:async\s+)?(?:function|class|const|let|interface|type)\s+([A-Za-z_$][\w$]*)/g;
+  const re = /export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var|enum)\s+([A-Za-z_$][\w$]*)/g;
   for (const stub of feature.stubs) {
     for (const m of stub.content.matchAll(re)) out.add(m[1]!);
   }
-  for (const exp of feature.exports) out.add(exp.symbol);
+  for (const exp of feature.exports) {
+    if (isRuntimeExport(feature, exp.symbol)) out.add(exp.symbol);
+  }
   return [...out];
 }
 
@@ -143,11 +167,15 @@ export function wiringImports(spec: FeatureSpec, feature: FeatureNode): IRImport
     if (!byModule.has(mod)) byModule.set(mod, new Set());
     byModule.get(mod)!.add(symbol);
   };
-  for (const exp of feature.exports) add(exp.file, exp.symbol);
+  for (const exp of feature.exports) {
+    if (isRuntimeExport(feature, exp.symbol)) add(exp.file, exp.symbol);
+  }
   for (const depId of feature.deps) {
     const dep = spec.features.find(f => f.id === depId);
     if (!dep) continue;
-    for (const exp of dep.exports) add(exp.file, exp.symbol);
+    for (const exp of dep.exports) {
+      if (isRuntimeExport(dep, exp.symbol)) add(exp.file, exp.symbol);
+    }
   }
   return [...byModule.entries()].map(([from, symbols]) => ({
     from,
@@ -166,7 +194,8 @@ export function wiringImports(spec: FeatureSpec, feature: FeatureNode): IRImport
  */
 export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
   const cases: PlannedCase[] = [];
-  for (const exp of feature.exports) {
+  const runtimeExports = feature.exports.filter(exp => isRuntimeExport(feature, exp.symbol));
+  for (const exp of runtimeExports) {
     // SET 119 — structural class tag (export class in stub), not *Model regex.
     const cladeFamily =
       isClassExportSymbol(feature, exp.symbol) || isModelSchemaName(exp.symbol)
@@ -182,7 +211,7 @@ export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
       cladeFamily,
     });
   }
-  const primary = feature.exports[0];
+  const primary = runtimeExports[0];
   const primarySig = primary ? parseExportSignature(feature, primary.symbol) : null;
   for (const edge of feature.edgeCases) {
     const name = edge.trim();
@@ -210,7 +239,7 @@ export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
       kind: 'integration',
       license: dep.id,
       source: 'dep',
-      symbol: dep.exports[0]?.symbol,
+      symbol: dep.exports.find(exp => isRuntimeExport(dep, exp.symbol))?.symbol,
       cladeFamily: USES_DEP_CLADE,
     });
   }

@@ -202,7 +202,12 @@ export function rebindCladeBody(c: IRCaseGen): string | null {
     case 'rejects-empty':
       return `expect(() => ${sym}('')).toThrow();`;
     case 'roundtrip':
-      return `expect(${sym}(${sym}('abc'))).toBe(${sym}('abc'));`;
+      // A round trip requires two directionally compatible functions plus a
+      // type-correct seed.  A single `symbol` binding proves none of those
+      // facts; nesting it manufactured nonsense such as
+      // encodeId(encodeId('abc')). Refuse deterministically and let the
+      // bounded body filler preserve the licensed two-symbol relationship.
+      return null;
     case 'determinism':
       return `expect(${sym}(1, 2)).toBe(${sym}(1, 2));`;
     case 'throws-on-invalid':

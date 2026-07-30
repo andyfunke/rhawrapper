@@ -75,18 +75,18 @@ describe('SET 88a — the exception reaches the log', () => {
     expect(res.problems).toEqual([]);
   });
 
-  it('names what an observatory poll threw', async () => {
+  it('never invokes the retired observatory engine', async () => {
+    let calls = 0;
     const res = await runTier1Job({
       prompt: 'adder',
       llm: baseLlm({
-        async observe() { throw new Error('Local LLM 400: schema rejected'); },
+        async observe() { calls++; throw new Error('Local LLM 400: schema rejected'); },
       }),
       runSuite: makeEvalSuiteRunner(),
     });
-    const msgs = res.log.map(e => e.message);
-    expect(msgs.some(m => m.includes('Local LLM 400: schema rejected'))).toBe(true);
-    expect(res.metrics.observatoryEngineFailures).toBeGreaterThan(0);
-    expect(res.supergit!.rows.some(r => (r.summary ?? '').includes('observatory poll'))).toBe(true);
+    expect(calls).toBe(0);
+    expect(res.metrics.observationPolls).toBe(0);
+    expect(res.metrics.observatoryEngineFailures).toBe(0);
     expect(res.problems).toEqual([]);
   });
 
@@ -201,7 +201,7 @@ describe('SET 88f — the engine is attempted EVERY trigger, no ladder', () => {
     expect(res.log.some(e => e.message.includes('cold model load timed out'))).toBe(true);
   });
 
-  it('every observatory poll is attempted every sweep, even while failing', async () => {
+  it('observatory polling stays retired even when a client exposes observe()', async () => {
     let polls = 0;
     const res = await runTier1Job({
       prompt: 'adder',
@@ -210,11 +210,9 @@ describe('SET 88f — the engine is attempted EVERY trigger, no ladder', () => {
       }),
       runSuite: makeEvalSuiteRunner(),
     });
-    // Four decoupled questions → four attempts per sweep. The old code broke
-    // out of the sweep on the second failure, abandoning the other questions.
-    expect(polls % 4).toBe(0);
-    expect(polls).toBeGreaterThanOrEqual(4);
-    expect(res.metrics.observatoryEngineFailures).toBe(polls);
+    expect(polls).toBe(0);
+    expect(res.metrics.observationPolls).toBe(0);
+    expect(res.metrics.observatoryEngineFailures).toBe(0);
     expect(res.problems).toEqual([]);
   });
 });
@@ -289,15 +287,15 @@ describe('SET 88e — engines are called with their receiver bound', () => {
     expect(res.log.some(e => /Cannot read properties of undefined/.test(e.message))).toBe(false);
   });
 
-  it('the observatory is bound too', async () => {
+  it('the retired observatory is not called', async () => {
     const llm = new ClassLlm();
     const res = await runTier1Job({
       prompt: 'adder',
       llm: llm as unknown as LlmClient,
       runSuite: makeEvalSuiteRunner(),
     });
-    expect(llm.seen).toContain('observe');
-    expect(res.metrics.observationPolls).toBeGreaterThan(0);
+    expect(llm.seen).not.toContain('observe');
+    expect(res.metrics.observationPolls).toBe(0);
     expect(res.metrics.observatoryEngineFailures).toBe(0);
   });
 });

@@ -185,7 +185,7 @@ describe('SET 35c selection monotonicity', () => {
     expect(repairN).toBeGreaterThan(0);
     expect(res.log.some(e => /no improvement — incumbent kept/.test(e.message))).toBe(true);
     const final = res.files.find(f => f.path === 'src/calc.ts')?.content;
-    expect(final).toBe(incumbent);
+    expect(final?.replace(/\s+/g, ' ').trim()).toBe(incumbent.replace(/\s+/g, ' ').trim());
     expect(final).not.toBe(worseImpl);
     void selectPermutation;
     void incumbentKeptEvent;

@@ -368,6 +368,18 @@ a { color: var(--accent); }
 .evidence-strata { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 /* SET 37i — dim = exclusions / evidence / honest substrate (eventTone). */
 .tone-dim .loglabel { color: var(--dim); opacity: 0.85; }
+
+/* Token-spending prompt families share a hue. Verified outcomes and
+   deterministic wins below always override this contextual grouping. */
+.prompt-family-0 .loglabel { color: #d9a441; }
+.prompt-family-1 .loglabel { color: #e0a12f; }
+.prompt-family-2 .loglabel { color: #c99532; }
+.prompt-family-3 .loglabel { color: #e08a35; }
+.prompt-family-4 .loglabel { color: #c97b39; }
+.prompt-family-5 .loglabel { color: #d6b14a; }
+.logrow.tone-ok .loglabel { color: var(--ok); }
+.logrow.tone-bad .loglabel { color: var(--bad); }
+.logrow.tone-friction .loglabel { color: var(--tone-friction); }
 /* SET 45a — orthogonal substrate mark (gear + left accent); keeps outcome tone. */
 .logrow.substrate-mark {
   border-left: 3px solid var(--frost);
@@ -376,6 +388,10 @@ a { color: var(--accent); }
 .logrow.substrate-mark .loglabel::before {
   content: "⚙ ";
   color: var(--frost);
+}
+.logrow.mechanical-fix .loglabel {
+  color: var(--frost);
+  font-weight: 600;
 }
 /* SET 56d — pipeline stage stepper + stage-break rows + visible phase tag. */
 .stage-stepper {

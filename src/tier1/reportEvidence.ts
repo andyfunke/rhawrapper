@@ -243,6 +243,10 @@ export function matchConsumableTemplate(planned: PlannedCase): TestgenTemplate |
           return t;
         }
       }
+      // A family-name match is not a type proof. Keep this mirror aligned
+      // with testgen.matchTemplate: an incompatible signature is a bounded
+      // model hole, never permission to apply the first family template.
+      return null;
     }
     return candidates[0] ?? null;
   }

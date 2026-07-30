@@ -86,7 +86,11 @@ function matchEdgeFamily(planned: PlannedCase): TestgenTemplate | null {
       return t;
     }
   }
-  return candidates.find(t => t.paramCount === sig.params.length) ?? candidates[0] ?? null;
+  // A family-name match is not a type proof.  Falling back to the first
+  // template here bound string templates to number codecs (and other
+  // incompatible exports), manufacturing red tests under a "mechanical"
+  // label.  No compatible signature means this node remains a model hole.
+  return null;
 }
 
 /** @deprecated use edgeCladeFamilyHint from planSuite — kept as alias for tests. */

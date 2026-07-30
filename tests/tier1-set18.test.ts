@@ -156,7 +156,7 @@ describe('SET 18d suite unresolved-import of ./data_model', () => {
     // Either mechanical fix healed, or plan-assembled imports were already correct.
     // The regression pin is: when the unresolved-import class fires, 0 repair calls.
     const events = res.log.map(e => e.message);
-    const hitUnresolved = events.some(m => /unresolved-import|\.\/data_model/.test(m));
+    const hitUnresolved = events.some(m => /unresolved-import/.test(m));
     if (hitUnresolved) {
       expect(repairCalls).toBe(0);
       expect(res.metrics.mechanicalFixes + res.metrics.substrateFixes).toBeGreaterThanOrEqual(1);

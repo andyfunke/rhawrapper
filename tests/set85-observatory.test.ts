@@ -154,7 +154,7 @@ describe('SET 85 — end to end', () => {
     } as unknown as LlmClient;
   }
 
-  it('issues one call PER QUESTION and accumulates artifactual observations', async () => {
+  it('never spends model calls on advisory observation polls', async () => {
     const asked: string[] = [];
     const systems: string[] = [];
     const captured: Observation[] = [];
@@ -170,24 +170,16 @@ describe('SET 85 — end to end', () => {
       runSuite: makeEvalSuiteRunner(),
       onObservation: (o: Observation) => captured.push(o),
     });
-    // Four decoupled calls, one per question — not one call for all four.
-    expect(res.metrics.observationPolls).toBe(OBSERVATION_POLLS.length);
-    expect(new Set(asked).size).toBe(OBSERVATION_POLLS.length);
-    expect(new Set(systems).size).toBe(OBSERVATION_POLLS.length);
-    // Every poll saw the SAME AST evidence.
-    expect(asked.every(p => p.includes('AST facts'))).toBe(true);
-    // The observation is an ARTIFACT: subject, claim, evidence, provenance.
-    expect(res.metrics.observationsNew).toBeGreaterThan(0);
-    const o = captured[0]!;
-    expect(o.subject).toBe('add');
-    expect(o.claim).toContain('subtracts');
-    expect(o.evidence.some(e => e.includes('src/adder.ts'))).toBe(true);
-    expect(o.timesSeen).toBeGreaterThanOrEqual(1);
-    expect(res.log.some(e => /^observatory: 4 decoupled poll\(s\)/.test(e.message))).toBe(true);
+    expect(res.metrics.observationPolls).toBe(0);
+    expect(asked).toEqual([]);
+    expect(systems).toEqual([]);
+    expect(captured).toEqual([]);
+    expect(res.metrics.observationsNew).toBe(0);
+    expect(res.log.some(e => /^observatory:/.test(e.message))).toBe(false);
     expect(res.problems).toEqual([]);
   });
 
-  it('a prior corpus is continued, not restarted; no engine leaves it untouched', async () => {
+  it('a prior corpus is read-only; the retired engine cannot mutate it', async () => {
     const seed: Observation[] = [{
       kind: 'trope', subject: 'add', claim: 'subtracts where the contract requires a sum',
       evidence: [], firstSeenAt: 'r1', lastSeenAt: 'r1', timesSeen: 2,
@@ -202,10 +194,9 @@ describe('SET 85 — end to end', () => {
       observations: seed,
       onObservation: (o: Observation) => captured.push(o),
     });
-    const carried = captured.find(o => o.kind === 'trope' && o.subject === 'add');
-    expect(carried!.timesSeen).toBeGreaterThan(2);   // continued
-    expect(carried!.firstSeenAt).toBe('r1');          // original provenance kept
-    expect(res.metrics.observationsCorroborated).toBeGreaterThan(0);
+    expect(captured).toEqual([]);
+    expect(res.metrics.observationPolls).toBe(0);
+    expect(res.metrics.observationsCorroborated).toBe(0);
 
     // No engine at all → no polls, no growth, run unaffected.
     const bare = await runTier1Job({ prompt: 'adder', llm: baseLlm(), runSuite: makeEvalSuiteRunner() });

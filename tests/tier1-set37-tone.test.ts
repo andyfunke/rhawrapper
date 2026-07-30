@@ -78,7 +78,7 @@ describe('SET 37i eventTone map', () => {
     expect(eventTone({ message: 'feature deferred to end-of-phase retry (2 frozen exemplars, 3 sibling cases now available)', phase: 'ir' })).toBe('dim');
     // SET 42g — incumbent-kept is friction (was dim); rejected draws are friction (was red).
     expect(eventTone({ message: 'pass 2: no improvement — incumbent kept', phase: 'rha' })).toBe('friction');
-    expect(eventTone({ message: 'build draw rejected: unparseable in src/a.ts', phase: 'build' })).toBe('friction');
+    expect(eventTone({ message: 'build draw rejected: unparseable in src/a.ts', phase: 'build' })).toBe('red');
     // SET 81 — a substrate no-handler is a FAILURE to repair, not neutral
     // bookkeeping: it reads dark orange like every other failure (Andy).
     expect(eventTone({ message: 'substrate: assertion|eq → no-handler (0 tok)', phase: 'rha' })).toBe('friction');

@@ -309,6 +309,51 @@ describe('F4 hit statistics', () => {
 `,
 };
 
+/**
+ * Bounded IR fixture bodies keyed by the deterministic planner's case names.
+ *
+ * The mock used to return an empty bounded response and rely on the runner to
+ * call generateTests() for an entire replacement suite.  Production no longer
+ * has (or permits) that escape hatch, so the mock must obey the same contract
+ * as a real provider: one requested node in, one assertion body out.
+ */
+const CASE_BODIES: Record<string, Record<string, string>> = {
+  F1: {
+    encodeId: `expect(encodeId(0)).toBe('0');\nexpect(encodeId(62)).toBe('10');`,
+    decodeId: `expect(decodeId('0')).toBe(0);\nexpect(decodeId('10')).toBe(62);`,
+    'zero encodes to "0"': `expect(encodeId(0)).toBe('0');`,
+    'round-trip identity': `for (const n of [0, 1, 61, 62, 12345]) expect(decodeId(encodeId(n))).toBe(n);`,
+    'negative input rejected': `expect(() => encodeId(-1)).toThrow(RangeError);`,
+    'non-integer rejected': `expect(() => encodeId(1.5)).toThrow(RangeError);`,
+    'invalid characters rejected on decode': `expect(() => decodeId('ab!')).toThrow(RangeError);`,
+    'empty string rejected on decode': `expect(() => decodeId('')).toThrow(RangeError);`,
+  },
+  F2: {
+    MemoryStore: `const store = new MemoryStore<string>();\nstore.set('a', 'x');\nexpect(store.get('a')).toBe('x');`,
+    'missing key returns undefined': `expect(new MemoryStore<string>().get('missing')).toBeUndefined();`,
+    'entry expires exactly at ttl boundary': `let now = 1000;\nconst store = new MemoryStore<string>(() => now);\nstore.set('k', 'v', 500);\nnow = 1500;\nexpect(store.get('k')).toBeUndefined();`,
+    'overwrite replaces value and ttl': `let now = 0;\nconst store = new MemoryStore<string>(() => now);\nstore.set('k', 'v1', 100);\nstore.set('k', 'v2');\nnow = 5000;\nexpect(store.get('k')).toBe('v2');`,
+    'delete removes entry': `const store = new MemoryStore<string>();\nstore.set('k', 'v');\nexpect(store.delete('k')).toBe(true);\nexpect(store.get('k')).toBeUndefined();`,
+  },
+  F3: {
+    Shortener: `const s = new Shortener();\nconst code = s.shorten('https://example.com');\nexpect(s.resolve(code)).toBe('https://example.com');`,
+    'non-http(s) url rejected': `expect(() => new Shortener().shorten('ftp://files.example')).toThrow(TypeError);`,
+    'duplicate alias rejected': `const s = new Shortener();\ns.shorten('https://one.example', { alias: 'dup' });\nexpect(() => s.shorten('https://two.example', { alias: 'dup' })).toThrow();`,
+    'expiry via injected clock': `let now = 0;\nconst s = new Shortener(() => now);\nconst code = s.shorten('https://example.com', { ttlMs: 100 });\nnow = 100;\nexpect(s.resolve(code)).toBeUndefined();`,
+    'sequential codes unique': `const s = new Shortener();\nconst a = s.shorten('https://a.example');\nconst b = s.shorten('https://b.example');\nexpect(a).not.toBe(b);`,
+    'uses Base62 codec': `expect(encodeId(62)).toBe('10');\nexpect(decodeId('10')).toBe(62);`,
+    'uses Memory store with TTL': `const store = new MemoryStore<string>();\nstore.set('k', 'v');\nexpect(store.get('k')).toBe('v');`,
+  },
+  F4: {
+    StatsTracker: `const t = new StatsTracker();\nt.record('a');\nexpect(t.count('a')).toBe(1);`,
+    'unknown code counts as zero': `expect(new StatsTracker().count('missing')).toBe(0);`,
+    'top(0) is empty': `const t = new StatsTracker();\nt.record('a');\nexpect(t.top(0)).toEqual([]);`,
+    'negative n rejected': `expect(() => new StatsTracker().top(-1)).toThrow(RangeError);`,
+    'ties broken lexicographically': `const t = new StatsTracker();\nt.record('b');\nt.record('a');\nexpect(t.top(2)).toEqual([{ code: 'a', hits: 1 }, { code: 'b', hits: 1 }]);`,
+    'uses Shortener service': `const s = new Shortener();\nconst code = s.shorten('https://example.com');\nexpect(s.resolve(code)).toBe('https://example.com');`,
+  },
+};
+
 // ---------------------------------------------------------------------------
 // Implementations — correct versions
 // ---------------------------------------------------------------------------
@@ -577,15 +622,20 @@ export class MockLlm implements LlmClient {
 
   async fixTestCases(
     _spec: FeatureSpec,
-    _feature: FeatureNode,
-    _brokenCases: { name: string; kind: 'behavior' | 'edge' | 'integration'; errors: string[] }[],
+    feature: FeatureNode,
+    brokenCases: { name: string; kind: 'behavior' | 'edge' | 'integration'; errors: string[] }[],
     _importErrors: string[],
     _currentImports: { from: string; symbols: string[] }[],
     _opts?: DrawOpts,
   ): Promise<{ imports?: { from: string; symbols: string[] }[]; cases: { name: string; kind: 'behavior' | 'edge' | 'integration'; body: string }[] }> {
-    // Planned case names ≠ fixture it() titles. Return nothing so the runner
-    // falls through to generateTests and freezes the whole mock fixture.
-    return { cases: [] };
+    this.meter('ir', feature.id);
+    const fixture = CASE_BODIES[feature.id] ?? {};
+    return {
+      cases: brokenCases.flatMap(request => {
+        const body = fixture[request.name];
+        return body ? [{ name: request.name, kind: request.kind, body }] : [];
+      }),
+    };
   }
 
   async generateImplementation(
