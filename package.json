@@ -22,6 +22,9 @@
     "gen:oracle": "tsx gen-oracle.ts",
     "gen:testgen-oracle": "tsx scripts/gen-testgen-oracle.ts",
     "gen:repair-oracle": "tsx scripts/gen-repair-oracle.ts",
+    "gen:case-grammar": "tsx scripts/gen-case-grammar.ts",
+    "gen:mutation-farm": "tsx scripts/gen-mutation-farm.ts",
+    "gen:substrate-manifest": "tsx scripts/gen-substrate-manifest.ts",
     "release": "tsx scripts/release.ts"
   },
   "dependencies": {
