@@ -229,6 +229,8 @@ import {
 import { applyTemplates } from './testgen';
 import { formatFillBatchTargets, formatFillDropMessage } from './fillHonesty';
 import { substrateFillOne } from './substrateFill';
+import { fireShapeMatch, joinShapeMatch } from './asyncShapeMatch';
+import type { ShapeMatchResult } from './asyncShapeMatch';
 import { assembleCaseFrame, extractHole, isBuildOverreach, isOverreach } from './frame';
 import type { CaseFrame } from './frame';
 import { BUILD_SYSTEM_HOLE, IR_SYSTEM_HOLE } from '../core/prompts';
@@ -3876,7 +3878,14 @@ await opts.onPhaseGate?.('ir-contract');
     /** SET 36g — seam-dump sets already emitted, keyed by program hash. */
     const seamDumpEmitted = new Set<string>();
 
-    interface AuthErr { name: string; message: string; crash?: boolean; cls?: ClassifiedFailure }
+    interface AuthErr {
+      name: string;
+      message: string;
+      crash?: boolean;
+      cls?: ClassifiedFailure;
+      /** SET 122 step 5 — async shape-match handle (read-only). */
+      shapeMatch?: Promise<ShapeMatchResult>;
+    }
     const describeErrs = (errs: AuthErr[], total: number) =>
       errs[0]?.crash ? `suite crashed: ${errs[0].message.slice(0, 160)}`
         : `${total - errs.length}/${total} passing`;
@@ -3950,7 +3959,10 @@ await opts.onPhaseGate?.('ir-contract');
             }
           }
         }
-        return { ...e, crash: isCrash, cls };
+        // SET 122 step 5 — fire read-only shape-match as soon as the finding
+        // is classified; join later at L1 routing (no artifactState write).
+        const shapeMatch = fireShapeMatch(cls);
+        return { ...e, crash: isCrash, cls, shapeMatch };
       });
     };
 
@@ -4772,12 +4784,22 @@ await opts.onPhaseGate?.('ir-contract');
           bail();
           if (abortLadder) return;
 
-          const classified = errs.map(e => e.cls!).filter(Boolean);
+          const classified = errs.filter(e => e.cls).map(e => ({
+            cls: e.cls!,
+            shapeMatch: e.shapeMatch,
+          }));
           const suiteFile: GeneratedFile = { path: feature.testFile, content: frozen! };
           let mechApplied = false;
           let crashRefusedBlock = false;
           let crashAllowLlm = false;
-          for (const c of classified) {
+          for (const row of classified) {
+            const c = row.cls;
+            // SET 122 step 5 — join the async shape-match before L1 routing.
+            const shape = await joinShapeMatch(row.shapeMatch, c);
+            if (shape.l1Eligible) {
+              emit('rha', feature.id,
+                `shape-match: ${shape.kind} → L1-eligible (async-CPU join)`);
+            }
             metrics.substrateAttempts++;
             const attempt = attemptMechanicalFix(c, artifactFiles(), suiteFile, spec);
             recordSubstrateAttempt(c.classKey, attempt, feature.id);

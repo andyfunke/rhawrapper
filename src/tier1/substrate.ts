@@ -38,6 +38,7 @@ import { handleAssertionRejects } from './handlers/assertionRejects';
 import { handleAssertionToEqual } from './handlers/assertionToEqual';
 import { handleAssignConst } from './handlers/assignConst';
 import { handleThrowMismatch } from './handlers/throwMismatch';
+import { handleThrowMismatchNoThrow } from './handlers/throwMismatchNoThrow';
 import type { MechanicalFixContext, MechanicalFixResult } from './handlers/types';
 
 export type FailureKind =
@@ -1431,6 +1432,15 @@ export function attemptMechanicalFix(
     const ctx: MechanicalFixContext = {
       cls: failure, artifact, testFile: suite, spec,
     };
+    // SET 122 — more-specific throw-mismatch|no-throw (stub-sentinel + got
+    // none) BEFORE the general 113a literal-loosen handler. Additional entry
+    // only; existing 113 order otherwise untouched (A4).
+    const set122 = failure.classKey === 'throw-mismatch|toThrow'
+      ? handleThrowMismatchNoThrow(ctx)
+      : null;
+    if (set122 && set122.status !== 'no-handler') {
+      return set113ToAttempt(set122, failure.classKey);
+    }
     const set113 =
       failure.classKey === 'throw-mismatch|toThrow' ? handleThrowMismatch(ctx)
       : failure.classKey === 'assertion|rejects' ? handleAssertionRejects(ctx)
