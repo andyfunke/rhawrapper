@@ -1,13 +1,18 @@
 /**
  * SET 97 — exhaust deterministic case-body mechanisms before an LLM fill draw.
+ * SET 119 — honor planner class-anchor tags (structural `export class`) and
+ * invoke class anchors with `new` via methodAnchorBody.
  */
 import type { FeatureNode, FeatureSpec, GeneratedFile } from '../core/types';
 import { assembleTestFile } from '../core/irScaffold';
 import type { IRCaseGen, IRImport } from '../core/irScaffold';
 import { wireSuiteScaffoldImports } from './suiteScaffoldWire';
 import type { PlannedCase } from './planSuite';
+import { isClassExportSymbol } from './planSuite';
 import { matchConsumableTemplate } from './reportEvidence';
 import {
+  MODEL_SCHEMA_CLADE,
+  cladeFromPlannedFamily,
   classifyCaseClade,
   isMethodAnchorName,
   methodAnchorBody,
@@ -100,18 +105,26 @@ export async function substrateFillOne(
   );
   if (templateHit) return templateHit;
 
-  const clade = classifyCaseClade(
-    { ...caseGen, body: '' },
-    caseGen.symbol,
-  );
+  // SET 119 — plan-time class-anchor / cladeFamily tag wins over name regex.
+  const taggedFamily = plannedCase?.cladeFamily;
+  const clade = taggedFamily
+    ? cladeFromPlannedFamily(taggedFamily, caseGen.symbol ?? caseGen.name)
+    : classifyCaseClade({ ...caseGen, body: '' }, caseGen.symbol);
   const reboundHit = await tryMechanism(
     'rebindCladeBody',
     rebindCladeBody({ ...caseGen, body: '', clade }),
   );
   if (reboundHit) return reboundHit;
 
+  // SET 119 — class-anchors are handled by rebindCladeBody (MODEL_SCHEMA
+  // already emits `new`). methodAnchorBody is for verb-prefix methods;
+  // when the method symbol is itself a class export, pass isClass so the
+  // body uses `new` (otherwise "cannot be invoked without 'new'" → empty).
+  const sym = caseGen.symbol ?? caseGen.name;
   const methodBody = isMethodAnchorName(caseGen.name)
-    ? methodAnchorBody(caseGen.symbol ?? caseGen.name, feature.description)
+    ? methodAnchorBody(sym, feature.description, {
+      isClass: isClassExportSymbol(feature, sym),
+    })
     : null;
   return tryMechanism('methodAnchorBody', methodBody);
 }

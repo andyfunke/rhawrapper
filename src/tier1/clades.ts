@@ -71,23 +71,32 @@ export function isMethodAnchorName(name: string): boolean {
  * SET 37d — pure helper: substrate-templated case body for a method anchor.
  * Invokes the stub symbol with a contract placeholder arg and asserts a
  * defined return shape (optionally narrowed by a feature-text hint).
+ *
+ * SET 119 — when `opts.isClass`, invoke with `new` (class-anchor path).
+ * Without `new`, class symbols crash as "cannot be invoked without 'new'"
+ * and the mechanism returns empty — trading one miss for another.
  */
-export function methodAnchorBody(symbol: string, returnShapeHint?: string): string {
+export function methodAnchorBody(
+  symbol: string,
+  returnShapeHint?: string,
+  opts?: { isClass?: boolean },
+): string {
   const sym = symbol || 'fn';
+  const call = opts?.isClass ? `new ${sym}({} as never)` : `${sym}({} as never)`;
   const shape = (returnShapeHint ?? '').toLowerCase();
   if (/string|slug|id|token/.test(shape)) {
-    return `const __got = ${sym}({} as never);\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('string');`;
+    return `const __got = ${call};\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('string');`;
   }
   if (/number|count|limit/.test(shape)) {
-    return `const __got = ${sym}({} as never);\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('number');`;
+    return `const __got = ${call};\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('number');`;
   }
   if (/bool|ok|valid/.test(shape)) {
-    return `const __got = ${sym}({} as never);\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('boolean');`;
+    return `const __got = ${call};\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('boolean');`;
   }
   if (/object|record|article|user|session/.test(shape)) {
-    return `const __got = ${sym}({} as never);\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('object');`;
+    return `const __got = ${call};\nexpect(__got).toBeDefined();\nexpect(typeof __got).toBe('object');`;
   }
-  return `const __got = ${sym}({} as never);\nexpect(__got).toBeDefined();`;
+  return `const __got = ${call};\nexpect(__got).toBeDefined();`;
 }
 
 /**
@@ -209,6 +218,16 @@ export function rebindCladeBody(c: IRCaseGen): string | null {
     default:
       return null; // freeform / unrebindable — model path
   }
+}
+
+/** SET 119 — clade bindings for a planner-tagged family (plan-time tag wins). */
+export function cladeFromPlannedFamily(
+  family: string,
+  symbol?: string,
+): IRClade {
+  const bind: Record<string, string> = symbol ? { symbol } : {};
+  const branch = FAMILY_BRANCH[family] ?? 'freeform';
+  return { branch, family, bindings: bind };
 }
 
 export function cladeRatio(cases: IRCaseGen[]): { schemad: number; freeform: number } {

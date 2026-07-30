@@ -167,7 +167,11 @@ export function wiringImports(spec: FeatureSpec, feature: FeatureNode): IRImport
 export function planSuite(spec: FeatureSpec, feature: FeatureNode): SuitePlan {
   const cases: PlannedCase[] = [];
   for (const exp of feature.exports) {
-    const cladeFamily = isModelSchemaName(exp.symbol) ? MODEL_SCHEMA_CLADE : undefined;
+    // SET 119 — structural class tag (export class in stub), not *Model regex.
+    const cladeFamily =
+      isClassExportSymbol(feature, exp.symbol) || isModelSchemaName(exp.symbol)
+        ? MODEL_SCHEMA_CLADE
+        : undefined;
     cases.push({
       name: exp.symbol,
       kind: 'behavior',
@@ -271,6 +275,17 @@ function argListFor(params: string): string {
   }).join(', ');
 }
 
+/**
+ * SET 119 — structural class detection from the stub AST/text, not the
+ * English name. `AuthService` / `ArticleRenderer` are class-anchors even
+ * though they fail `MODEL_NAME_RE` (*Model suffix).
+ */
+export function isClassExportSymbol(feature: FeatureNode, symbol: string): boolean {
+  const stub = (feature.stubs ?? []).map(s => s.content).join('\n');
+  const esc = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`export\\s+class\\s+${esc}\\b`).test(stub);
+}
+
 export function injectClassAnchor(
   plan: SuitePlan,
   feature: FeatureNode,
@@ -282,6 +297,13 @@ export function injectClassAnchor(
   if (alreadyAnchored) return { plan, injected: null };
   const symbol = owned[0]!;
   const sig = parseExportSignature(feature, symbol);
+  // SET 119 — tag from stub structure (export class) OR legacy *Model name.
+  // Planner already knows this is the class-anchor; do not re-derive from
+  // the English suffix at fill time (doctrine 22).
+  const cladeFamily =
+    isClassExportSymbol(feature, symbol) || isModelSchemaName(symbol)
+      ? MODEL_SCHEMA_CLADE
+      : undefined;
   const anchor: PlannedCase = {
     name: symbol,
     kind: 'behavior',
@@ -289,7 +311,7 @@ export function injectClassAnchor(
     source: 'export',
     symbol,
     signature: sig,
-    cladeFamily: isModelSchemaName(symbol) ? MODEL_SCHEMA_CLADE : undefined,
+    cladeFamily,
   };
   // Prepend so the anchor LEADS batch 1 — anchor-led first batches went
   // 3/3 across most of F4–F12 in the postmortem run and seeded the
