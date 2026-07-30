@@ -156,6 +156,13 @@ export async function buildRepo(result: Tier1Result): Promise<RepoBuild> {
     for (const d of al.decisions) lines.push(JSON.stringify({ ledgerKind: 'decision', ...d }));
     sgFiles['.supergit/actions.jsonl'] = lines.join('\n') + (lines.length ? '\n' : '');
   }
+  if (result.encodeCompiler) {
+    sgFiles['.supergit/encode-provenance.json'] = JSON.stringify(
+      result.encodeCompiler,
+      null,
+      2,
+    );
+  }
   /** Ledger coordinates of the newest node of a type (optionally per feature). */
   const nodeOf = (type: string, featureId?: string) => {
     const rows = (sg?.rows ?? []).filter(r =>

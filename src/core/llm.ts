@@ -45,6 +45,23 @@ import type { IRCaseGen, IRImport, IRParts } from './irScaffold';
 import { STUB_WIRE_SCHEMA, assembleSpecStubs } from './stubScaffold';
 import type { WireFeature } from './stubScaffold';
 import { getConfig } from './config';
+import {
+  FEATURE_DRAFT_SCHEMA,
+  FEATURE_DRAFT_SYSTEM,
+  OBLIGATION_DRAW_SCHEMA,
+  OBLIGATION_SYSTEM,
+  SEMANTIC_REVIEW_SYSTEM,
+  SEMANTIC_VERDICT_SCHEMA,
+  featureDraftUser,
+  obligationUser,
+  semanticReviewUser,
+  type FeatureDraftRequest,
+  type ObligationDrawRequest,
+  type SemanticSpecReviewRequest,
+} from './encode/modelProtocol';
+import type { ObligationProposal } from './encode/selection';
+import type { FeatureDraft } from './encode/types';
+import type { StructuredSemanticVerdict } from './encode/semanticVerdict';
 
 const FEATURE_SCHEMA = {
   type: 'object',
@@ -284,6 +301,49 @@ export class ClaudeClient implements LlmClient {
       opts?.temperature,
     );
     return { title: out.title, prompt, features: assembleSpecStubs(out.features) };
+  }
+
+  async proposeObligations(
+    request: ObligationDrawRequest,
+    opts?: DrawOpts,
+  ): Promise<ObligationProposal[]> {
+    const out = await this.call<{ obligations: ObligationProposal[] }>(
+      'encode',
+      null,
+      OBLIGATION_SYSTEM,
+      obligationUser(request),
+      OBLIGATION_DRAW_SCHEMA,
+      opts?.temperature,
+    );
+    return out.obligations ?? [];
+  }
+
+  async proposeFeatureDraft(
+    request: FeatureDraftRequest,
+    opts?: DrawOpts,
+  ): Promise<FeatureDraft> {
+    return this.call<FeatureDraft>(
+      'encode',
+      null,
+      FEATURE_DRAFT_SYSTEM,
+      featureDraftUser(request),
+      FEATURE_DRAFT_SCHEMA,
+      opts?.temperature,
+    );
+  }
+
+  async evaluateEncodedSpec(
+    request: SemanticSpecReviewRequest,
+    opts?: DrawOpts,
+  ): Promise<StructuredSemanticVerdict> {
+    return this.call<StructuredSemanticVerdict>(
+      'encode',
+      null,
+      SEMANTIC_REVIEW_SYSTEM,
+      semanticReviewUser(request),
+      SEMANTIC_VERDICT_SCHEMA,
+      opts?.temperature,
+    );
   }
 
   async repairFeatures(

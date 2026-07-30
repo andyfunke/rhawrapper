@@ -52,6 +52,13 @@ import { isRoutingLlm, partitionFeatureIds } from './roleRouter';
 import { ownerMap } from './workQueue';
 import { resolveSerial, type FindingGroup } from './resolver';
 import { appendLesson, checkedIdiomsText, loadLessons } from './lessons';
+import {
+  EMPTY_SUBSTRATE_MANIFEST,
+  EncodeReporter,
+  runEncodeCompiler,
+  supportsEncodeCompiler,
+  type CompilerSubstrateManifest,
+} from './encode';
 
 /** Max concurrent LLM calls during fan-out phases. */
 export function concurrency(): number {
@@ -304,7 +311,11 @@ export async function runEncodingAndIR(
   job: JobState,
   llm: LlmClient,
   emit: Emit,
-  opts: { skipGate?: boolean; overrideBy?: 'human' | 'autopilot' } = {},
+  opts: {
+    skipGate?: boolean;
+    overrideBy?: 'human' | 'autopilot';
+    encodeSubstrateManifest?: CompilerSubstrateManifest;
+  } = {},
 ): Promise<{ substrate: Substrate }> {
   job.phase = 'encoding';
   emit('phase', { phase: job.phase });
@@ -485,12 +496,48 @@ export async function runEncodingAndIR(
     summary: `encode prompt into feature-coded spec`,
   });
 
-  // SET 32a — pin encode to temperature 0. Deterministic spec carve is a
-  // pre-condition for longitudinal comparison / bisectability.
-  let spec = await llm.encodeFeatures(job.prompt, undefined, { temperature: 0 });
+  const advancedEncode = supportsEncodeCompiler(llm);
+  let spec: FeatureSpec;
+  let encodeReporter: EncodeReporter | undefined;
+  let encodeCatalogHash: string | undefined;
+  if (advancedEncode) {
+    const manifest = opts.encodeSubstrateManifest ?? EMPTY_SUBSTRATE_MANIFEST;
+    encodeCatalogHash = manifest.catalogHash;
+    encodeReporter = new EncodeReporter({
+      runId: job.id,
+      promptHash: sha256(job.prompt),
+      catalogHash: manifest.catalogHash,
+    }, (event, record) => emit(event.kind, {
+      phase: event.phase,
+      featureId: event.featureId,
+      message: event.message,
+      tone: event.tone,
+      cssToken: event.cssToken,
+      correlationKey: event.correlationKey,
+      sequence: record.sequence,
+    }));
+    const compiled = await runEncodeCompiler({
+      prompt: job.prompt,
+      title: job.title,
+      llm,
+      substrateManifest: manifest,
+      reporter: encodeReporter,
+      maxConcurrentNodes: concurrency(),
+    });
+    if (compiled.status !== 'approved') {
+      throw new Error(
+        `encode compiler rejected at ${compiled.stage}:\n- ${compiled.problems.join('\n- ')}`,
+      );
+    }
+    spec = compiled.assembly.spec;
+  } else {
+    // Legacy fixtures and third-party clients remain usable while they adopt
+    // the structured encode protocol.
+    spec = await llm.encodeFeatures(job.prompt, undefined, { temperature: 0 });
+  }
   // Part P2: pre-sanitize BEFORE the first validate — mechanical fixes never
   // trigger a re-encode. Part P3: the gate never calls encodeFeatures again.
-  preSanitizeSpec(spec);
+  if (!advancedEncode) preSanitizeSpec(spec);
   // Part P1 floor: never accept fewer features than enumerated (or, on
   // skipGate, than this first encode produced).
   const collapseFloor = Math.max(enumeratedFloor ?? 0, spec.features.length);
@@ -539,7 +586,7 @@ export async function runEncodingAndIR(
 
   const specOutcome = await converge<string>({
     measure: () => {
-      preSanitizeSpec(spec);
+      if (!advancedEncode) preSanitizeSpec(spec);
       return validateSpec(spec);
     },
     signature: ps => ps.join('|'),
@@ -735,6 +782,17 @@ export async function runEncodingAndIR(
     path.join(job.workspaceDir, '.supergit', 'spec.json'),
     JSON.stringify(spec, null, 2),
   );
+  if (encodeReporter) {
+    fs.writeFileSync(
+      path.join(job.workspaceDir, '.supergit', 'encode-provenance.json'),
+      JSON.stringify({
+        catalogHash: encodeCatalogHash,
+        semanticDecision: 'approve',
+        metrics: encodeReporter.metrics(),
+        provenance: encodeReporter.provenance(),
+      }, null, 2),
+    );
+  }
   substrate.commit(decisionA, `spec: feature-coded specification (${spec.features.length} nodes)`);
 
   // ---- Header files: emit interface stubs and gate them alone -------------

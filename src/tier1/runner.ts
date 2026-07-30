@@ -10,6 +10,17 @@
  */
 import type { FeatureNode, FeatureSpec, Finding, GeneratedFile, LedgerRow, LlmClient, RepairInput } from '../core/types';
 import {
+  EncodeReporter,
+  EMPTY_SUBSTRATE_MANIFEST,
+  formatEncodeEvent,
+  runEncodeCompiler,
+  supportsEncodeCompiler,
+  type CompilerSubstrateManifest,
+  type EncodeMetrics as EncodeCompilerMetrics,
+  type EncodeProvenanceRecord,
+  type CapabilityDispositionHook,
+} from '../core/encode';
+import {
   boundaryViolations,
   offendingFeatureIds,
   preSanitizeSpec,
@@ -660,6 +671,13 @@ export interface Tier1Result {
    */
   defectRegistry?: DefectRegistrySnapshot;
   actionLedger?: ActionLedgerSnapshot;
+  /** Grammar-bounded Phase-A evidence, scoped to this run only. */
+  encodeCompiler?: {
+    catalogHash: string;
+    semanticDecision: 'approve';
+    metrics: EncodeCompilerMetrics;
+    provenance: readonly EncodeProvenanceRecord[];
+  };
 }
 
 export interface Tier1Gates {
@@ -856,6 +874,11 @@ export async function runTier1Job(opts: {
    * ruling over the identical evidence. null/undefined → no gate (old
    * behavior: the ladder proceeds to L3). ≤1 gate per case, runner-enforced. */
   onJudgment?: (evidence: JudgmentEvidence) => Promise<JudgmentDecision | null | undefined> | JudgmentDecision | null | undefined;
+  /**
+   * Versioned, data-only catalog produced by the substrate enumeration lane.
+   * Encode consumes it read-only and binds its hash into the frozen spec.
+   */
+  encodeSubstrateManifest?: CompilerSubstrateManifest;
 }): Promise<Tier1Result> {
   const gates = { ...TIER1_DEFAULT_GATES, ...opts.gates };
   const startedAt = Date.now();
@@ -927,6 +950,7 @@ export async function runTier1Job(opts: {
   // event-flush time (see `syncMetricsFromLedgers`).
   const actionLedger = new ActionLedger(() => new Date().toISOString(), { strict: true });
   const defectRegistry = new DefectRegistry(() => new Date().toISOString());
+  let encodeCompilerEvidence: Tier1Result['encodeCompiler'];
   /**
    * SET 89 §§10.5 / 11.4 — derive canonical `findingOccurrences*` /
    * `uniqueDefects*` / `action*` fields from the registries. Legacy
@@ -1432,7 +1456,8 @@ export async function runTier1Job(opts: {
   // SET 4b / 15 / 44 — disclose out-of-scope prompt items before any model call.
   const scanText = opts.rawPrompt ?? opts.prompt;
   const fmtLine = (line?: number) => (line != null ? ` (line ${line})` : '');
-  for (const hit of scanCapabilities(scanText)) {
+  const capabilityHits = scanCapabilities(scanText);
+  for (const hit of capabilityHits) {
     if (hit.residueCollapsed) {
       metrics.deferredResidueEmpty = (metrics.deferredResidueEmpty ?? 0) + 1;
     }
@@ -1480,45 +1505,142 @@ export async function runTier1Job(opts: {
     };
   }
 
-  // Phase A: encode + bounded structural repair.
-  // SET 32a — pin encode to temperature 0. Same prompt MUST produce the same
-  // spec carve; longitudinal comparison is meaningless while the spec re-rolls.
+  // Phase A: grammar-bounded compiler for production clients; legacy fixtures
+  // retain the prior structural encoder until they implement the protocol.
   emit('encode', null, 'encoding prompt into feature-coded spec');
-  // SET 89 §11.2 — every token-spending model call is a structured action.
-  // Throws propagate (fatal terminal); success ⇒ applied terminal.
-  const { result: spec } = await actionLedger.runAction({
-    kind: 'llm:encodeFeatures',
-    target: '@spec',
-    phase: 'encode',
-    startEvidence: { promptChars: (opts.encodePrompt ?? opts.prompt).length },
-    fn: () => opts.llm.encodeFeatures(
-      opts.encodePrompt ?? opts.prompt,
-      undefined,
-      { temperature: 0 },
-    ),
-  });
-  preSanitizeSpec(spec);
-  resolveDependencyIds(spec);
-  let problems = validateSpec(spec);
-
-  for (let round = 0; problems.length && round < gates.gateRounds; round++) {
-    const ids = offendingFeatureIds(problems, spec.features.map(f => f.id));
-    if (!ids.length) break; // whole-spec problems are not per-feature repairable here
-    emit('gate', null, `round ${round + 1}: repairing ${ids.join(', ')} (${problems.length} problems)`);
-    const { result: fixed } = await actionLedger.runAction({
-      kind: 'llm:repairFeatures',
-      target: ids.join(','),
-      phase: 'gate',
-      startEvidence: { ids, problems: problems.length, round: round + 1 },
-      fn: () => opts.llm.repairFeatures(spec, ids, problems),
+  const advancedEncode = supportsEncodeCompiler(opts.llm);
+  let spec: FeatureSpec;
+  let problems: string[];
+  if (advancedEncode) {
+    const manifest = opts.encodeSubstrateManifest ?? EMPTY_SUBSTRATE_MANIFEST;
+    const promptHash = await sha256Hex8(opts.prompt);
+    const reporter = new EncodeReporter({
+      runId: `tier1-${startedAt}`,
+      promptHash,
+      catalogHash: manifest.catalogHash,
+    }, logEvent => emit('encode', logEvent.featureId, logEvent.message));
+    const capabilityHook: CapabilityDispositionHook = atom => capabilityHits
+      .filter(hit => hit.line === atom.ranges[0]?.startLine)
+      .map((hit, index) => ({
+        id: `cap_${atom.id}_${index + 1}`,
+        capabilityId: hit.capability,
+        disposition: hit.partial || hit.behavioralSplit ? 'simulated' as const : 'excluded' as const,
+        sourceAtomIds: [atom.id],
+        reason: hit.partial || hit.behavioralSplit
+          ? 'Infrastructure binding is replaced by a pure deterministic harness contract.'
+          : 'Capability has no executable production in the in-memory Tier 1 harness.',
+        evidence: [
+          hit.behavioralSplit?.binding
+            ?? hit.clause
+            ?? hit.item,
+        ],
+        decidedBy: 'deterministic-hook' as const,
+      }));
+    const compiled = await runEncodeCompiler({
+      prompt: opts.prompt,
+      llm: opts.llm,
+      substrateManifest: manifest,
+      ingestion: { capabilityHooks: [capabilityHook] },
+      reporter,
+      call: (context, fn) => runLlmAction({
+        method: `encode:${context.kind}`,
+        target: context.target,
+        phase: 'encode',
+        startEvidence: {
+          candidate: context.candidate ?? null,
+          promptChars: opts.prompt.length,
+          catalogHash: manifest.catalogHash,
+        },
+        fn,
+      }),
+      maxConcurrentNodes: 3,
     });
-    for (const node of fixed) {
-      const i = spec.features.findIndex(f => f.id === node.id);
-      if (i >= 0) spec.features[i] = node; // bounded: only offending ids replaced
+    if (compiled.status !== 'approved') {
+      const reason = compiled.problems.join('; ');
+      emit('encode', compiled.affectedNodeIds[0] ?? null,
+        `node failure: encode ${compiled.stage} rejected; resolution: ${reason}`);
+      throw new Error(`encode compiler rejected at ${compiled.stage}: ${reason}`);
     }
+    spec = compiled.assembly.spec;
+    problems = validateSpec(spec);
+    if (problems.length) {
+      throw new Error(`encode compiler emitted structurally invalid assembly:\n- ${problems.join('\n- ')}`);
+    }
+    encodeCompilerEvidence = {
+      catalogHash: manifest.catalogHash,
+      semanticDecision: 'approve',
+      metrics: reporter.metrics(),
+      provenance: reporter.provenance(),
+    };
+    const encodeRoot = supergit.recordNode({
+      type: 'decision',
+      status: 'info',
+      artifactPath: '.supergit/encode-provenance.json',
+      summary: `encode compiler: catalog ${manifest.catalogHash}, ${compiled.obligations.length} grounded obligation(s)`,
+    });
+    let priorEncodeNode = encodeRoot;
+    for (const record of reporter.provenance()) {
+      const event = record.event;
+      const rejected = event.kind === 'candidate-rejected'
+        || event.kind === 'obligation-rejected'
+        || event.kind === 'node-exhausted'
+        || (event.kind === 'assembly-audit' && !event.passed)
+        || (event.kind === 'semantic-verdict' && event.decision === 'reject');
+      const approved = event.kind === 'atom-approved'
+        || event.kind === 'obligations-reconciled'
+        || event.kind === 'node-selected'
+        || event.kind === 'contract-approved'
+        || event.kind === 'dependency-approved'
+        || event.kind === 'spec-frozen'
+        || (event.kind === 'assembly-audit' && event.passed)
+        || (event.kind === 'semantic-verdict' && event.decision === 'approve');
+      priorEncodeNode = supergit.recordNode({
+        type: 'decision',
+        featureId: 'nodeId' in event ? event.nodeId : null,
+        causeId: priorEncodeNode,
+        artifactPath: '.supergit/encode-provenance.json',
+        status: rejected ? 'fail' : approved ? 'pass' : 'info',
+        summary: formatEncodeEvent(event),
+      });
+    }
+  } else {
+    // Backward-compatible fixture path. Production Claude/Local clients
+    // implement the grammar protocol above.
+    const encoded = await actionLedger.runAction({
+      kind: 'llm:encodeFeatures',
+      target: '@spec',
+      phase: 'encode',
+      startEvidence: { promptChars: (opts.encodePrompt ?? opts.prompt).length },
+      fn: () => opts.llm.encodeFeatures(
+        opts.encodePrompt ?? opts.prompt,
+        undefined,
+        { temperature: 0 },
+      ),
+    });
+    spec = encoded.result;
     preSanitizeSpec(spec);
     resolveDependencyIds(spec);
     problems = validateSpec(spec);
+
+    for (let round = 0; problems.length && round < gates.gateRounds; round++) {
+      const ids = offendingFeatureIds(problems, spec.features.map(f => f.id));
+      if (!ids.length) break; // whole-spec problems are not per-feature repairable here
+      emit('gate', null, `round ${round + 1}: repairing ${ids.join(', ')} (${problems.length} problems)`);
+      const { result: fixed } = await actionLedger.runAction({
+        kind: 'llm:repairFeatures',
+        target: ids.join(','),
+        phase: 'gate',
+        startEvidence: { ids, problems: problems.length, round: round + 1 },
+        fn: () => opts.llm.repairFeatures(spec, ids, problems),
+      });
+      for (const node of fixed) {
+        const i = spec.features.findIndex(f => f.id === node.id);
+        if (i >= 0) spec.features[i] = node; // bounded: only offending ids replaced
+      }
+      preSanitizeSpec(spec);
+      resolveDependencyIds(spec);
+      problems = validateSpec(spec);
+    }
   }
   emit('gate', null, problems.length
     ? `spec gate exhausted with ${problems.length} unresolved problems`
@@ -7219,6 +7341,7 @@ await opts.onPhaseGate?.('ir-contract');
       graph: supergit.toGraph(),
     },
     ...(artifactCertificationSummary ? { artifactCertification: artifactCertificationSummary } : {}),
+    ...(encodeCompilerEvidence ? { encodeCompiler: encodeCompilerEvidence } : {}),
     defectRegistry: defectRegistry.snapshot(),
     actionLedger: actionLedger.snapshot(),
   };

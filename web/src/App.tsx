@@ -6,7 +6,12 @@ import {
   collectReportEvidence,
   SEED_SOLUTION_STRATA,
 } from '../../src/tier1/reportEvidence';
-import { isSubstrateEvent, jobEventToneCss, t1EventToneCss } from '../../src/tier1/eventTone';
+import {
+  isMechanicalFixEvent,
+  isSubstrateEvent,
+  jobEventToneCss,
+  t1EventToneCss,
+} from '../../src/tier1/eventTone';
 import {
   emptyPipelineLogLabel,
   formatCheckpointHeader,
@@ -367,6 +372,9 @@ function fmtEvent(ev: JobEvent): { label: string; tone?: 'ok' | 'bad' | 'warn' |
   const d = ev.data;
   // SET 37i — tone from single source of truth (eventTone.ts); labels stay local.
   const tone = jobEventToneCss(ev);
+  if (ev.kind.startsWith('encode-') && typeof d.message === 'string') {
+    return { label: d.message, tone };
+  }
   switch (ev.kind) {
     case 'phase': return { label: `→ ${phaseLabel(d.phase as string)}`, tone };
     case 'prompt-gate-enum': return { label: `input gate: enumerated ${d.features} feature(s) to probe`, tone };
@@ -480,8 +488,14 @@ function EventLog({ events, startTs, defaultOpen }: { events: JobEvent[]; startT
       <div className="logbody" ref={bodyRef}>
         {events.map(ev => {
           const { label, tone } = fmtEvent(ev);
+          const cssToken = ev.data.cssToken;
+          const encodeClass = cssToken === 'mechanical-frost'
+            ? ' mechanical-fix'
+            : cssToken === 'warn-cost'
+              ? ' encode-warn-cost'
+              : '';
           return (
-            <div key={ev.seq} className={`logrow tone-${tone ?? 'neutral'}`}>
+            <div key={ev.seq} className={`logrow tone-${tone ?? 'neutral'}${encodeClass}`}>
               <span className="logts">{relTime(startTs, ev.ts)}</span>
               <span className="loglabel">{label}</span>
             </div>
@@ -1366,6 +1380,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                           const showBreak = prevCanon !== null && canon !== prevCanon;
                           prevCanon = canon;
                           const substrate = isSubstrateEvent({ phase: e.phase, message: e.message });
+                          const mechanicalFix = isMechanicalFixEvent({ phase: e.phase, message: e.message });
                           return (
                             <React.Fragment key={`${ep.id}-${i}`}>
                               {showBreak ? (
@@ -1373,7 +1388,7 @@ function Tier1View({ t1, epochs, pipelineEpochs, busy, onExport, onContinue, onC
                               ) : null}
                               <div
                                 title={e.phase}
-                                className={`logrow tone-${t1Tone(e)}${substrate ? ' substrate-mark' : ''}`}
+                                className={`logrow tone-${t1Tone(e)}${substrate ? ' substrate-mark' : ''}${mechanicalFix ? ' mechanical-fix' : ''}`}
                               >
                                 <span className="logts">{formatRelOffset(epStart, e.ts)}</span>
                                 <span className="loglabel">

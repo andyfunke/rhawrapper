@@ -451,6 +451,23 @@ export interface DrawOpts {
 
 export interface LlmClient {
   /**
+   * Phase A compiler protocol. Optional for legacy fixtures; production
+   * clients implement all three so encode can compare three bounded semantic
+   * permutations and require an independent final approval.
+   */
+  proposeObligations?(
+    request: import('./encode/modelProtocol').ObligationDrawRequest,
+    opts?: DrawOpts,
+  ): Promise<import('./encode/selection').ObligationProposal[]>;
+  proposeFeatureDraft?(
+    request: import('./encode/modelProtocol').FeatureDraftRequest,
+    opts?: DrawOpts,
+  ): Promise<import('./encode/types').FeatureDraft>;
+  evaluateEncodedSpec?(
+    request: import('./encode/modelProtocol').SemanticSpecReviewRequest,
+    opts?: DrawOpts,
+  ): Promise<import('./encode/semanticVerdict').StructuredSemanticVerdict>;
+  /**
    * Phase 0a: enumerate the features a prompt describes (name + the text span
    * describing each). No judgment — just the split, done once over the whole
    * prompt so per-feature probes can run on small, isolated context.

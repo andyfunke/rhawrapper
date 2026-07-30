@@ -393,6 +393,9 @@ a { color: var(--accent); }
   color: var(--frost);
   font-weight: 600;
 }
+.logrow.encode-warn-cost .loglabel {
+  color: #e08a35;
+}
 /* SET 56d — pipeline stage stepper + stage-break rows + visible phase tag. */
 .stage-stepper {
   display: flex;

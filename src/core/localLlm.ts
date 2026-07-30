@@ -49,6 +49,23 @@ import { CONCEPT_DRAW_TEMP, sanitizeConceptPage } from '../tier1/superbuffer';
 import { WATCH_SYSTEM } from '../tier1/watcher';
 import { STUB_WIRE_SCHEMA, assembleSpecStubs } from './stubScaffold';
 import type { WireFeature } from './stubScaffold';
+import {
+  FEATURE_DRAFT_SCHEMA,
+  FEATURE_DRAFT_SYSTEM,
+  OBLIGATION_DRAW_SCHEMA,
+  OBLIGATION_SYSTEM,
+  SEMANTIC_REVIEW_SYSTEM,
+  SEMANTIC_VERDICT_SCHEMA,
+  featureDraftUser,
+  obligationUser,
+  semanticReviewUser,
+  type FeatureDraftRequest,
+  type ObligationDrawRequest,
+  type SemanticSpecReviewRequest,
+} from './encode/modelProtocol';
+import type { ObligationProposal } from './encode/selection';
+import type { FeatureDraft } from './encode/types';
+import type { StructuredSemanticVerdict } from './encode/semanticVerdict';
 import { assembleTestFile } from './irScaffold';
 import type { IRCaseGen, IRImport, IRParts } from './irScaffold';
 import { probeHostStatus, resolveActiveModel } from './lmsModels';
@@ -594,6 +611,52 @@ export class LocalLlmClient implements LlmClient {
       opts,
     );
     return { title: out.title, prompt, features: assembleSpecStubs(out.features) };
+  }
+
+  async proposeObligations(
+    request: ObligationDrawRequest,
+    opts?: DrawOpts,
+  ): Promise<ObligationProposal[]> {
+    const out = await this.call<{ obligations: ObligationProposal[] }>(
+      'encode',
+      null,
+      OBLIGATION_SYSTEM,
+      obligationUser(request),
+      OBLIGATION_DRAW_SCHEMA,
+      'enumerate grounded obligations',
+      opts,
+    );
+    return out.obligations ?? [];
+  }
+
+  async proposeFeatureDraft(
+    request: FeatureDraftRequest,
+    opts?: DrawOpts,
+  ): Promise<FeatureDraft> {
+    return this.call<FeatureDraft>(
+      'encode',
+      null,
+      FEATURE_DRAFT_SYSTEM,
+      featureDraftUser(request),
+      FEATURE_DRAFT_SCHEMA,
+      `construct feature ${request.clusterId}`,
+      opts,
+    );
+  }
+
+  async evaluateEncodedSpec(
+    request: SemanticSpecReviewRequest,
+    opts?: DrawOpts,
+  ): Promise<StructuredSemanticVerdict> {
+    return this.call<StructuredSemanticVerdict>(
+      'encode',
+      null,
+      SEMANTIC_REVIEW_SYSTEM,
+      semanticReviewUser(request),
+      SEMANTIC_VERDICT_SCHEMA,
+      'semantic approval',
+      opts,
+    );
   }
 
   async repairFeatures(

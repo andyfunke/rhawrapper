@@ -251,6 +251,20 @@ export function classifyEventKind(input: {
   if (/^permutation-select: .*picked .*\(0\/\d+ (?:passing|healed|redrawn)\)/.test(m)) return 'partial-passing';
   if (/^permutation-select:/.test(m)) return 'permutation-select';
   if (/^node failure:/.test(m)) return 'partial-passing';
+  if (
+    /^atom .+ approved\b/.test(m)
+    || /^obligations approved\b/.test(m)
+    || /^.+ · candidate [123]\/3 selected\b/.test(m)
+    || /^.+ · contract approved\b/.test(m)
+    || /^.+ → .+ approved\b/.test(m)
+    || /^assembly audit approved\b/.test(m)
+    || /^semantic construction approved\b/.test(m)
+    || /^specification frozen\b/.test(m)
+  ) return 'gate-clean';
+  if (
+    /^assembly audit rejected\b/.test(m)
+    || /^semantic construction rejected\b/.test(m)
+  ) return 'rejected-draw';
   if (/^fill batch|^fallback batch|^batch \d+:/i.test(m) || /fill targets:/.test(m)) return 'fill-batch';
   if (/^repair pass\b/i.test(m)) return 'repair-pass';
   if (/^plan:/.test(m)) return 'plan';
@@ -258,7 +272,7 @@ export function classifyEventKind(input: {
   if (/^replan \(substrate-anchored\)/.test(m)) return 'replan';
   if (/^metaloop /.test(m)) return 'metaloop';
   if (/^concept /.test(m) || /concept page|concept draw/i.test(m)) return 'concept-draw';
-  if (/^LLM |^llm /i.test(m) || /still generating/.test(m)) return 'llm-call';
+  if (/^LLM |^llm /i.test(m) || /\bllm candidate [123]\/3\b/i.test(m) || /still generating/.test(m)) return 'llm-call';
   if (/\b(rejected|rejection|refused|refusal)\b/i.test(m)) return 'rejected-draw';
   if (/escalating entropy|entropy reset|fresh draw/i.test(m)) return 'entropy';
   if (/desync/i.test(m)) return 'desync';
@@ -418,7 +432,7 @@ export function isSubstrateEvent(input: {
   const m = (input.message ?? '').trim();
   // Pin: every message carrying `(0 tok…)` is substrate work.
   if (/\(0\s*tok\b/i.test(m)) return true;
-  if (/^ddmin\b|^minimal failing set:|mechanical fix|program-parse/i.test(m)) return true;
+  if (/^ddmin\b|^minimal failing set:|mechanical fix|deterministic substrate|program-parse/i.test(m)) return true;
   const k = classifyEventKind(input);
   return (
     k === 'substrate-refused'
@@ -444,7 +458,7 @@ export function isMechanicalFixEvent(input: {
 }): boolean {
   const m = (input.message ?? '').trim();
   if (!isSubstrateEvent(input)) return false;
-  return /filled from substrate|templated |healed via |rebound via clade|mechanical fix|edit applied|resolved by confirming measurement|→ fixed \(0 tok\)/i.test(m);
+  return /filled from substrate|templated |healed via |rebound via clade|mechanical fix|deterministic substrate|edit applied|resolved by confirming measurement|→ fixed \(0 tok\)/i.test(m);
 }
 
 export function eventFlags(input: {
@@ -463,6 +477,18 @@ export function t1EventToneCss(e: { phase: string; message: string }): ToneCss {
 /** App.tsx helper — CSS tone for engine JobEvent audit log. */
 export function jobEventToneCss(ev: { kind: string; data?: Record<string, unknown> }): ToneCss {
   const d = ev.data ?? {};
+  // Structured encode events already carry the compiler's audited visual
+  // contract. Preserve it instead of reclassifying a rendered message.
+  switch (d.cssToken) {
+    case 'ok': return 'ok';
+    case 'bad': return 'bad';
+    case 'friction': return 'friction';
+    case 'warn':
+    case 'warn-cost':
+      return 'warn';
+    case 'mechanical-frost':
+      return 'neutral';
+  }
   // Synthesize a short message for kinds that encode outcome in data.
   let message = '';
   if (ev.kind === 'prompt-gate-probe') {
