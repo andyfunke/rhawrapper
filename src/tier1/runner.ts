@@ -9,9 +9,9 @@
  * any Node environment can run them after export.
  */
 import type { FeatureNode, FeatureSpec, Finding, GeneratedFile, LedgerRow, LlmClient, RepairInput } from '../core/types';
+import { SUBSTRATE_MANIFEST } from './substrateManifest.generated';
 import {
   EncodeReporter,
-  EMPTY_SUBSTRATE_MANIFEST,
   formatEncodeEvent,
   runEncodeCompiler,
   supportsEncodeCompiler,
@@ -1512,7 +1512,7 @@ export async function runTier1Job(opts: {
   let spec: FeatureSpec;
   let problems: string[];
   if (advancedEncode) {
-    const manifest = opts.encodeSubstrateManifest ?? EMPTY_SUBSTRATE_MANIFEST;
+    const manifest = opts.encodeSubstrateManifest ?? SUBSTRATE_MANIFEST;
     const promptHash = await sha256Hex8(opts.prompt);
     const reporter = new EncodeReporter({
       runId: `tier1-${startedAt}`,

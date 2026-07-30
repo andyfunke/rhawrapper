@@ -12,6 +12,89 @@ import type {
 import type { CompilerSubstrateManifest } from './substrateManifest';
 import type { StructuredSemanticVerdict } from './semanticVerdict';
 
+const MAX_MODEL_SUBSTRATES = 16;
+
+function lexicalTokens(value: string): Set<string> {
+  return new Set(
+    value
+      .normalize('NFKC')
+      .toLowerCase()
+      .split(/[^a-z0-9|*_-]+/)
+      .flatMap(token => token.split(/[-_/]/))
+      .filter(token => token.length >= 3),
+  );
+}
+
+/**
+ * The complete catalog stays local for deterministic validation. Sending all
+ * 606 descriptors would inject ~223 KB into every model call, so the model
+ * receives a reproducible projection: catalog identity, aggregate vocabulary,
+ * and at most 16 relevance-ranked descriptors.
+ */
+export function projectSubstrateManifest(
+  manifest: CompilerSubstrateManifest,
+  context: string,
+): {
+  schemaVersion: 1;
+  catalogVersion: string;
+  catalogHash: string;
+  totalEntries: number;
+  countsByPrefix: Record<string, number>;
+  applicabilityVocabulary: string[];
+  relevantEntries: CompilerSubstrateManifest['entries'][number][];
+} {
+  const countsByPrefix: Record<string, number> = {};
+  for (const entry of manifest.entries) {
+    const prefix = entry.id.split(':', 1)[0] || 'unknown';
+    countsByPrefix[prefix] = (countsByPrefix[prefix] ?? 0) + 1;
+  }
+  const contextTokens = lexicalTokens(context);
+  const scored = manifest.entries.map(entry => {
+    const entryTokens = lexicalTokens([
+      entry.id,
+      ...entry.inputKinds,
+      ...entry.outputKinds,
+      ...entry.applicabilityTags,
+      ...entry.grammarProductions,
+    ].join(' '));
+    let overlap = 0;
+    for (const token of entryTokens) if (contextTokens.has(token)) overlap++;
+    const executable = entry.proofOracleId !== null ? 1 : 0;
+    const deterministic = entry.authority === 'deterministic' ? 1 : 0;
+    const ir = entry.phase === 'ir' ? 1 : 0;
+    return { entry, score: overlap * 100 + executable * 10 + deterministic * 2 + ir };
+  });
+  const matched = scored
+    .filter(item => item.score >= 100)
+    .sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id));
+  const representatives = new Map<string, typeof scored[number]>();
+  for (const item of scored.slice().sort((a, b) => a.entry.id.localeCompare(b.entry.id))) {
+    const prefix = item.entry.id.split(':', 1)[0] || 'unknown';
+    const primaryTag = item.entry.applicabilityTags[0] ?? 'untagged';
+    const key = `${prefix}:${primaryTag}`;
+    const prior = representatives.get(key);
+    if (!prior || item.score > prior.score) representatives.set(key, item);
+  }
+  const selected = new Map<string, CompilerSubstrateManifest['entries'][number]>();
+  for (const item of [...matched, ...representatives.values()]) {
+    if (selected.size >= MAX_MODEL_SUBSTRATES) break;
+    selected.set(item.entry.id, item.entry);
+  }
+  return {
+    schemaVersion: 1,
+    catalogVersion: manifest.catalogVersion,
+    catalogHash: manifest.catalogHash,
+    totalEntries: manifest.entries.length,
+    countsByPrefix: Object.fromEntries(
+      Object.entries(countsByPrefix).sort(([a], [b]) => a.localeCompare(b)),
+    ),
+    applicabilityVocabulary: [...new Set(
+      manifest.entries.flatMap(entry => entry.applicabilityTags),
+    )].sort(),
+    relevantEntries: [...selected.values()],
+  };
+}
+
 export interface ObligationDrawRequest {
   sourceId: string;
   atoms: readonly SourceAtom[];
@@ -243,6 +326,10 @@ unsupported capability dispositions are recorded by the compiler and must not be
 obligations. Return only the structured obligations.`;
 
 export function obligationUser(request: ObligationDrawRequest): string {
+  const atomContext = request.atoms
+    .filter(atom => atom.kind === 'content')
+    .map(atom => atom.sourceText)
+    .join('\n');
   return JSON.stringify({
     sourceId: request.sourceId,
     atoms: request.atoms
@@ -254,12 +341,7 @@ export function obligationUser(request: ObligationDrawRequest): string {
         capabilityDispositionIds: atom.capabilityDispositionIds,
       })),
     capabilityDispositions: request.capabilityDispositions,
-    substrateCatalog: request.substrateManifest.entries.map(entry => ({
-      id: entry.id,
-      grammarProductions: entry.grammarProductions,
-      applicabilityTags: entry.applicabilityTags,
-      authority: entry.authority,
-    })),
+    substrateCatalog: projectSubstrateManifest(request.substrateManifest, atomContext),
     task: 'Enumerate grounded observable obligations from these atoms.',
   });
 }
@@ -275,6 +357,10 @@ allowed only when it names a declaration consumed from another cluster.`;
 
 export function featureDraftUser(request: FeatureDraftRequest): string {
   const atomIds = new Set(request.obligations.flatMap(obligation => obligation.sourceAtomIds));
+  const atomContext = request.atoms
+    .filter(atom => atomIds.has(atom.id))
+    .map(atom => atom.sourceText)
+    .join('\n');
   return JSON.stringify({
     clusterId: request.clusterId,
     obligations: request.obligations,
@@ -289,7 +375,7 @@ export function featureDraftUser(request: FeatureDraftRequest): string {
     capabilityDispositions: request.capabilityDispositions.filter(disposition =>
       disposition.sourceAtomIds.some(atomId => atomIds.has(atomId))),
     clusterCatalog: request.clusterCatalog,
-    substrateCatalog: request.substrateManifest.entries,
+    substrateCatalog: projectSubstrateManifest(request.substrateManifest, atomContext),
     task: 'Construct one grounded FeatureDraft for this cluster.',
   });
 }
@@ -307,20 +393,21 @@ repairSlots. Style preferences, alternate architectures, and uncited requirement
 defects. You may approve or reject; you may not rewrite the specification or waive compiler gates.`;
 
 export function semanticReviewUser(request: SemanticSpecReviewRequest): string {
+  const semanticContext = [
+    ...request.atoms
+      .filter(atom => atom.kind === 'content')
+      .map(atom => atom.sourceText),
+    JSON.stringify(request.spec),
+  ].join('\n');
   return JSON.stringify({
     sourceId: request.sourceId,
     atoms: request.atoms
       .filter(atom => atom.kind === 'content')
       .map(atom => ({ id: atom.id, text: atom.sourceText, modality: atom.modality })),
-    substrateCatalog: {
-      version: request.substrateManifest.catalogVersion,
-      hash: request.substrateManifest.catalogHash,
-      entries: request.substrateManifest.entries.map(entry => ({
-        id: entry.id,
-        authority: entry.authority,
-        grammarProductions: entry.grammarProductions,
-      })),
-    },
+    substrateCatalog: projectSubstrateManifest(
+      request.substrateManifest,
+      semanticContext,
+    ),
     specification: request.spec,
     traceability: request.traceability,
     featureCandidates: request.featureCandidates,

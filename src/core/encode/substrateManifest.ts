@@ -4,14 +4,15 @@
  * must never import a repair handler or execute an applicability predicate.
  */
 
-export type SubstrateAuthority = 'deterministic' | 'model-proposed' | 'advisory';
-export type SubstrateCostClass = 'cpu' | 'zero-token' | 'model';
+export type SubstratePhase = 'ir' | 'rha';
+export type SubstrateAuthority = 'deterministic' | 'model-assisted';
+export type SubstrateCostClass = 'cpu' | 'zero-token' | 'model-draw';
 
 export interface CompilerSubstrateDescriptor {
   /** Stable catalog identity, e.g. "testgen:model-schema-construct". */
   id: string;
   /** Pipeline phase that owns the production. */
-  phase: string;
+  phase: SubstratePhase;
   inputKinds: string[];
   outputKinds: string[];
   /** Declarative tags only. Runtime functions are forbidden at this seam. */
@@ -19,7 +20,7 @@ export interface CompilerSubstrateDescriptor {
   /** Grammar production ids whose holes this substrate can fill. */
   grammarProductions: string[];
   /** Stable identifier for the backend proof oracle. */
-  proofOracleId: string;
+  proofOracleId: string | null;
   authority: SubstrateAuthority;
   costClass: SubstrateCostClass;
   incompatibilities: string[];
@@ -46,7 +47,7 @@ export interface ManifestProblem {
   message: string;
 }
 
-const IDENT = /^[a-z0-9][a-z0-9:._/-]*$/i;
+const IDENT = /^\S+$/;
 const SHA256 = /^[a-f0-9]{64}$/i;
 
 /**
@@ -80,20 +81,16 @@ export function validateSubstrateManifest(
     });
   }
 
-  const seen = new Set<string>();
   manifest.entries.forEach((entry, index) => {
     const at = `entries[${index}]`;
     if (!IDENT.test(entry.id)) {
-      problems.push({ path: `${at}.id`, message: 'must be a stable identifier' });
-    } else if (seen.has(entry.id)) {
-      problems.push({ path: `${at}.id`, message: `duplicate id ${entry.id}` });
+      problems.push({ path: `${at}.id`, message: 'must be a non-empty identifier without whitespace' });
     }
-    seen.add(entry.id);
-    if (!entry.phase.trim()) {
-      problems.push({ path: `${at}.phase`, message: 'must be non-empty' });
+    if (entry.phase !== 'ir' && entry.phase !== 'rha') {
+      problems.push({ path: `${at}.phase`, message: 'must be ir or rha' });
     }
-    if (!entry.proofOracleId.trim()) {
-      problems.push({ path: `${at}.proofOracleId`, message: 'must be non-empty' });
+    if (entry.proofOracleId !== null && !entry.proofOracleId.trim()) {
+      problems.push({ path: `${at}.proofOracleId`, message: 'must be null or non-empty' });
     }
     for (const [field, values] of [
       ['inputKinds', entry.inputKinds],
@@ -104,9 +101,6 @@ export function validateSubstrateManifest(
     ] as const) {
       if (values.some(value => !value.trim())) {
         problems.push({ path: `${at}.${field}`, message: 'must not contain empty values' });
-      }
-      if (new Set(values).size !== values.length) {
-        problems.push({ path: `${at}.${field}`, message: 'must not contain duplicates' });
       }
     }
   });
@@ -122,8 +116,11 @@ export function substratesForProduction(
     .filter(entry => entry.grammarProductions.includes(productionId))
     .slice()
     .sort((a, b) => {
-      const rank = (authority: SubstrateAuthority) =>
-        authority === 'deterministic' ? 0 : authority === 'model-proposed' ? 1 : 2;
-      return rank(a.authority) - rank(b.authority) || a.id.localeCompare(b.id);
+      const rank = (entry: CompilerSubstrateDescriptor) => {
+        if (entry.authority === 'deterministic' && entry.proofOracleId !== null) return 0;
+        if (entry.authority === 'deterministic') return 1;
+        return 2;
+      };
+      return rank(a) - rank(b) || a.id.localeCompare(b.id);
     });
 }

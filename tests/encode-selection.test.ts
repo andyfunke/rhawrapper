@@ -49,7 +49,7 @@ const MANIFEST: CompilerSubstrateManifest = {
   catalogHash: 'a'.repeat(64),
   entries: [{
     id: 'encode:typed-function',
-    phase: 'encode',
+    phase: 'ir',
     inputKinds: ['obligation'],
     outputKinds: ['contract'],
     applicabilityTags: ['function'],

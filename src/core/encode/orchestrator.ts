@@ -471,7 +471,7 @@ export async function runEncodeCompiler(
         groundedFields(selection.selected).flatMap(field => field.value.substrateIds),
       )) {
         const substrate = manifest.entries.find(entry => entry.id === substrateId);
-        if (!substrate) continue;
+        if (!substrate?.proofOracleId) continue;
         reporterEmit(options.reporter, {
           kind: 'substrate-match',
           nodeId: cluster.clusterId,

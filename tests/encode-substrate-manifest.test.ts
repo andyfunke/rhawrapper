@@ -14,7 +14,7 @@ describe('encode substrate manifest seam', () => {
     expect(EMPTY_SUBSTRATE_MANIFEST.catalogHash).toBe('unavailable');
   });
 
-  it('rejects malformed and duplicate producer data', () => {
+  it('rejects malformed producer data while accepting producer-level repetition', () => {
     const manifest: CompilerSubstrateManifest = {
       schemaVersion: 1,
       catalogVersion: '1',
@@ -22,11 +22,11 @@ describe('encode substrate manifest seam', () => {
       entries: [
         {
           id: 'mechanical:test',
-          phase: 'encode',
+          phase: 'ir',
           inputKinds: ['intent'],
           outputKinds: ['contract'],
           applicabilityTags: [],
-          grammarProductions: ['contract', 'contract'],
+          grammarProductions: ['contract', ''],
           proofOracleId: 'oracle',
           authority: 'deterministic',
           costClass: 'cpu',
@@ -34,14 +34,14 @@ describe('encode substrate manifest seam', () => {
         },
         {
           id: 'mechanical:test',
-          phase: 'encode',
+          phase: 'rha',
           inputKinds: ['intent'],
           outputKinds: ['contract'],
           applicabilityTags: [],
           grammarProductions: [],
           proofOracleId: 'oracle',
-          authority: 'advisory',
-          costClass: 'model',
+          authority: 'model-assisted',
+          costClass: 'model-draw',
           incompatibilities: [],
         },
       ],
@@ -49,7 +49,7 @@ describe('encode substrate manifest seam', () => {
     const problems = validateSubstrateManifest(manifest);
     expect(problems.map(problem => problem.path)).toContain('catalogHash');
     expect(problems.map(problem => problem.path)).toContain('entries[0].grammarProductions');
-    expect(problems.map(problem => problem.path)).toContain('entries[1].id');
+    expect(problems.map(problem => problem.path)).not.toContain('entries[1].id');
   });
 
   it('refuses unhashed catalog entries', () => {
@@ -57,7 +57,7 @@ describe('encode substrate manifest seam', () => {
       ...EMPTY_SUBSTRATE_MANIFEST,
       entries: [{
         id: 'encode:typed-contract',
-        phase: 'encode',
+        phase: 'ir' as const,
         inputKinds: ['source-atom'],
         outputKinds: ['contract'],
         applicabilityTags: ['typed'],
@@ -74,9 +74,9 @@ describe('encode substrate manifest seam', () => {
     });
   });
 
-  it('orders deterministic productions ahead of model-proposed and advisory entries', () => {
+  it('orders certified deterministic, advisory deterministic, then model-assisted entries', () => {
     const base = {
-      phase: 'encode',
+      phase: 'ir' as const,
       inputKinds: ['intent'],
       outputKinds: ['contract'],
       applicabilityTags: [],
@@ -90,12 +90,17 @@ describe('encode substrate manifest seam', () => {
       catalogVersion: '1',
       catalogHash: HASH,
       entries: [
-        { ...base, id: 'z-advisory', authority: 'advisory' },
-        { ...base, id: 'b-model', authority: 'model-proposed' },
+        {
+          ...base,
+          id: 'z-advisory',
+          authority: 'deterministic',
+          proofOracleId: null,
+        },
+        { ...base, id: 'b-model', authority: 'model-assisted' },
         { ...base, id: 'a-deterministic', authority: 'deterministic' },
       ],
     };
     expect(substratesForProduction(manifest, 'contract').map(entry => entry.id))
-      .toEqual(['a-deterministic', 'b-model', 'z-advisory']);
+      .toEqual(['a-deterministic', 'z-advisory', 'b-model']);
   });
 });

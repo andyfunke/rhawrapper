@@ -19,6 +19,7 @@ import { checkScaffoldingIntegrity } from '../core/scaffoldGuard';
 import { addFeaturesToProject } from '../core/addFeatures';
 import { acquireProjectLock, validateProjectFolder } from '../core/attach';
 import type { Telemetry } from './telemetry';
+import { SUBSTRATE_MANIFEST } from '../tier1/substrateManifest.generated';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -372,7 +373,10 @@ export class JobManager {
     const emit = this.emitFor(rec);
     try {
       const { client } = await makeLlmBundle(this.usageSinkFor(rec), this.debugSinkFor(rec));
-      const { substrate } = await runEncodingAndIR(rec.state, client, emit, opts);
+      const { substrate } = await runEncodingAndIR(rec.state, client, emit, {
+        ...opts,
+        encodeSubstrateManifest: SUBSTRATE_MANIFEST,
+      });
       rec.substrate = substrate;
       if (rec.state.autopilot) this.autopilotAdvance(rec);
     } catch (e) {

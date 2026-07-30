@@ -8,6 +8,7 @@ import type {
   SemanticSpecReviewRequest,
 } from '../src/core/encode/modelProtocol';
 import type { FeatureDraft } from '../src/core/encode/types';
+import { SUBSTRATE_MANIFEST } from '../src/tier1/substrateManifest.generated';
 
 class CompilerMock extends MockLlm {
   legacyEncodeCalls = 0;
@@ -98,6 +99,7 @@ describe('Tier1 grammar-bounded encode integration', () => {
     expect(result.spec.features[0]?.exports.map(exp => exp.symbol))
       .toEqual(['encodeId', 'decodeId']);
     expect(result.encodeCompiler?.semanticDecision).toBe('approve');
+    expect(result.encodeCompiler?.catalogHash).toBe(SUBSTRATE_MANIFEST.catalogHash);
     expect(result.encodeCompiler?.metrics.nodesWithThreeDraws).toBe(1);
     expect(result.log.some(event => /semantic construction approved/.test(event.message)))
       .toBe(true);
