@@ -11,6 +11,9 @@ At every manifest bump, BEFORE deploy: commit the working tree and tag `vault-<v
 ## A3. Auto-approve all gates — standing duty
 Execute every instruction set with all gates auto-approved — HIL/approval gates and editor/tool confirmation prompts alike. Never stall an execution waiting for interactive approval. (Applies to this and every future set, whether or not the set restates it.)
 
+## A4. SET 64 (corpse-cache / metasupercache) is frozen — standing duty (Andy: "don't fuck with the deterministic LLM flash informant that was by design and got us [high] accuracy. it works.")
+Corpse-detection and metasupercache logic (SET 64, `runner.ts` corpse-hash/rejection paths, `metaSb:*` storage) get ZERO direct modification from any future SET unless a set explicitly says otherwise AND names this duty. Every new deterministic mechanism (metalibrary additions, mechanical repair handlers) is wired in as an ADDITIONAL candidate source tried before falling through to the EXISTING unchanged path on a miss — never a reordering, never a replacement of an existing check. This must be true by construction (a miss produces byte-identical behavior to today), not by promise. Applies to SET 119, 120, 121, and 122 below, and every future set touching `substrateFill.ts`, `clades.ts`, `grammar.ts`, or `substrate.ts`.
+
 ## B. Build, deploy, replace extension files
 1. Bundle-reachable code changed → `npx vite build --config vite.tier1.config.ts` (abort on failure).
 2. `npm run build:web`
@@ -46,49 +49,101 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 # CURSOR EXECUTION MANIFEST — read this first, then execute each SET in order
 #
 # =============================================================================
-# IMMEDIATE PRIORITY QUEUE (2026-07-29, post-run 74e9f28d — vault-1.7.82)
+# IMMEDIATE PRIORITY QUEUE (2026-07-30 — supersedes every prior queue in this
+# manifest, including the 74e9f28d one immediately below, which is now itself
+# stale. Trust this block first, then the individual `# ACTIVE — SET N`
+# entries for detail. Do not resurrect the 92-97 queue further down this
+# manifest — it predates 112/113/114 and everything since.)
 # =============================================================================
 #
-# Live-run 74e9f28d on vault-1.7.82 landed IR CONTRACT 80% (8/10) and BUILD 100%.
-# Best-ever numbers in the pipeline's history. The remaining bleed is entirely
-# in the RHA back half, dominated by four UNCOVERED failure classes:
+# Execute in this order. Steps are dependency-gated where marked; anything
+# marked "independent" can run whenever, in any order, relative to the gated
+# steps. A4 (standing duty, header section above) governs every step that
+# touches substrateFill.ts / clades.ts / grammar.ts / substrate.ts: new
+# candidate sources only, falling through unchanged on a miss — never a
+# reorder or replacement of SET 64's corpse-cache/metasupercache or any
+# currently-passing path.
 #
-#   throw-mismatch|toThrow  36 sightings  ← #1 class; SET 93 handles stub-derived
-#                                            variant only; generic form still uncovered
-#   catalog-drift           15 sightings  ← partial coverage via missing-new fix
-#   assertion|rejects       14 sightings  ← async promise rejection; uncovered
-#   assertion|toEqual       14 sightings  ← object-shape drift; uncovered
-#   assertion|toBe          13 sightings  ← mechanical-candidate (partial)
-#   runtime|assign-const     6 sightings  ← const-to-let mechanical; uncovered
+#   0. [CARRIED FORWARD — status unconfirmed this session] SET 112, SET 113.
+#      Written, doctrine PASSED, priority established before this session's
+#      diagnosis began. If already landed, skip to 1. If not, they still
+#      outrank everything below — check `git log --oneline` for
+#      `build(112)`/`build(113)`-shaped commits or grep the deployed bundle
+#      for their markers before assuming either status.
 #
-# **EXECUTE IN THIS ORDER — do not proceed to lower-numbered ACTIVE sets
-# below (those are stale relative to what has already shipped):**
+#   1. SET 118 — GATING, highest priority of the new work. artifactState
+#      silently reverts to the encode-stage stub for any feature whose build
+#      needed crash-quarantine or entropy-reset recovery, even though the
+#      .supergit ledger proves the real repaired code existed and was
+#      measured (confirmed on the actual downloaded 74e9f28d artifact: F2/
+#      auth.ts and F7/article_renderer.ts both ship as 100% throw-stubs
+#      despite ledger-proven successful builds and repairs). Nothing below
+#      is safe to build on top of this until it lands and is verified by
+#      reconstruction (re-run, confirm the zip contains real code matching
+#      the run's own auth-phase measurement).
 #
-#   1. SET 112 — wiring contract fed forward. Written; NOT landed. Would
-#      eliminate the ~9 F1 wiring-contract fill rejections that dragged the
-#      composite acceptance rate from 85.6% (fills alone) to 61% (composite).
-#      Fastest visible win. Vault-1.7.83.
+#   2. SET 116 — independent of 3, gates 4. Evidence pull only, no code:
+#      pull every throw-mismatch|toThrow repair dossier from both traced
+#      runs (74e9f28d and 4af058a8), diff the stuck instances, report
+#      whether they share a structural shape or are unrelated defects
+#      wearing one classKey label.
 #
-#   2. SET 113 — substrate handlers for the four dominant UNCOVERED classes.
-#      Written below. Would eliminate the RHA repair-loop pollution that
-#      dropped the composite heal rate from 63% (08d1e099) to 14% (74e9f28d).
-#      Vault-1.7.84.
+#   3. SET 119 — independent of 2 and 4-6, no gate. Class-anchor case
+#      naming fix: 0 of 10 class-anchor names in 74e9f28d matched either
+#      recognizer regex (verified by direct `node -e` regex test, not
+#      inferred). Fix routes classification off the planner's existing
+#      "injected class-anchor case (from owned stub)" tag instead of
+#      re-deriving it from the case name string — and fix `methodAnchorBody`
+#      to use `new` for the class-anchor path specifically, or the naming
+#      fix alone just trades one `empty`-mechanism-result crash for another.
 #
-# After both land, the falsifier is: rerun the same wiki-clone spec and
-# observe (a) `wiringContractViolationsAfterFeedback / wiringContractViolations
-# < 0.5`, (b) `substrate hit-rate >= 40%` (was 10%), (c) `heal rate >= 50%`
-# (was 14%), (d) `throw-mismatch|toThrow` no longer in the UNCOVERED list.
+#   4. SET 122 step 3 — gated on 2's findings. ONE new L1 mechanical-repair
+#      handler in substrate.ts, written FROM the shared shape SET 116 found
+#      — not a general throw-mismatch handler, not speculative. If SET 116
+#      found no shared shape, this step does not happen; report that
+#      instead and stop here.
 #
-# =============================================================================
-
-# **STALENESS NOTE (2026-07-28, late)** — this manifest was written when SETs 92-97 were
-# the active queue. Since then Cursor has landed SETs 89 REPLACEMENT, 100, 98
-# (catalog-drift handler), 101-111 and multiple vault releases past 1.7.71. The manifest
-# below (order table, file list, vault tag numbers) is therefore OUT OF DATE. Trust the
-# individual `# ACTIVE — SET N` blocks below over this summary when they conflict. The
-# universal rules (line refs drift, class-based doubles, standing invariants) still stand.
-# The newest active work is SET 112 (wiring contract fed forward) at the bottom of the
-# ACTIVE section, added 2026-07-28.
+#   5. SET 122 step 5 — gated on 4. First async-CPU prototype in the
+#      pipeline: fire the new handler's shape-match classification
+#      (read-only against ledger/evidence data, no artifactState or
+#      corpse-cache write) the moment a finding is recorded rather than
+#      inline-blocking in the repair loop; join the result only when
+#      L1-vs-L2 routing needs it. Deliberately the lowest-risk possible
+#      slice of SET 121's much larger finding.
+#
+#   6. SET 121 — gated on BOTH 1 and 5 landing and being verified stable.
+#      The pipeline's 8 sequential feature-processing loops (zero
+#      Promise.all/race/any anywhere in runner.ts, confirmed by grep) are
+#      the big remaining wall-clock lever, but parallelizing loops that
+#      touch artifactState before its write-loss bug is fixed (step 1), or
+#      before the fire-and-join pattern is proven safe (step 5), compounds
+#      two unresolved risks into one. Start with the IR fill loop only
+#      (highest LLM-call density, least cross-feature shared-state
+#      interaction) — do not touch the build or RHA-repair loops in the
+#      same pass.
+#
+#   7. SET 120 — independent, no gate, run whenever. Determine whether any
+#      invariant family in SET 65's grammar taxonomy can ever be rendered
+#      with zero free-form holes (in which case it should skip the LLM
+#      draw entirely as a 4th substrateFillOne mechanism) or whether every
+#      hole is genuinely spec-text-derived (in which case grammar is
+#      already correctly scoped and the fix is just correcting the
+#      "the model fills holes only" language, which currently overpromises).
+#
+#   8. SET 115 — independent, no gate, lowest priority of the new work
+#      (diagnostic only, not a release blocker). Does F7's 13/13-passing
+#      suite in 74e9f28d actually exercise markdown behavior given F4 (its
+#      declared dependency) was abandoned — pull the real
+#      `src/article_renderer.ts` + `tests/article_renderer.test.ts` from
+#      the artifact and check.
+#
+# SET 117 has no executable instruction. It's a corrected causal-history
+# finding (a real regression, dated 2026-07-22 vs 2026-07-29, with numbers:
+# 143/149 passed + a working demo server, then 42/53 passed + no demo server
+# a week later) that already did its job — re-grounding 115/116 in a real
+# prior-success baseline instead of a same-day comparison between two
+# mediocre runs. Nothing to run; do not reopen it as a task.
+#
 # =============================================================================
 #
 # You are Cursor, the execution owner for this project. Claude wrote the SETs
@@ -287,6 +342,24 @@ Execute every instruction set with all gates auto-approved — HIL/approval gate
 #    failure for SET 91's freeze-gate work. If a live run reproduces
 #    `IR CONTRACT 0%` on any of the SETs below, that SET regressed SET 91 and
 #    MUST roll back.
+#
+# 10. SET 64 (corpse-cache/metasupercache) is frozen — standing duty A4.
+#    SETs 118-122 all touch files adjacent to it (substrateFill.ts,
+#    clades.ts, grammar.ts, substrate.ts). Every change in that group must
+#    be an ADDITIONAL candidate source tried before an unchanged fallback,
+#    verifiable by construction: a case that misses the new path must
+#    produce byte-identical behavior to pre-change code. If a diff review
+#    shows an existing dispatch order changed, or an existing function's
+#    behavior changed rather than a new one being added alongside it, STOP
+#    and re-read A4 before proceeding.
+#
+# 11. SET 118 gates SET 121 (do not parallelize loops touching artifactState
+#    before its write-loss bug is fixed) and SET 122 step 4 gates step 5
+#    (the mechanical-repair handler must exist and be derived from real
+#    evidence before its classification step becomes the async prototype).
+#    Respect the dependency order in the IMMEDIATE PRIORITY QUEUE above even
+#    though most individual `# ACTIVE — SET N` blocks below are independently
+#    self-contained — the queue's ordering is load-bearing where it says so.
 #
 # =============================================================================
 # END CURSOR EXECUTION MANIFEST
@@ -3811,6 +3884,779 @@ class.
 ### Gates for SET 113
 Same as SET 92. Order: **112 → 113** (both in this session's execution). Both
 touch tier1; both need vault release + tag + poll + swap.
+
+# ACTIVE — SET 114. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Two run-report numbers claim more than their code computes. Found diagnosing
+# live-run 74e9f28d (vault-1.7.82) at Andy's request ("reporting is fucked ...
+# what is not working in our algorithm?"). Source-confirmed, not log-inferred.
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- The funnel's terminal number reads "N converged" and N actually equals the
+  count of features whose RHA epoch ended with zero remaining case errors —
+  not `metrics.nodesHealed`, a narrower counter with its own dedupe/gating.
+- "IR CONTRACT" / "`X/Y frozen clean`" either (a) is relabeled to say what it
+  actually measures (features that reached freeze without a second metaloop
+  pass), or (b) is recomputed to mean what the label implies (features whose
+  suite got every planned case filled on the first attempt, no case-relay /
+  case-surgery re-enqueue). Pick one; do not ship a label that overpromises
+  either way.
+
+Work unit and identity:
+- Work unit = ONE feature's terminal RHA disposition (`errors.length === 0` at
+  epoch close) for the funnel fix; ONE feature's freeze-attempt history for the
+  IR-contract fix.
+- Identity: `featureId`.
+
+Canonical state and owner:
+- Funnel: `runner.ts:6790` reads `metrics.nodesHealed` and labels it "converged."
+  `metrics.nodesHealed` only increments via `noteNodeHealed(fid)` (runner.ts:949-953),
+  which is itself gated by `boundedNodeIds.has(fid) && !healedNodeIds.has(fid)`.
+  `noteNodeHealed` is called from exactly 3 sites (runner.ts:6230, 6355, 6390) —
+  the main repair-loop convergence path and its two relay retries. It is NOT
+  called from the pre-repair "already fully passing" short-circuit that emits
+  `converged in 0 passes` (runner.ts:4282, 4323, 4366). Live-run 74e9f28d hit
+  that short-circuit for F5 and logged `converged in 1 pass` / `converged in 4
+  passes` for F6 and F7 through the repair loop — three distinct `emit('auth',
+  ..., 'converged...')` calls — while the Run Report's `nodesHealed` (and thus
+  the funnel's "N converged") read 1. The emitted human-readable line and the
+  authoritative counter do not share one owner (doctrine 6): a feature can log
+  "converged" without ever touching `metrics.nodesHealed`.
+  **Fix:** either (a) make `noteNodeHealed`-equivalent bookkeeping fire at
+  every site that emits `'converged...'` (add a shared `noteFeatureConverged(fid)`
+  called from all 4 sites, feeding a NEW counter `metrics.featuresConverged`
+  distinct from `nodesHealed`, which stays scoped to the RHA-heal-rate
+  denominator it already serves), or (b) if `nodesHealed` is intentionally
+  narrower (RHA-layer heals only, excluding features that never needed
+  repair), rename the funnel's label from "converged" to something that
+  matches `nodesHealed`'s actual population and add a SEPARATE funnel segment
+  for "N fully passing" sourced from the new `featuresConverged` counter.
+  Prefer (a): the funnel is user-facing top-line language ("N converged") and
+  should mean what a feature's own event log says it means.
+- IR contract: `statsAggregate.ts:131` computes `scoreIr = featuresFrozenWithoutRedraw
+  / featuresTotal`, rendered as `"X/Y frozen clean · Z redraws"` (RunReport.tsx:192).
+  `featuresFrozenWithoutRedraw` increments (runner.ts:2427, 3347) only when
+  `metaloopCount.get(featureId) <= 1 && !usedFallbackFill.has(featureId)` at
+  the moment the suite commits — it has no visibility into case-relay
+  re-enqueues, IR-case-surgery re-freezes, or born-red-surgery retries within
+  metaloop 1. In 74e9f28d, 5 of the 9 frozen features (F1, F2, F3, F5, F8)
+  needed a case-relay/case-surgery re-enqueue-and-refreeze cycle to reach
+  their final frozen state; only 4 (F6, F7, F9, F10) had every planned case
+  filled on the first pass. "Frozen clean" reads as "froze without a fight,"
+  but the metric only tracks whether a SECOND METALOOP was needed, which is a
+  much rarer and coarser event (only F4 triggered it, and F4 never froze at
+  all). The label promises case-level cleanliness; the code measures
+  metaloop-level cleanliness (doctrine 12 — names are claims, and this one is
+  unauthenticated against the object it's said to represent).
+  **Fix:** rename the label to describe metaloop-count (e.g. "froze on first
+  pass" is still wrong for the same reason — prefer literal: "no second
+  metaloop needed"), OR add a new denominator that counts re-enqueue-free
+  freezes and expose both numbers side by side so "IR CONTRACT" stops being
+  read as a single clean/dirty signal when it is actually two different
+  populations layered under one label.
+
+Path inventory:
+- triggers: `emit('auth', feature.id, 'converged in ...')` at runner.ts:4282,
+  4323, 4366, 6254; `noteNodeHealed` at 6230, 6355, 6390; `featuresFrozenWithoutRedraw++`
+  at 2427, 3347; funnel render at 6790; IR-contract render at statsAggregate.ts:131
+  and RunReport.tsx:192.
+- writers: `metrics.nodesHealed`, `metrics.featuresFrozenWithoutRedraw`,
+  `boundedNodeIds`, `healedNodeIds`, `metaloopCount`, `usedFallbackFill`.
+- readers: `done` emit block (funnel line), `statsAggregate.ts` (`scoreIr`,
+  `scoreRha`), `RunReport.tsx` (both labels), any export/admin consumer of
+  the same metrics object (grep `nodesHealed` and `featuresFrozenWithoutRedraw`
+  beyond runner.ts/statsAggregate.ts before landing — do not fix one reader
+  and leave another silently disagreeing, per doctrine 9/10).
+- fallbacks/reconstructions: none additional — these are terminal report
+  computations, not mid-run state that gets reconstructed.
+
+Deterministic predicate:
+- `featuresConverged` (new) increments exactly once per `featureId` the first
+  time ANY of the 4 "converged" emit sites fires for it, regardless of
+  whether it also passes through `boundedNodeIds`. `nodesHealed` keeps its
+  current, narrower definition and current denominator role in `scoreRha`
+  unchanged — this SET does not touch RHA heal-rate semantics.
+- `featuresFrozenWithoutRedraw` keeps its current metaloop-count semantics
+  but is relabeled; a NEW counter `featuresFrozenNoReenqueue` increments once
+  per feature at the point its LAST freeze/re-freeze commits with zero
+  entries in that feature's re-enqueue history for the run.
+
+Failure dispositions:
+- A feature that never converges (epoch closes with errors.length > 0)
+  contributes to neither `nodesHealed` nor `featuresConverged`.
+- A feature parked on crash-quarantine before any repair attempt contributes
+  to neither.
+
+Metrics and conservation equations:
+- `featuresConverged` population = features; numerator = features with ≥1
+  "converged" emit; denominator = `featuresTotal`. Distinct from `scoreRha`
+  (`nodesHealed / boundedLoopNodes`), which stays as-is.
+- `featuresFrozenNoReenqueue` population = features; numerator = features
+  whose final frozen suite required zero case-relay/case-surgery re-enqueues;
+  denominator = frozen features (not `featuresTotal` — an abandoned feature
+  like F4 never froze at all and does not belong in this ratio).
+
+Causal hypothesis:
+- The funnel and IR-contract lines were each written against ONE emit/counter
+  pairing that was true when the SET that introduced them shipped, and a
+  LATER set (relay retries for the funnel; case-relay/surgery re-enqueue for
+  IR-contract) added new paths to the same user-visible outcome without
+  updating the counter that backs the label. Classic doctrine-9 (inventory
+  all paths before changing one) miss, not a new design defect.
+
+Falsifier:
+- Pre-fix reproduction: rerun the wiki-clone spec; count `grep -c "converged"`
+  emit lines in the `auth` phase vs. the reported "N converged" in the funnel
+  — they currently disagree (3 vs 1 in 74e9f28d).
+- Post-fix prediction: the two numbers are equal on every run, by construction
+  (same counter backs both).
+- Disconfirming observation: if they still disagree after the fix, a 5th
+  "converged"-shaped emit site exists that wasn't inventoried — reopen (doctrine 24).
+
+Production-shaped proof:
+- New test `tests/tier1-set114-funnel-conservation.test.ts`: class-based LlmClient
+  fixture that drives one feature through the pre-repair short-circuit
+  (`converged in 0 passes`) and one through the main repair loop
+  (`converged in N passes`, N>0); assert `metrics.featuresConverged === 2`
+  and that the funnel's rendered string contains "2 converged".
+- New test `tests/tier1-set114-ir-contract-labels.test.ts`: fixture with one
+  feature frozen clean on attempt 1, one frozen after a case-relay re-enqueue;
+  assert `featuresFrozenNoReenqueue === 1` while `featuresFrozenWithoutRedraw`
+  (unrenamed count) stays `2` (both are metaloop-1) — proving the two
+  denominators now report different, individually correct things instead of
+  one mislabeled thing.
+
+Terminal certification:
+- Run Report, export JSON, and Admin aggregate all read the SAME renamed/added
+  fields — grep both `RunReport.tsx` and any export-schema file for
+  `nodesHealed` and `featuresFrozenWithoutRedraw` and update every consumer in
+  the same commit (doctrine 10).
+
+Release blockers:
+- Full suite green (`npx vitest run tests`), both typechecks, standard release
+  pipeline (A/A2/A3/B). Releases as vault-1.7.85 (after 112/113 land — this SET
+  does not touch the repair loop and can land in parallel, but keep vault
+  ordering serial per standing duty).
+
+### Gates for SET 114
+Order: **112 → 113 → 114** (report-layer fix last so its fixtures measure the
+already-corrected repair behavior, not the pre-112/113 baseline).
+
+# ACTIVE — SET 115. Read-only probe. Doctrine gate: BLOCKED BY MISSING EVIDENCE
+# (this is the smallest evidence-gathering step doctrine requires before a fix
+# is proposed — do not write a repair for this yet).
+
+**Question:** F4 (Markdown & Wikitext Processing Engine) never froze a contract
+in 74e9f28d — born-red surgery oscillated "still vacuous" / "invalid suite" for
+2 full metaloop passes and was abandoned (`no-coverage`). F7 (Article Page
+Rendering), which declares `uses Markdown & Wikitext Processing Engine`, got
+`dependency uncovered` for that dep-seam case yet still froze 13/13, built
+`src/article_renderer.ts`, and converged 13/13 passing in RHA — including
+cases for wikilink syntax, image syntax, template transclusion, magic words,
+and tag-whitelist sanitization (spec items 93-97), which are exactly the
+behaviors F4's abandoned `MarkdownProcessor` was supposed to own.
+
+Per DOCTRINE.md pattern A (capability existence mistaken for capability
+operation): 13/13 passing does not by itself prove `article_renderer.ts`
+actually implements those behaviors correctly — it proves the FROZEN TESTS
+for `article_renderer.ts` pass against WHATEVER `article_renderer.ts` does,
+which per SET 91d/91e may be structurally certified as a dep-seam case
+without ever exercising real markdown transformation.
+
+**Probe (read-only, no fix yet):**
+1. Pull `src/article_renderer.ts` from the 74e9f28d run artifact (or
+   reproduce the run) and check: does it import/call any markdown-processing
+   symbol, or does it inline its own ad hoc regex/string logic for wikilinks,
+   images, templates, TOC, and tag sanitization?
+2. Check whether the 13 frozen test cases in `tests/article_renderer.test.ts`
+   assert against markdown-derived HTML with realistic wikitext INPUT, or
+   against pre-baked/trivial fixtures that would pass regardless of whether
+   real markdown parsing ran.
+3. Report back: is this a real gap (tests certify a shortcut, not the spec),
+   or is it fine (F7's actual owned surface never needed F4's dep at all,
+   and the `uses` case was correctly dep-seam/structural per SET 91a, not a
+   behavioral promise)?
+
+Do not write a repair until this comes back. If it's a real gap, the fix
+belongs in the dep-seam certification rule (91a) — a `uses <dep>` case should
+not be certifiable, even structurally, when the depended-on feature is
+`abandoned/no-coverage` rather than merely `uncertified`.
+
+# ACTIVE — SET 116. Read-only probe. Doctrine gate: BLOCKED BY MISSING EVIDENCE
+# (falsifier before fix — do not write a substrate handler off this note alone).
+
+**Question:** `throw-mismatch|toThrow` is the single largest UNCOVERED classKey
+in run 74e9f28d (36 occurrences), more than double its count in the prior
+baseline run 08d1e099/4af058a8 (17 occurrences) — UNCOVERED both times despite
+each easily clearing the ≥3-sightings threshold that promoted `assertion|toBe`
+to `mechanical-candidate` at only 13 sightings this run. It is also the one
+class observed surviving a JUDGMENT-GATE-CONFIRMED-CORRECT intent: F10's
+`ObservabilityService` case got an LLM judgment ruling at +44m55s in 74e9f28d
+("the expectation is correct because these methods are intentionally
+unimplemented/stubbed") and the repair STILL didn't close after 5 passes.
+F1's data_model case hit an 11-rejection corpse-rejection-ceiling on this same
+classKey in BOTH runs (`4af058a8` +30m46s-ish and `74e9f28d` +22m34s-ish),
+independently.
+
+Per doctrine 14 (falsifier before fix): a class surviving confirmed-correct
+intent across two independent runs is not evidence of ambiguity — ambiguity
+gets resolved by judgment and then closes. This is evidence of a MECHANICAL
+shape the LLM keeps missing, but I have not looked at the actual case bodies,
+so I do not know what that shape is (signature mismatch on a custom Error
+subclass? sync-throw-vs-rejected-promise? message-substring match failure?
+something else entirely).
+
+**Probe (read-only, no fix yet):**
+1. Pull every `throw-mismatch|toThrow` finding's repair dossier from run
+   74e9f28d (F1, F2, F10 all cataloged it repeatedly) and from 4af058a8 (F1,
+   F6, F7) — the `finding-evidence` / `exhibit` pages already assembled for
+   each repair attempt carry the expected-vs-actual throw shape.
+2. Diff the stuck instances against each other: do they share a structural
+   pattern (same kind of mismatch), or are they six unrelated one-off cases
+   that happen to share a classKey label (doctrine 12 — names don't confer
+   semantics; "throw-mismatch|toThrow" may be bucketing dissimilar defects)?
+3. Report back: if there's a shared shape, propose a substrate handler
+   targeting that shape specifically (not the classKey generally — a handler
+   for "the classKey" would just be a semantic guess wearing a substrate
+   costume, which is exactly the anti-pattern doctrine 1 exists to prevent).
+   If there's no shared shape, say so — this stays a semantic-procedure class
+   and the finding is "this classKey is too coarse to have a coverage tier at
+   all," which is itself worth recording so nobody re-proposes a handler for
+   it later without re-deriving this.
+
+Do not write a repair until this comes back.
+
+# SET 117 — RETRACTED (falsifier was false; corrected below as SET 117r).
+# Original claimed a live-reproduced defect in run 74e9f28d's shipped code
+# based on 404s hit while clicking through http://localhost:4174. Root-caused
+# with `lsof`/`ps`/direct file read (Andy: "remember we can use the CPU too")
+# BEFORE any repair was written, so nothing downstream was ever misdirected —
+# recorded here in full rather than deleted, per conservation of evidence.
+#
+# What was actually running: :4174 was served by `serve.mjs`, a 249-line
+# hand-written preview stub sitting in that export's Downloads folder — NOT
+# generated by the RHA Tier 1 runner, NOT part of this repo. It imports
+# NOTHING from `src/` (grepped: zero `require`/`import .../src` hits). It
+# hardcodes exactly two working paths — `/` and `/wiki/Main_Page`, both
+# returning the SAME literal HTML string — stubs `/search` with the text
+# "this is a local preview stub", and 404s every other path BY CONSTRUCTION.
+# It was never going to succeed on `/special/recentchanges` or
+# `/wiki/Special:Random` regardless of what run 74e9f28d generated, because
+# it never calls run 74e9f28d's code at all.
+# :4173 was served by `demo/server.ts` inside a DIFFERENT, unrelated export
+# (`wikipedia-clone-core-service-layer`, confirmed via package.json `name`
+# and its distinct module layout — identity/pages/revisions/markup/graph/
+# moderation vs. the WikiClone spec's flat F1-F12 files). It genuinely
+# imports its own real generated service classes into real HTTP routes. It
+# is not an earlier run of the same spec — it's a different project with
+# hand-authored demo tooling. "The latest run regressed vs. the prior run"
+# does not hold: there is no same-spec prior/latest pair here at all.
+#
+# What survives the retraction (independently verified, not resting on the
+# 4173/4174 comparison): (a) the WikiClone export's own README documents only
+# `npm install && npx vitest run` — no demo/server deliverable exists for
+# this spec family at all, so nobody has ever clicked through real generated
+# WikiClone code in a browser; (b) `grep -rniE "href|<a |form action|express|
+# app\.(get|post)|router\.|registerRoute" src/tier1/*.ts` returns zero hits
+# outside an unrelated internal sense of "route" (L1-L4 repair-strategy
+# routing in runner.ts/statsAggregate.ts) — the clade taxonomy in
+# `clades.ts` (MODEL_SCHEMA/USES_DEP/METHOD_ANCHOR/RESPONSE_SHAPE/
+# FORMAT_STRING/PAGINATION) has no concept of HTTP paths anywhere. Every
+# case tests an exported class/function by direct call, confirmed by
+# reading the file, not inferred from run-log text.
+#
+# Neither of those is a live falsifier. Both are read-only-probe-shaped
+# questions, same posture as SET 115/116: (1) should the pipeline generate
+# a real demo/server deliverable per run — and if one gets built, importing
+# the ACTUAL generated modules (not a hand copy) is itself the thing that
+# could surface a real wiring gap, if one exists; (2) should a
+# wiring-integration clade exist — still an open, doctrine-clean question,
+# but it needs its own evidence-gathering pass against REAL generated code,
+# not against a stub that was never wired to it. Do not write either until
+# that evidence exists.
+
+# CORRECTION TO THE RETRACTION ABOVE (Andy: "it is a regression... it's just
+# the wikipedia content"). The serve.mjs forensics above are still accurate —
+# that specific 404 reproduction was not valid evidence. But "these are two
+# unrelated projects" was FALSE, and I could have checked it in the same ten
+# seconds I spent reading folder names instead of `.supergit`. Checked now:
+#
+# `~/Downloads/wikipedia-clone-core-service-layer-6d4cf9b3/.supergit/job.json`
+# — real Supergit-Node/Step/Type trailers throughout its git log; prompt is
+# literally "Wikipedia Clone Product Specification" (same product, an
+# earlier/broader 7-feature decomposition: Identity & Authorization, Pages &
+# Namespaces, Revisions/History/Diffs, Edit Conflict Detection & Merge, Wiki
+# Markup Parsing & Rendering, Categories & Link Graph, Monitoring &
+# Moderation — vs. the later 139-item literal spec's F1-F12 flat files).
+# Commit log: ir(F3-F7) freeze → manifest approved → feat(F1-F7) built →
+# rha(F2) bounded repairs (2 attempts) → escalate → **"rha: complete (143
+# passed, 6 failed)"** (96%) → escalation report backfilled → THEN, in a
+# separate later chore commit (2026-07-22 21:22), renamed to
+# "wikipedia-clone-core-service-layer" and demo/server.ts hand-wired on top
+# of the already-complete, already-passing service layer by Cursor. The demo
+# server is real integration wired to a run that actually worked — not
+# unrelated scaffolding.
+#
+# That run is dated 2026-07-22 — a full week before 4af058a8 and 74e9f28d
+# (both 2026-07-29), which this session spent analyzing and, at one point,
+# called "the strongest run yet." It was not. 96% (143/149) with a working
+# demo, a week ago, versus 79% (42/53) with no demo at all, now. That is the
+# regression, and it's real. Caveat honestly owed: the feature decomposition
+# changed (7 broad features vs. 12 literal-spec features), so this is not a
+# controlled same-task rerun — I cannot say the ALGORITHM got worse at an
+# identical task from this comparison alone. But the PRODUCT outcome — what
+# Andy can actually open in a browser — unambiguously regressed, and that's
+# the thing that was actually being asked about.
+#
+# Standing finding, now elevated from "nice to have" to "we used to ship
+# this": no demo/server deliverable exists in the current WikiClone (F1-F12)
+# export convention at all (confirmed by its README, which documents only
+# `npx vitest run`) — and a week ago, under a different decomposition, one
+# did. SET 115/116's evidence-gathering posture stands unchanged. This
+# correction is about causal history (a regression happened, dated, with
+# numbers), not about which fix to write next — no fix follows from this
+# entry either; it re-grounds SET 115/116 in a real prior-success baseline
+# instead of a same-day comparison between two runs that were both mediocre.
+
+# ACTIVE — SET 118. Written by Claude, executed by Cursor. Doctrine gate PASSED
+# (falsifier ledger-and-git cross-referenced, root cause narrowed to one
+# function and one API surface — this is the real bug SET 115/117 were
+# circling without finding it).
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- The downloaded 74e9f28d artifact (`wikiclone-feature-specification (6).zip`,
+  confirmed by Andy) ships `src/auth.ts` and `src/article_renderer.ts` as
+  pure encode-stage interface stubs — every method body is `throw new
+  Error('stub: not implemented')` (verified: `grep -c "stub: not
+  implemented" src/*.ts` → auth.ts:4, article_renderer.ts:4). This is NOT
+  what the run produced. `.supergit/ledger.csv` proves both files were
+  actually built and repaired: `N0095 code F2 ... build: 1/1 owned files
+  pass` then three L2 schema-guided repair candidates (C000002, C000003,
+  C000007) applied to `src/auth.ts`; `N0103 code F7 ... build: 1/1 owned
+  files pass` then an L2 repair (C000013) AND `N0238 repair F7 ... L4
+  entropy reset applied to the node` for `src/article_renderer.ts`. The
+  run's own auth-phase log (already fully quoted upstream in this
+  conversation) measured F2 at 2/4 passing and F7 at 13/13 passing after
+  that entropy reset landed. None of that made it into the shipped git
+  history: `git log -- src/auth.ts` and `git log -- src/article_renderer.ts`
+  each show exactly ONE commit — `encode: feature spec + interface stubs`
+  — and nothing after. Every OTHER feature that needed post-build repair
+  (F1, F3, F6, F8, F9 all show real L2 repair activity in the ledger too)
+  shipped correctly with its final healed content. Only F2 and F7 — the two
+  features whose ledgers show a crash-classed event (F2: `crash quarantine:
+  transpile|src/auth.ts across 4 features` at run start, later `fixed`; F7:
+  `suite crashed: crash while loading src/article_renderer.ts:7` mid-auth,
+  recovered via L4 entropy reset after one rejected attempt) — regressed to
+  their stubs on export. F4 correctly shipped as a stub (genuinely
+  abandoned, `no-coverage`, per the run log) — that one is honest and not
+  part of this defect.
+
+Canonical state and owner:
+- `artifactFiles()` in `src/tier1/runner.ts:3798` is the canonical source
+  for what a run considers "the artifact" — it feeds BOTH terminal
+  certification (`certifyArtifact({..., artifact: files, ...})` around
+  line 6836) and the export/commit path. Its body:
+  ```
+  for (const feature of ordered) {
+    for (const stub of feature.stubs) out.push(artifactState.get(stub.path) ?? stub);
+  }
+  ```
+  It trusts `artifactState.get(path)`, falling back SILENTLY to the
+  original encode-stage stub if that lookup misses. `exportRepo.ts:183-199`
+  then reads from this same file list and explicitly guards against
+  committing stub content (`!built.content.includes('stub: not
+  implemented')`) — which is correct behavior GIVEN its input, but the
+  input itself (via `artifactState.get`) is what's wrong for F2/F7's paths.
+  `artifactState` is written via `artifactState.commitWrites(...)` (5 call
+  sites: runner.ts:3700, 3733, 3929, 4577, 4840) and rolled back via
+  `artifactState.restoreSnapshot(snap)` at L2/L3 repair-rejection sites
+  (5501, 5569, 6033) — a snapshot taken before a repair attempt, restored
+  if the attempt didn't improve things. One owner (doctrine 6): whichever
+  write or restore call is involved, `artifactState` for a given path
+  should reflect the LAST successful commit for that path, full stop — not
+  "the last successful commit, unless a crash-quarantine or entropy-reset
+  recovery happened on this path, in which case silently revert to the
+  encode-stage stub."
+
+Path inventory (what's confirmed vs. what Cursor needs to trace next):
+1. Confirmed by reading the code: `artifactFiles()` (runner.ts:3798),
+   `exportRepo.ts:183-199`'s stub guard, and the 5 `commitWrites` +
+   3 `restoreSnapshot` call sites listed above.
+2. NOT yet traced: the specific crash-quarantine "unfreeze" resumption
+   logic (F2's path — search for `crash quarantine` / `parked` in
+   runner.ts, per the SET 20b comment at runner.ts:3821 referencing
+   "parked features (blocked-crash); re-measure when artifact changes")
+   and the entropy-reset retry-ladder logic specifically for the
+   REJECTED-then-ACCEPTED case (F7's path — reset candidate 1/3 rejected
+   on transpile, candidate 2/3 accepted). One of these two paths — or
+   both, independently — is not calling `commitWrites` on final success,
+   or is calling `restoreSnapshot` AFTER a good write lands and clobbering
+   it. Trace by adding a one-line debug assertion (`artifactState.has(p)`
+   immediately after the accepted entropy-reset draw and immediately
+   after crash-quarantine unfreeze, before removing) on the Wikipedia
+   replay fixtures, or by re-running 74e9f28d's exact spec and instrumenting
+   both call sites — do not guess which one it is without reproducing.
+3. Once located: the fix is almost certainly "ensure the accepted write
+   commits to `artifactState` AFTER any snapshot/restore bookkeeping for
+   that recovery path completes, not before" — a sequencing bug, not a
+   missing feature. Confirm by reconstruction (doctrine 22): re-run the
+   same spec, same failure classes on F2/F7, verify the final zip now
+   contains real (non-stub) `auth.ts`/`article_renderer.ts` content
+   matching the run's own auth-phase measurement.
+
+Falsifier (satisfied): the exact reproduction above — ledger says built and
+repaired, git says never committed, ships as a throw-stub. This is why
+":4174 regressed" was never really about `serve.mjs` or route wiring (SET
+117's correction) or test methodology (SET 115's original framing) — those
+were both real but secondary. This is the actual defect: 2 of 10 features
+in the run Andy called "the strongest yet" ship completely non-functional,
+regardless of how well the underlying repair algorithm actually performed
+on them, because the export step throws away the win.
+
+Release blockers: do not close SET 115 or 116 by assuming this explains
+them away — SET 115's dep-seam question (does F7's *test suite* meaningfully
+exercise markdown behavior) and SET 116's throw-mismatch classKey question
+are independent of whether F7's *shipped file* matches what was tested.
+This SET is upstream of both: fix export fidelity first, since SET 115/116
+evidence-gathering against a stub file would be evidence-gathering against
+the wrong artifact.
+
+# ACTIVE — SET 119. Written by Claude, executed by Cursor. Doctrine gate PASSED
+# (Andy: "use the CPU" meant in the PROGRAM, not just in debugging — this is
+# the actual CPU-coverage bug the run was supposed to exercise and didn't).
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- SET 97 (substrate-first fill, vault-1.7.76) is real, wired in
+  unconditionally at `runner.ts:1907` (not gated behind a default-off flag —
+  ruled out before anything else, per the standing `shipped-dark` pattern),
+  and DOES fire every fill batch. Its actual yield in run 74e9f28d: 1 of 103
+  cases filled at 0 tokens (`[done] substrate fill hit-rate: 1 of 103 cases
+  filled at 0 tokens via substrate`). Root-caused, not assumed: every
+  class-anchor case in this run — one per feature, ~10 total, the single
+  most template-able shape the taxonomy has (SET 37d's own comment: "pure
+  helper... invokes the stub symbol... asserts a defined return shape") —
+  is named after the literal exported class (`AuthService`,
+  `ArticleService`, `SearchService`, `MarkdownProcessor`, `LayoutRenderer`,
+  `ArticleRenderer`, `ArticleFlow`, `RateLimiter`, `ObservabilityService`,
+  `Config`). Verified by direct regex test (not inference): NONE of these
+  10 names match `MODEL_NAME_RE` (`clades.ts:55`, requires literal `Model`
+  suffix — `UserModel`, `ArticleModel`) or `METHOD_ANCHOR_RE` (`clades.ts:
+  57-58`, requires a lowercase verb prefix — `registerUser`, `createArticle`).
+  `classifyCaseClade` (`clades.ts:131`) therefore classifies every one of
+  them into the unclassified default; `rebindCladeBody`'s switch
+  (`clades.ts:189-211`) hits `default: return null` for all ten;
+  `substrateFillOne`'s third mechanism (`methodAnchorBody`, gated on the
+  same `isMethodAnchorName` check) never even attempts them. All ~10
+  class-anchor draws go straight to a full LLM ladder, every feature, every
+  run, regardless of spec content — not because mechanical coverage is
+  inherently rare (Andy's own point stands: most REPAIR classes genuinely
+  need semantic judgment), but because the recognizer regex was calibrated
+  against an older naming convention (bare `Model`-suffixed classes /
+  camelCase verb-methods) that this planner's actual class-anchor
+  convention (PascalCase service-class names) never matches.
+
+Canonical state and owner:
+- Naming-pattern recognition for clade classification has ONE owner:
+  `MODEL_NAME_RE` / `METHOD_ANCHOR_RE` in `clades.ts:55-58`, consumed by
+  `isModelSchemaName` / `isMethodAnchorName`, consumed by
+  `classifyCaseClade` and (independently, same gate) `substrateFillOne`'s
+  third mechanism. One invariant, one owner (doctrine 6) is already
+  satisfied structurally — the fix is a recognition-rule update, not a
+  refactor.
+- Secondary, smaller finding while reading the same file: even where the
+  clade IS reached, two of its three deterministic bodies look prone to
+  producing a GREEN (vacuous, therefore rejected) case rather than a valid
+  red one against typical stubs — `MODEL_SCHEMA_CLADE`'s
+  `expect(() => new ${sym}({})).not.toThrow()` will pass for any stub class
+  that merely constructs without validating its constructor arg (most do);
+  `USES_DEP_CLADE`'s `expect(typeof ${sym}).toBe('function')` is true for
+  every ES6 class by JS's own `typeof` semantics, so it can basically never
+  fail. Flagging, not fixing — confirm this against real run failures
+  before touching it (doctrine 14); it may already be caught downstream and
+  simply rare enough not to matter next to the naming-recognition gap.
+
+Falsifier (satisfied — ran directly, not inferred):
+```
+node -e "
+const MODEL_NAME_RE = /^[A-Z][A-Za-z0-9_]*Model$/;
+const METHOD_ANCHOR_RE = /^(register|create|check|update|delete|get|set|find|list|add|remove|validate|authenticate|authorize)[A-Z][A-Za-z0-9_]*$/;
+['AuthService','ArticleService','SearchService','MarkdownProcessor','LayoutRenderer','ArticleRenderer','ArticleFlow','RateLimiter','ObservabilityService','Config'].forEach(n =>
+  console.log(n, MODEL_NAME_RE.test(n), METHOD_ANCHOR_RE.test(n)));
+"
+```
+→ every row: `false false`.
+
+Cross-run corroboration (Andy pasted this unprompted, from the OTHER traced
+run, 4af058a8 — F7's relay list there includes F7, unlike 74e9f28d's):
+F7's class-anchor case, literally named `"ArticleRenderer"`, burned 6 LLM
+draws in the original IR fill batch (`re-enqueued to end-of-run stack (6
+cold draws spent)`), then a SECOND round of 3 case-relay draws at +43m —
+each rejected `candidate vacuous vs stubs` — even with the run's own real,
+matured implementation sitting in context by that point. Final disposition:
+permanently dropped, zero coverage, 9+ wasted draws on a single case that
+`new ArticleRenderer({})` would have closed for 0 tokens on the first
+attempt. Same defect, independent run, concrete cost instead of an
+aggregate percentage — strengthens the falsifier, doesn't change the fix.
+
+Deterministic predicate for the fix: a class-anchor case is one whose
+`plannedCase`/`caseGen` is tagged from the "injected class-anchor case
+(from owned stub)" path (see `[ir] F1 · plan: injected class-anchor case
+"Article" (from owned stub)` in the run log — the planner ALREADY KNOWS
+this is a class-anchor case at plan time; it does not need to re-derive it
+from the case's NAME string at all). Prefer wiring the clade classification
+off that existing plan-time tag over broadening the regex — a name-pattern
+fix (e.g., adding `Service|Processor|Renderer|Flow|Limiter|Manager` to
+`MODEL_NAME_RE`) is a fix that does not survive reconstruction (doctrine
+22): the next spec picks different class-name suffixes and the gap
+reopens. The stub is right there, already flagged as a class in the AST
+that generated it (`export class AuthService`) — detect `class` vs
+plain-function structurally, not by string-matching the export's chosen
+English name. Once class-detection is structural, `methodAnchorBody`'s
+generated body also needs the `new` keyword for the class case specifically
+(currently `${sym}({} as never)` with no `new` for ANY method-anchor path —
+confirmed by reading `clades.ts:75-88`; this would crash as "cannot be
+invoked without 'new'" even if the naming gap above were fixed first, so
+both need to land together or the naming fix alone will just trade one
+`empty` mechanism result for another).
+
+Release blockers: none — this is additive (recovers substrate hits that
+currently silently fall through to LLM); it cannot regress a currently-
+passing case, since anything that doesn't hit this new class-detection path
+falls through to the exact same LLM ladder it uses today. Verify by
+reconstruction: re-run the same spec, confirm `[done] substrate fill
+hit-rate` rises from ~1% toward the ~10/103 class-anchor-case ceiling this
+one fix unlocks (not 100% — most cases are still genuinely
+behavioral/semantic and correctly belong to the LLM, per Andy's own
+"mechanical fixes are rare by design" point from earlier this session).
+
+# ACTIVE — SET 120. Written by Claude, executed by Cursor. Doctrine gate PASSED
+# (Andy: "why are our tests / IR not getting more deterministic love" — traced
+# the grammar system's actual wiring; it doesn't do what its changelog says).
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- SET 65's "synthesis grammar" (`grammar.ts` — `chooseInvariants`,
+  `renderSkeleton`, `conformDrawToSkeleton`) is live (`gates.grammarEnabled:
+  true` by default, confirmed at `runner.ts:687` — not shipped-dark) and IS
+  the mechanism behind the `grammar: case "X" conformed to Y skeleton
+  (holes-only, reassembled)` lines visible in every run log. But its own
+  changelog entry claims "LLM fills holes only" — implying a cheaper,
+  constrained draw that substitutes for a full free-form generation. Traced
+  the actual call sequence at `runner.ts:1996-2095`: `chooseInvariants` +
+  `renderSkeleton` produce a skeleton, which gets appended as ONE MORE LINE
+  (`skeletonPrompt(grammarSk)`, line 2017) inside the SAME full prompt sent
+  to `opts.llm.fixTestCases(...)` — same superbuffer, same edge-license
+  text, same signature, same 3-candidate `PERMUTATION_TEMPS` ladder as any
+  ungrammared draw. `conformDrawToSkeleton` (line 2095) only runs AFTER the
+  LLM responds, reassembling an already-fully-drawn body into the skeleton
+  shape. Net effect: grammar improves draw ACCEPTANCE (fewer
+  overreach/shape-mismatch rejections downstream) — it does not reduce
+  LLM call count or LLM token spend by a single call. The name and the
+  changelog both overpromise what the code does (doctrine 12 — this time
+  against the pipeline's own internal documentation, not external analysis).
+
+Canonical state and owner:
+- `chooseInvariants`/`renderSkeleton` in `grammar.ts` are the sole producers
+  of skeleton structure; `runner.ts:1996-2095` is the sole consumer and the
+  place any behavior change belongs. Combined with SET 119 (class-anchor
+  naming miss), the full picture: the deterministic layer for IR/tests has
+  two independent gaps — SET 119 is a coverage-recognition bug (mechanisms
+  exist, don't fire on this spec's names); this is a scope-of-benefit gap
+  (the mechanism fires constantly, per every grammar-conform log line, but
+  contributes to draw quality, not draw avoidance).
+
+Path inventory (not yet done — real design work, do not guess at this):
+1. Determine whether `renderSkeleton`'s output is EVER complete enough
+   (all holes resolvable from `h.signature`/`h.license`/spec text alone,
+   zero free-form holes) for some invariant families — `chooseInvariants`
+   returns a ranked list per case; check whether any invariant in the SET
+   65 taxonomy (existence/shape, roundtrip, idempotence, boundary,
+   rejection, ordering, referential-integrity, error-contract,
+   state-transition — 9 of the 11, excluding determinism/uses-dep which
+   `clades.ts` already covers separately) can be FULLY rendered
+   deterministically for common case shapes, with no hole requiring
+   semantic judgment. If yes: those cases should skip `fixTestCases`
+   entirely and go straight to `conformDrawToSkeleton`-shaped output — a
+   FOURTH `substrateFillOne` mechanism, not a prompt hint.
+2. If holes are always genuinely semantic (spec-text-derived, can't be
+   filled without reading the edge license): grammar is already doing its
+   correctly-scoped job, and the fix is smaller — stop calling it "the
+   model fills holes only" anywhere user-facing (backlog language, run-log
+   copy) since that phrase currently overpromises. Confirm which case
+   BEFORE writing code (doctrine 14).
+
+Falsifier (satisfied): the code at `runner.ts:1996-2095`, read directly —
+`skeletonPrompt` is prompt content, not a bypass; `opts.llm.fixTestCases`
+runs unconditionally regardless of `grammarSk`'s presence.
+
+Release blockers: this SET is diagnosis + a design fork (step 1 vs step 2
+above), not a ready code change — do not implement either branch until the
+per-invariant hole-completeness check in step 1 comes back.
+
+# ACTIVE — SET 121. Written by Claude, executed by Cursor. Doctrine gate PASSED
+# (Andy: "can we do any more CPU computations asynchronously" — the answer is
+# much bigger than CPU steps: the ENTIRE pipeline has zero concurrency).
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- Confirmed by direct grep, not sampling: `src/tier1/runner.ts` (7000+
+  lines) contains ZERO instances of `Promise.all`, `Promise.race`,
+  `Promise.any`, or any other concurrency primitive. Every feature is
+  processed inside one of 8 separate `for (const feature of ordered)` /
+  `for (const f of ordered)` loops (lines 1573, 1580, 3392, 3505, 3774,
+  3800, 4207, 4243), each with a blocking `await` in its body. Planning,
+  IR fill, build, and RHA repair for every feature run strictly one at a
+  time — including features with NO dependency edge between them in the
+  spec's own `uses` graph (e.g. Search and Layout in the traced runs share
+  no relationship, yet the second never starts until the first fully
+  freezes/builds/repairs). This is not "some CPU steps could be async" —
+  it is the entire pipeline, LLM network round-trips included, running
+  serially by construction.
+
+Canonical state and owner:
+- The feature dependency graph (`uses X` dep-seam edges, already computed
+  for `depContextOf` at `runner.ts:3806-3810` and used for planner
+  ordering) is the ALREADY-EXISTING source of truth for what's safe to
+  parallelize — topological order already respects it for sequencing;
+  nothing currently uses it to identify INDEPENDENT features that could run
+  concurrently instead of merely being orderable.
+- Shared mutable state that any concurrency design must account for before
+  touching the loop structure (doctrine 6 — one invariant, one owner, per
+  piece of state, under concurrent access): `artifactState`
+  (commitWrites/restoreSnapshot — SET 118 already found this fragile even
+  under today's serial access), `metrics` (plain counter increments, not
+  atomic), the supergit ledger (append-only, but ordering-sensitive for
+  `nodeOf('type', featureId)` lookups), and the corpse-cache/metasupercache
+  (cross-feature reuse is explicitly part of its design — SET 64 — so two
+  features racing to write the same corpse signature needs a defined
+  outcome, not an accidental one).
+
+Path inventory (real architectural work — do NOT wrap loops in Promise.all
+blindly; every shared-state owner above needs a decision first):
+1. Compute, for a representative run's spec, how much of the feature DAG
+   is actually mutually independent (no `uses` edge, direct or transitive)
+   — this is the ceiling on wall-clock savings, and it's a pure read of
+   already-existing data (`spec.features[].deps`), doable before any
+   runtime change.
+2. Pick ONE of the 8 sequential loops to parallelize first — the IR fill
+   loop (3774/3800) is the highest-leverage candidate (most LLM calls,
+   least cross-feature shared-state interaction, since builds/repairs for
+   OTHER features haven't started yet during another feature's fill) and
+   the lowest-risk one to prototype.
+3. For that loop only: decide artifactState/metrics/ledger access pattern
+   under concurrency (queue writes through a single serializing owner
+   rather than allowing concurrent mutation — simplest correct option,
+   not necessarily fastest) before writing the `Promise.all`/worker-pool
+   code itself.
+4. Do NOT parallelize build or RHA-repair loops in the same pass — those
+   stages are exactly where `artifactState.restoreSnapshot` races would be
+   most dangerous (SET 118's bug already shows this state losing writes
+   under purely SEQUENTIAL access; concurrent access without a fix for
+   that first is doctrine 13 territory — exceptions require stronger
+   oracles, and right now there's no oracle for concurrent correctness at
+   all).
+
+Falsifier (satisfied): the grep count above — 8 sequential loops, 0
+concurrency primitives, confirmed by reading the loop bodies, not assumed
+from the absence alone.
+
+Release blockers: SET 118 (artifactState write-loss under sequential
+access) should land and be verified stable BEFORE any concurrency work
+starts on the loops that touch it — concurrent access to a component that
+already loses writes under simple sequential conditions is not a
+foundation to build on (doctrine 22 — a fix must survive reconstruction;
+parallelizing on top of an unfixed write-loss bug guarantees it won't).
+
+# ACTIVE — SET 122. Written by Claude, executed by Cursor. Doctrine gate PASSED.
+# Sequencing + mechanical-repair-schema plan for Andy's "how do we plan for
+# both issues" request. Ties 116/118/119/120/121 into one order, adds the
+# repair-schema SET, names the first safe async-CPU prototype. A4 (SET 64
+# frozen) governs every step below without restating it per-item.
+
+DOCTRINE COMPLIANCE REVIEW
+
+Decision: PASS
+
+User outcome:
+- A mechanical (L1 substrate) repair schema exists for `throw-mismatch`
+  shapes, DERIVED from real evidence (SET 116's dossier pull), not invented
+  — and it, plus classification work generally, becomes the first place
+  this pipeline runs CPU work concurrently with an in-flight LLM call,
+  proving the async pattern on a component with no shared-mutation risk
+  before SET 121 touches anything with `artifactState` exposure.
+
+Canonical state and owner:
+- The 21%/79% split computed this session (structural-ceiling vs.
+  inherently-semantic, from `.supergit/spec.json`'s `exports`/`deps`/
+  `edgeCases` counts: 9 class-anchor + 6 dep-seam + 57 free-text edge cases
+  = 72 planned) is the boundary this SET respects: mechanical repair work
+  targets classes with concrete runtime evidence (thrown value, stack
+  position, AST location) — a genuinely richer domain than IR-fill's
+  spec-sentence-only inputs — not an attempt to push regex coverage past
+  the computed structural ceiling.
+
+Sequencing (do in this order — each step's output is the next step's input,
+per doctrine 14, falsifier before fix, applied at the plan level):
+1. SET 118 lands and is verified (artifactState write-loss fix) — nothing
+   below is safe to build on top of an export path that silently drops
+   writes.
+2. SET 116 executes as originally scoped (pure evidence pull, no code): pull
+   every `throw-mismatch|toThrow` repair dossier from both traced runs,
+   diff the stuck instances, report whether a shared shape exists.
+3. IF SET 116 finds a shared shape: write ONE new L1 handler in
+   `substrate.ts` for that specific shape (not the classKey generally — a
+   classKey-wide handler is a semantic guess wearing a substrate costume,
+   same anti-pattern flagged when 116 was first written). Wire it as an
+   ADDITIONAL dispatch entry, existing entries and their order untouched
+   (A4). This is "the mechanical repair schema" — start with one handler,
+   not a framework; a framework speculatively built for classes that
+   don't share a shape is doctrine-1-backwards (substrate before model
+   means substrate FROM demonstrated structure, not substrate imagined
+   ahead of it).
+4. SET 119 lands independently (class-anchor detection off the planner's
+   existing tag) — no dependency on 1-3, can run in parallel with them.
+5. First async-CPU prototype, scoped narrowly on purpose: the shape-match
+   check from step 3 (does this failure's evidence match a known mechanical
+   pattern?) is read-only against ledger/evidence data already collected —
+   no `artifactState` write, no corpse-cache write. Fire it the moment a
+   finding is recorded (don't await inline in the repair loop); join the
+   result only when L1-vs-L2 routing actually needs it. This is deliberately
+   the SAFEST possible slice of SET 121's much larger finding — proves the
+   fire-and-join pattern works before SET 121 touches anything that shares
+   mutable state across features.
+6. SET 121 (broader pipeline concurrency) only after step 5 is verified
+   stable in production-shaped conditions — the safe prototype de-risks the
+   harder cases, it doesn't substitute for doing them.
+7. SET 120 (grammar's actual hole-completeness ceiling) proceeds
+   independently on its own track — informational/design work, no shared
+   dependency with 1-6, can run whenever.
+
+Falsifier: n/a at the plan level — each step carries its own from its
+originating SET; this entry's job is ordering, not new evidence.
+
+Release blockers: do not skip step 1. Do not let step 3 grow into a general
+"repair schema framework" before a second and third shared-shape finding
+confirms the pattern generalizes past `throw-mismatch` — one demonstrated
+shape earns one handler; a framework gets earned by repetition, not by
+anticipation (doctrine 22 read backwards: a structure that hasn't survived
+being needed twice hasn't earned being built once, generically).
 
 ## SET 91 — SHIPPED in 1.7.71 — freeze-gate collapse repair (executed by Claude at Andy's "execute everything yourself fuck it")
 

@@ -221,6 +221,11 @@ import {
   surfaceConformanceErrors,
 } from './planSuite';
 import type { PlannedCase } from './planSuite';
+import {
+  extractSymbolFromSurfaceError,
+  formatRejectionFeedback,
+  formatWiringContract,
+} from './wiringContract';
 import { applyTemplates } from './testgen';
 import { formatFillBatchTargets, formatFillDropMessage } from './fillHonesty';
 import { substrateFillOne } from './substrateFill';
@@ -318,6 +323,16 @@ export interface Tier1Metrics {
   regexLiteralGateHealMisses: number;
   /** SET 100a — fill candidates healed then rejected by surface/accept gate. */
   healedButRejected?: number;
+  /**
+   * SET 112 — wiring-contract feed-forward. `stated` = ladders that included
+   * the enumerated contract in candidate 1; `violations` = surface-conformance
+   * rejections total; `afterFeedback` = candidates 2..K still rejected for
+   * surface-conformance despite prior rejection being fed forward.
+   * Conservation: afterFeedback ≤ violations.
+   */
+  wiringContractStated: number;
+  wiringContractViolations: number;
+  wiringContractViolationsAfterFeedback: number;
   /** SET 100c — assertable lines collapsed to whole-exclude (empty residue). */
   deferredResidueEmpty?: number;
   /** SET 100d — encode refused before LLM (no verifiable prompt residue). */
@@ -839,6 +854,9 @@ export async function runTier1Job(opts: {
     substrateFillHits: 0, substrateFillEscalations: 0,
     substrateFillEmptyMechanisms: 0, substrateFillVacuousMechanisms: 0,
     overreachBodyRejections: 0,
+    wiringContractStated: 0,
+    wiringContractViolations: 0,
+    wiringContractViolationsAfterFeedback: 0,
     templatedCases: 0, permutationDraws: 0, permutationWins: 0,
     permBatches: 0, permCandidates: 0, permImproved: 0,
     superbufferDraws: 0, superbufferWins: 0,
@@ -2004,7 +2022,16 @@ export async function runTier1Job(opts: {
           grammarSk = renderSkeleton(invariants[0]!, sym);
         }
       }
-      const holeReq = batch.map(h => ({
+      // SET 112 — enumerate the wiring contract once per ladder; feed every
+      // rejection forward so candidate N+1 knows what candidate N violated.
+      const contractText = formatWiringContract({
+        allowed: [...allowed],
+        imports: trialParts.imports,
+        feature,
+      });
+      const rejectionFeedback: string[] = [];
+      metrics.wiringContractStated++;
+      const holeBase = batch.map(h => ({
         name: h.name,
         kind: h.kind,
         errors: [
@@ -2050,11 +2077,14 @@ export async function runTier1Job(opts: {
             target: feature.id, phase: 'ir',
             startEvidence: { temperature: temp, candidateIndex: ci + 1, holes: batch.map(h => h.name) },
             fn: () => opts.llm.fixTestCases(
-              spec, feature, holeReq.map(hole => ({
+              spec, feature, holeBase.map(hole => ({
                 ...hole,
-                errors: isWatcherInfused
-                  ? [...hole.errors, irDigestPreamble].filter(Boolean)
-                  : hole.errors,
+                errors: [
+                  contractText,
+                  ...rejectionFeedback,
+                  ...hole.errors,
+                  ...(isWatcherInfused ? [irDigestPreamble] : []),
+                ].filter(Boolean),
               })), [], trialParts.imports,
               { temperature: temp, candidate: { n: ci + 1, k: PERMUTATION_TEMPS.length } },
             ),
@@ -2083,6 +2113,9 @@ export async function runTier1Job(opts: {
               if (overreach.over) {
                 metrics.overreachBodyRejections++;
                 findings++;
+                rejectionFeedback.push(formatRejectionFeedback(
+                  ci, PERMUTATION_TEMPS.length,
+                  `overreach|body: ${overreach.reason}`));
                 emit('ir', feature.id,
                   `case "${hole.name}" rejected overreach|body: ${overreach.reason}`);
                 continue;
@@ -2122,6 +2155,23 @@ export async function runTier1Job(opts: {
               emit('ir', feature.id,
                 `case "${hole.name}" candidate ${ci + 1}/${PERMUTATION_TEMPS.length} rejected after fill — ${reason}`);
               metrics.healedButRejected = (metrics.healedButRejected ?? 0) + 1;
+              // SET 112 — feed the concrete rejection into candidate N+1.
+              if (surface.length) {
+                const rejectedSymbol = extractSymbolFromSurfaceError(surface[0]!);
+                if (rejectedSymbol) {
+                  metrics.wiringContractViolations++;
+                  if (rejectionFeedback.length > 0) metrics.wiringContractViolationsAfterFeedback++;
+                  rejectionFeedback.push(formatRejectionFeedback(
+                    ci, PERMUTATION_TEMPS.length,
+                    `used undeclared symbol "${rejectedSymbol}"`));
+                } else {
+                  rejectionFeedback.push(formatRejectionFeedback(
+                    ci, PERMUTATION_TEMPS.length, reason));
+                }
+              } else {
+                rejectionFeedback.push(formatRejectionFeedback(
+                  ci, PERMUTATION_TEMPS.length, reason));
+              }
               continue;
             }
             score++;
@@ -6721,6 +6771,9 @@ await opts.onPhaseGate?.('ir-contract');
   emit('done', null,
     `substrate fill hit-rate: ${metrics.substrateFillHits} of ${substrateFillCases} cases `
     + `filled at 0 tokens via substrate — approximately ${metrics.substrateFillHits * 3} LLM draws avoided`);
+  // SET 112 — wiring-contract feed-forward conservation line.
+  emit('done', null,
+    `wiring contract: stated ${metrics.wiringContractStated}× · violations ${metrics.wiringContractViolations} · after-feedback ${metrics.wiringContractViolationsAfterFeedback} (should trend toward 0)`);
   // SET 38c / 37b — evidence AFTER the summary done line so hosts that
   // `find(phase==='done')` still see the cycle/fault summary first.
   // SET 43e — promote repeated heal shapes to handler-candidate (mutation-oracle later).
