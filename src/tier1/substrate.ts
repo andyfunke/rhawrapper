@@ -34,6 +34,11 @@ import {
   rewriteJestToVi,
   suiteSyntaxError,
 } from './testExec';
+import { handleAssertionRejects } from './handlers/assertionRejects';
+import { handleAssertionToEqual } from './handlers/assertionToEqual';
+import { handleAssignConst } from './handlers/assignConst';
+import { handleThrowMismatch } from './handlers/throwMismatch';
+import type { MechanicalFixContext, MechanicalFixResult } from './handlers/types';
 
 export type FailureKind =
   | 'unresolved-import'
@@ -1351,6 +1356,23 @@ export function attemptMemberConformance(
     `module ${m} → ${kName}.${m} (zero-arg ctor)`);
 }
 
+/** SET 113 — adapt handler result → MechanicalFixAttempt. */
+function set113ToAttempt(result: MechanicalFixResult, classKey: string): MechanicalFixAttempt {
+  if (result.status === 'fixed') {
+    const fixes: MechanicalFix[] = result.fixes.map(f => ({
+      path: f.path,
+      content: f.content,
+      note: `${result.reason} (0 tok)`,
+      classKey,
+    }));
+    return { status: 'fixed', fix: fixes[0]!, fixes, reason: result.reason };
+  }
+  if (result.status === 'refused') {
+    return { fix: null, status: 'refused', reason: result.reason };
+  }
+  return { fix: null, status: 'no-handler', reason: 'no-handler' };
+}
+
 export function attemptMechanicalFix(
   failure: ClassifiedFailure,
   artifact: GeneratedFile[],
@@ -1401,6 +1423,25 @@ export function attemptMechanicalFix(
       status: 'refused',
       reason: 'missing-new preconditions unmet',
     };
+  }
+  // SET 113 — four dominant UNCOVERED class handlers (0 tok). ADDITIONAL
+  // candidate sources before the existing catalog/LLM path (A4: miss falls
+  // through unchanged — no-handler/refused does not reorder corpse-cache).
+  {
+    const ctx: MechanicalFixContext = {
+      cls: failure, artifact, testFile: suite, spec,
+    };
+    const set113 =
+      failure.classKey === 'throw-mismatch|toThrow' ? handleThrowMismatch(ctx)
+      : failure.classKey === 'assertion|rejects' ? handleAssertionRejects(ctx)
+      : failure.classKey === 'assertion|toEqual' ? handleAssertionToEqual(ctx)
+      : (failure.classKey === 'runtime|assign-const'
+        || /Assignment to constant variable/i.test(failure.message))
+        ? handleAssignConst(ctx)
+        : null;
+    if (set113 && set113.status !== 'no-handler') {
+      return set113ToAttempt(set113, failure.classKey);
+    }
   }
   // SET 37c — mock-API: fall into mechanical handlers below; never catalog→model.
   if (refusesModelDraw(failure.classKey)) {

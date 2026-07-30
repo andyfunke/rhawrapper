@@ -1023,7 +1023,7 @@ export async function runTier1Job(opts: {
     if (attempt.status === 'fixed') noteClassKey(classKey, 'fixed');
     else if (
       attempt.status === 'refused'
-      && /ambiguous|fitness tie|>4 candidates/i.test(attempt.reason ?? '')
+      && /ambiguous|fitness tie|>4 candidates|semantic-llm-required/i.test(attempt.reason ?? '')
     ) {
       noteClassKey(classKey, 'mechanical-candidate');
     }
