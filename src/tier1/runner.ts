@@ -5548,7 +5548,18 @@ await opts.onPhaseGate?.('ir-contract');
                 // `committedL2` flips only AFTER the vetted apply
                 // returns; if the vetted apply throws, `finally` rolls
                 // the whole thing back — the winner attempt lost.
+                // SET 118 — restore trial first, then permanent vetted write.
+                // Adoption only sticks when commitWrites lands; otherwise
+                // finally restores the incumbent (doctrine 7 / 22).
                 artifactState.restoreSnapshot(snapL2);
+                const l2Adopted = await applyFiles(fresh, { vet: true, label: 'L2 winner' });
+                if (!l2Adopted) {
+                  l2TrialDisposition = 'rejected';
+                  metrics.fixesUnsuccessful++;
+                  emit('rha', feature.id,
+                    'L2 winner rejected at write gate — incumbent kept (SET 118)');
+                  return;
+                }
                 l2TrialDisposition = 'applied';
                 actionLedger.finishAction({
                   actionId: l2TrialActionId,
@@ -5556,24 +5567,18 @@ await opts.onPhaseGate?.('ir-contract');
                   afterSignature: artifactState.signature(),
                   endEvidence: { selected: true, score, focusGone },
                 });
-                await applyFiles(fresh, { vet: true, label: 'L2 winner' });
                 committedL2 = true;
                 metrics.l2Wins++;
                 metrics.fixesL2++;
                 if (nodeCompliant) metrics.nodeRepairWins++;
-                // SET 74 — supergit: repair node, caused by the finding.
                 supergit.recordNode({
                   type: 'repair', featureId: feature.id,
                   causeId: errorNodeByFeature.get(feature.id) ?? null,
                   artifactPath: feature.files[0] ?? null,
-                  // SET 89 §10.4 — repair attempt only. The resolution row
-                  // is written by defectRegistry.reconcileMeasurementScope
-                  // after the next authoritative measurement confirms it.
                   bugClass: focusKey, status: 'info',
                   summary: `L2 schema-guided repair applied (loop ${l2Used + 1}, t=${l2Temp}; candidate ${l2CandidateId})`,
                 });
                 metrics.candidatesAccepted++;
-                // SET 89 §8.4 — bounded-repair adopted candidate.
                 metrics.repairCandidatesAccepted++;
                 noImproveStreak = 0;
                 lastFocusKey = focusKey;
@@ -6000,9 +6005,15 @@ await opts.onPhaseGate?.('ir-contract');
               && candCrashSigs.length === cands.length
               && candCrashSigs.every(s => s === incumbentCrashSig)
             ) {
+              // SET 118 — restore the L3 trial FIRST, then run quarantine
+              // diagnosis. Quarantine may commitWrites on OTHER features'
+              // paths; those writes must land AFTER restore bookkeeping so
+              // `finally` cannot clobber them. Flip committedL3 so finally
+              // is a no-op (we already restored; quarantine commits stick).
               restoreOwned();
               emit('rha', feature.id, 'external-fault inferred');
               await detectAndQuarantine();
+              committedL3 = true;
               return;
             }
             if (cands.length) {
@@ -6022,28 +6033,28 @@ await opts.onPhaseGate?.('ir-contract');
                 if (focusKey === lastFocusKey) noImproveStreak++;
                 else { lastFocusKey = focusKey; noImproveStreak = 1; }
               } else {
+                emit('rha', feature.id, permutationEvent(pick));
+                // SET 118 — restore trial residue, THEN commit the winner.
+                // Metrics / ledger only fire after the vetted write lands.
+                restoreOwned();
+                const l3Adopted = await applyFiles(pick.picked.value, { vet: true, label: 'repair winner' });
+                if (!l3Adopted) {
+                  metrics.fixesUnsuccessful++;
+                  emit('rha', feature.id,
+                    'repair winner rejected at write gate — incumbent kept (SET 118)');
+                  return;
+                }
                 metrics.permImproved++;
                 metrics.candidatesAccepted++;
-                // SET 89 §8.4 — bounded-repair adopted candidate.
                 metrics.repairCandidatesAccepted++;
                 metrics.fixesL3++;
                 supergit.recordNode({
                   type: 'repair', featureId: feature.id,
                   causeId: errorNodeByFeature.get(feature.id) ?? null,
                   artifactPath: feature.files[0] ?? null,
-                  // SET 89 §10.4 — the adoption of a permutation winner is
-                  // an APPLIED repair, not a resolution. Only a confirming
-                  // measurement can resolve a defect; that measurement
-                  // emits a `type: 'resolution'` node via the registry.
                   bugClass: focusKey || null, status: 'info',
                   summary: `L3 permutation winner applied (t=${pick.picked.temp}, ${pick.picked.label})`,
                 });
-                emit('rha', feature.id, permutationEvent(pick));
-                // Adoption: roll back the last trial, apply the winner
-                // as a vetted permanent write, then flip the guard so
-                // `finally` DOES NOT restore over the adopted content.
-                restoreOwned();
-                await applyFiles(pick.picked.value, { vet: true, label: 'repair winner' });
                 committedL3 = true;
                 noImproveStreak = 0;
                 lastFocusKey = focusKey;
@@ -6218,7 +6229,29 @@ await opts.onPhaseGate?.('ir-contract');
                   path: p0,
                 };
               }
-              await applyFiles(fresh, { vet: true, label: 'reset draw' });
+              // SET 118 — entropy-reset adoption: commit AFTER any prior
+              // trial restore bookkeeping (onStall runs outside L2/L3
+              // try/finally). Verify owned paths actually landed — a
+              // silent miss would export the encode-stage stub.
+              const resetAdopted = await applyFiles(fresh, { vet: true, label: 'reset draw' });
+              if (!resetAdopted) {
+                emit('rha', feature.id,
+                  `entropy reset rejected @ pass ${pass}: write gate refused reset draw`
+                  + (resetTry < RESET_TRY_TEMPS.length - 1 ? ` — reset retry ${resetTry + 2}/${RESET_TRY_TEMPS.length}` : ''));
+                continue;
+              }
+              const missingOwned = feature.files.filter(p => !artifactState.has(p));
+              const stillStub = feature.files.filter(p => {
+                const cur = artifactState.get(p)?.content ?? '';
+                return cur.includes('stub: not implemented');
+              });
+              if (missingOwned.length || stillStub.length) {
+                emit('rha', feature.id,
+                  `entropy reset rejected @ pass ${pass}: artifactState missing/stub after adopt`
+                  + ` (missing=${missingOwned.join(',') || '—'}; stub=${stillStub.join(',') || '—'})`
+                  + (resetTry < RESET_TRY_TEMPS.length - 1 ? ` — reset retry ${resetTry + 2}/${RESET_TRY_TEMPS.length}` : ''));
+                continue;
+              }
               batchParams = defaultBatchParams();
               noImproveStreak = 0;
               return true;

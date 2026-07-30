@@ -28473,7 +28473,14 @@ async function ry(e) {
 								exhibitHash: we?.hash,
 								body: n.filter((e) => r.files.includes(e.path)).map((e) => e.content).join("\n").slice(0, 400)
 							}), y || Fv(C, s)) {
-								Xe.restoreSnapshot(_), S = "applied", a.finishAction({
+								if (Xe.restoreSnapshot(_), !await me(n, {
+									vet: !0,
+									label: "L2 winner"
+								})) {
+									S = "rejected", i.fixesUnsuccessful++, L("rha", r.id, "L2 winner rejected at write gate — incumbent kept (SET 118)");
+									return;
+								}
+								S = "applied", a.finishAction({
 									actionId: x,
 									disposition: "applied",
 									afterSignature: Xe.signature(),
@@ -28482,9 +28489,6 @@ async function ry(e) {
 										score: C,
 										focusGone: y
 									}
-								}), await me(n, {
-									vet: !0,
-									label: "L2 winner"
 								}), v = !0, i.l2Wins++, i.fixesL2++, d && i.nodeRepairWins++, z.recordNode({
 									type: "repair",
 									featureId: r.id,
@@ -28763,13 +28767,20 @@ async function ry(e) {
 							});
 						}
 						if (Y && je.length > 0 && Me.length === je.length && Me.every((e) => e === Y)) {
-							J(), L("rha", r.id, "external-fault inferred"), await v();
+							J(), L("rha", r.id, "external-fault inferred"), await v(), Fe = !0;
 							return;
 						}
 						if (je.length) {
 							let t = Mv(je);
 							if (i.permutationWins++, !Fv(t.picked.score, Ne)) J(), i.fixesUnsuccessful++, L("rha", r.id, Nv(t)), L("rha", r.id, Pv(o)), _e != null && M(_e, !1), ye != null && i_(se, ye, !1), I === N ? oe++ : (N = I, oe = 1);
 							else {
+								if (L("rha", r.id, Nv(t)), J(), !await me(t.picked.value, {
+									vet: !0,
+									label: "repair winner"
+								})) {
+									i.fixesUnsuccessful++, L("rha", r.id, "repair winner rejected at write gate — incumbent kept (SET 118)");
+									return;
+								}
 								if (i.permImproved++, i.candidatesAccepted++, i.repairCandidatesAccepted++, i.fixesL3++, z.recordNode({
 									type: "repair",
 									featureId: r.id,
@@ -28778,9 +28789,6 @@ async function ry(e) {
 									bugClass: I || null,
 									status: "info",
 									summary: `L3 permutation winner applied (t=${t.picked.temp}, ${t.picked.label})`
-								}), L("rha", r.id, Nv(t)), J(), await me(t.picked.value, {
-									vet: !0,
-									label: "repair winner"
 								}), Fe = !0, oe = 0, N = I, ae = kv(), G) {
 									i.superbufferWins++;
 									let t = kl({
@@ -28898,10 +28906,19 @@ async function ry(e) {
 									path: e
 								};
 							}
-							return await me(d, {
+							if (!await me(d, {
 								vet: !0,
 								label: "reset draw"
-							}), ae = kv(), oe = 0, !0;
+							})) {
+								L("rha", r.id, `entropy reset rejected @ pass ${o}: write gate refused reset draw` + (l < c.length - 1 ? ` — reset retry ${l + 2}/${c.length}` : ""));
+								continue;
+							}
+							let v = r.files.filter((e) => !Xe.has(e)), b = r.files.filter((e) => (Xe.get(e)?.content ?? "").includes("stub: not implemented"));
+							if (v.length || b.length) {
+								L("rha", r.id, `entropy reset rejected @ pass ${o}: artifactState missing/stub after adopt (missing=${v.join(",") || "—"}; stub=${b.join(",") || "—"})` + (l < c.length - 1 ? ` — reset retry ${l + 2}/${c.length}` : ""));
+								continue;
+							}
+							return ae = kv(), oe = 0, !0;
 						}
 						return !1;
 					} catch (e) {
